@@ -51,8 +51,8 @@ describe('optnFeeConfig (PR #130 multi-output AnyHedge adaptation)', () => {
 
     const anyhedgeFees = toAnyHedgeContractFees(outputs);
     expect(anyhedgeFees).toHaveLength(2);
-    expect(anyhedgeFees[0].name).toBe('OPTN Hedge Dev Fee (CyberAshven)');
-    expect(anyhedgeFees[1].name).toBe('OPTN Hedge Dev Fee (Lightswarm)');
+    expect(anyhedgeFees[0].name).toBe('Settlement Service Fee (CyberAshven)');
+    expect(anyhedgeFees[1].name).toBe('Settlement Service Fee (Lightswarm)');
     expect(anyhedgeFees[0].satoshis).toBe(50_000n);
   });
 

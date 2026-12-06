@@ -45,10 +45,12 @@ export function DocsPage({ oracles, feeConfig }: DocsPageProps) {
 
       <div className="card">
         <h3 style={{ marginTop: 0 }}>
-          Multi-Output OPTN Labs Dev Fee (PR #130 Model)
+          GP Settlement Service Fee
         </h3>
         <p style={{ color: 'var(--text-muted)' }}>
-          Platform fees are attached via{' '}
+          Fees use General Protocols&apos; exact{' '}
+          <span className="mono">estimateServiceFee</span> amount and are
+          attached via{' '}
           <span className="mono">AnyHedgeManager.addContractFee()</span>{' '}
           directly into each collaborative funding transaction, respecting
           AnyHedge&apos;s <span className="mono">1,332 satoshi</span> dust

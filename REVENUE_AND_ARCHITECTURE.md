@@ -83,8 +83,8 @@ By inspecting the live `app.bchbull.com` frontend bundle, General Protocols' liv
 4. **Funding transaction outputs** (`examples/custodial.js:228-271`):
    - Every entry in `contractData.fees` becomes an explicit P2PKH/P2SH output in the atomic funding transaction (`outputs.push(createOutput(serviceFee.address, serviceFee.satoshis))`), alongside `1 + contractData.fees.length` output miner fee accounting.
 
-### Implemented Multi-Output OPTN Labs Dev Fee (`packages/shared/src/optnFeeConfig.ts`)
-OPTN Hedge ships with a configurable multi-output fee engine (`1332 sat` AnyHedge dust limit enforced). Recipient addresses are supplied at runtime via the `OPTN_HEDGE_FEE_RECIPIENT_*` environment variables and are not published in this repository.
+### Implemented Fee: GP Settlement Service Fee (`packages/shared/src/optnFeeConfig.ts`)
+OPTN Hedge charges the exact fee returned by General Protocols' `AnyHedgeManager.estimateServiceFee()` (the same duration- and risk-priced Settlement Service Fee schedule BCH Bull used), attached on-chain via `addContractFee()` with the `1332 sat` AnyHedge dust limit enforced. Only the destination address is OPTN's, supplied at runtime via the `OPTN_HEDGE_FEE_RECIPIENT_*` environment variables and not published in this repository.
 
 When `compileP2PContract()` runs in `apps/server/src/services/anyhedgeService.ts`, it splits the fee across active recipients and calls `anyHedgeManager.addContractFee(contractData, fee)` once per recipient (`"OPTN Hedge Dev Fee (CyberAshven)"`, `"OPTN Hedge Dev Fee (Lightswarm)"`, etc.).
 

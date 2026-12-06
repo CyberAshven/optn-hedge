@@ -6,7 +6,7 @@ Non-custodial peer-to-peer **AnyHedge v0.12** website, contract simulator, P2P o
 
 - **Pure P2P Counterparty Model (Zero LP Liability):** Peers post and match Hedge (1x Short), Leveraged Long, and Leveraged Short offers directly against each other. OPTN Labs takes **zero counterparty balance-sheet risk**.
 - **Real AnyHedge v0.12 Compilation:** Backend compiles mainnet P2SH32 contracts directly via MIT-licensed `@generalprotocols/anyhedge@2.0.2` (`@generalprotocols/anyhedge-contracts@0.12.1`) and verifies Schnorr-signed price feeds from `@generalprotocols/price-oracle@4.0.0`.
-- **Multi-Output OPTN Labs Dev Fee (PR #130 Model):** `packages/shared/src/optnFeeConfig.ts` implements the same configurable multi-output fee model as `OPTNLabs/OPTNWallet` PR #130 (default `25 bps` capped at `$1 USD`, honoring AnyHedge's `1,332 sat` dust limit via `anyHedgeManager.addContractFee()`):
+- **GP Settlement Service Fee:** Each contract pays the exact fee returned by General Protocols' `AnyHedgeManager.estimateServiceFee()` (the same duration- and risk-priced schedule BCH Bull used), attached on-chain via `anyHedgeManager.addContractFee()` and honoring AnyHedge's `1,332 sat` dust limit. Only the destination address is OPTN's:
   - Recipient addresses are supplied via environment variables (`OPTN_HEDGE_FEE_RECIPIENT_*`) or `packages/shared/src/optnFeeConfig.ts`; they are intentionally not published in this README.
 - **Self-Hosted Website, API & Settlement Watcher:** Serves the React/Vite frontend, live WebSocket P2P orderbook, 9-oracle feed cache, and automated liquidation/maturation checker on your own server.
 - **Archived Protocol Docs & Snapshots:** Includes the official [AnyHedge Whitepaper PDF](./docs/archive/AnyHedge_Whitepaper.pdf), [AnyHedge Numerical Analysis Audit PDF](./docs/archive/AnyHedge_Numerical_Analysis_Audit.pdf), and live oracle/premium snapshots under `docs/archive/live-snapshots/`.
@@ -15,7 +15,7 @@ Non-custodial peer-to-peer **AnyHedge v0.12** website, contract simulator, P2P o
 
 ```text
 optn-hedge/
-├── packages/shared/          # Shared TypeScript math, 9-oracle catalog, PR #130 fee splitter
+├── packages/shared/          # Shared TypeScript math, 9-oracle catalog, fee splitter
 ├── apps/server/              # Express 5 + WebSocket P2P orderbook, AnyHedge v0.12 compiler, settlement watcher
 ├── apps/web/                 # Clean-room React/Vite website + interactive Hedge/Long/Short dApp
 ├── docs/archive/             # Whitepaper PDF, Numerical Analysis Audit PDF, live oracle/premium JSON snapshots

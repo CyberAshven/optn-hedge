@@ -1,4 +1,4 @@
-import { AnyHedgeManager } from '@generalprotocols/anyhedge';
+import { AnyHedgeManager, type ContractCreationParameters } from '@generalprotocols/anyhedge';
 import {
   ANYHEDGE_DUST_LIMIT,
   buildOptnHedgeFeeOutputs,
@@ -36,13 +36,25 @@ export interface CompileP2PContractParams {
   bchUsdPrice: number | null;
 }
 
+export type ServiceFeeEstimator = (
+  params: ContractCreationParameters,
+) => Promise<bigint>;
+
 export class AnyHedgeService {
   readonly manager: AnyHedgeManager;
   private readonly feeConfig: OptnHedgeFeeConfig;
+  private readonly estimateServiceFee: ServiceFeeEstimator;
 
-  constructor(feeConfig: OptnHedgeFeeConfig, manager?: AnyHedgeManager) {
+  constructor(
+    feeConfig: OptnHedgeFeeConfig,
+    manager?: AnyHedgeManager,
+    estimateServiceFee?: ServiceFeeEstimator,
+  ) {
     this.feeConfig = feeConfig;
     this.manager = manager ?? new AnyHedgeManager();
+    this.estimateServiceFee =
+      estimateServiceFee ??
+      ((params) => this.manager.estimateServiceFee(params));
   }
 
   /**
@@ -55,7 +67,7 @@ export class AnyHedgeService {
     const isSimpleHedge =
       params.mode === 'hedge' || params.highLiquidationPriceMultiplier >= 8;
 
-    const contractData = await this.manager.createContract({
+    const creationParams: ContractCreationParameters = {
       takerSide: params.takerSide,
       makerSide: params.makerSide,
       nominalUnits: params.nominalUnits,
@@ -71,7 +83,19 @@ export class AnyHedgeService {
       enableMutualRedemption: params.enableMutualRedemption ? 1n : 0n,
       shortMutualRedeemPublicKey: params.shortMutualRedeemPublicKey,
       longMutualRedeemPublicKey: params.longMutualRedeemPublicKey,
-    });
+    };
+
+    const contractData = await this.manager.createContract(creationParams);
+
+    let exactGpServiceFee: bigint | null = null;
+    try {
+      exactGpServiceFee = await this.estimateServiceFee(creationParams);
+    } catch (error) {
+      console.warn(
+        'GP Settlement Service Fee estimate unavailable; using configured fallback bps:',
+        error instanceof Error ? error.message : String(error),
+      );
+    }
 
     const feeOutputsRaw = buildOptnHedgeFeeOutputs({
       contractCollateralSatoshis: contractData.parameters.payoutSats,
@@ -79,6 +103,7 @@ export class AnyHedgeService {
       rotationSeed: `${params.offerId}:${contractData.address}`,
       config: this.feeConfig,
       useEnvOverrides: false,
+      totalSatoshis: exactGpServiceFee ?? undefined,
     });
 
     const contractFees = toAnyHedgeContractFees(feeOutputsRaw);
@@ -93,10 +118,10 @@ export class AnyHedgeService {
 
     const devFeeOutputs: FeeOutputDto[] = feeOutputsRaw.map((out, idx) => ({
       id: out.id,
-      name: contractData.fees[idx]?.name ?? `OPTN Hedge Dev Fee (${out.id})`,
+      name: contractData.fees[idx]?.name ?? `Settlement Service Fee (${out.id})`,
       description:
         contractData.fees[idx]?.description ??
-        'OPTN Labs P2P platform development and settlement watcher fee.',
+        'General Protocols Settlement Service Fee schedule, paid to OPTN.',
       address: out.address,
       satoshis: out.valueSatoshis.toString(),
     }));

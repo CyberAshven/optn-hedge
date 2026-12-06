@@ -84,11 +84,12 @@ export function LandingPage({
           </div>
 
           <div className="alert alert-info" style={{ marginTop: 14 }}>
-            <strong>Transparent Multi-Output Dev Fee:</strong>{' '}
-            {feeConfig ? `${Number(feeConfig.bps) / 100}%` : '0.25%'} (capped at{' '}
-            ${feeConfig?.maxUsd ?? 1} USD) split on-chain across{' '}
+            <strong>GP Settlement Service Fee:</strong>{' '}
+            General Protocols&apos; exact{' '}
+            <span className="mono">estimateServiceFee</span> amount, attached
+            on-chain and paid to{' '}
             {feeConfig?.activeRecipients.map((r) => r.id).join(' & ') ||
-              'CyberAshven & Lightswarm'}
+              'the OPTN settlement service'}
             .
           </div>
         </div>

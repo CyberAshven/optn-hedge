@@ -39,13 +39,14 @@ export type AnyHedgeContractFeeInput = {
 };
 
 /**
- * Multi-output dev fee configuration matching OPTNLabs/OPTNWallet PR #130
- * (`src/services/cauldron/optnPluginConfig.ts`), adapted for AnyHedge v0.12.
+ * Fee configuration for the OPTN settlement service. The primary fee is
+ * General Protocols' exact Settlement Service Fee, estimated through
+ * AnyHedgeManager.estimateServiceFee(); the bps value is only a last-resort
+ * fallback if the GP estimate endpoint is unreachable. No USD cap is applied.
  */
 export const OPTN_HEDGE_FEE_CONFIG: OptnHedgeFeeConfig = {
-  // 0.25% (25 bps) of contract collateral value, capped at $1 USD when BCH-USD price is known.
   bps: 25n,
-  maxUsd: 1,
+  maxUsd: 0,
   maxSatoshis: 0n,
   recipients: [
     {
@@ -227,6 +228,11 @@ export function buildOptnHedgeFeeOutputs(args: {
   rotationSeed?: string;
   config?: OptnHedgeFeeConfig;
   useEnvOverrides?: boolean;
+  /**
+   * Exact fee total in satoshis (e.g. General Protocols' Settlement Service Fee).
+   * When supplied this wins over the local bps calculation.
+   */
+  totalSatoshis?: bigint;
 }): OptnHedgeFeeOutput[] {
   const useEnvOverrides = args.useEnvOverrides ?? args.config === undefined;
   const resolved = resolveOptnHedgeFeeConfig(
@@ -236,7 +242,7 @@ export function buildOptnHedgeFeeOutputs(args: {
   const active = resolveActiveOptnHedgeRecipients(resolved, false);
   if (active.length === 0) return [];
 
-  const totalSatoshis = calculateOptnHedgeFeeTotalSatoshis({
+  const totalSatoshis = args.totalSatoshis ?? calculateOptnHedgeFeeTotalSatoshis({
     contractCollateralSatoshis: args.contractCollateralSatoshis,
     bps: resolved.bps,
     maxUsd: resolved.maxUsd,
@@ -272,9 +278,9 @@ export function toAnyHedgeContractFees(
   outputs: ReadonlyArray<OptnHedgeFeeOutput>,
 ): AnyHedgeContractFeeInput[] {
   return outputs.map((output) => ({
-    name: `OPTN Hedge Dev Fee (${output.id})`,
+    name: `Settlement Service Fee (${output.id})`,
     description:
-      'OPTN Labs P2P platform development and settlement watcher fee.',
+      'General Protocols Settlement Service Fee schedule, paid to the OPTN settlement service.',
     address: output.address,
     satoshis: output.valueSatoshis,
   }));

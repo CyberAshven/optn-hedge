@@ -25,7 +25,7 @@ export function FeeBreakdown({
         }}
       >
         <strong style={{ fontSize: '0.9rem' }}>
-          OPTN Labs Multi-Output Dev Fee (PR #130 Model)
+          GP Settlement Service Fee
         </strong>
         <span className="mono tag tag-green">
           {(totalNum / 1e8).toFixed(8)} BCH ({totalNum.toLocaleString()} sats)
@@ -34,8 +34,8 @@ export function FeeBreakdown({
 
       {outputs.length === 0 ? (
         <p style={{ color: 'var(--text-muted)', fontSize: '0.83rem', marginBottom: 0 }}>
-          Dev fee is below AnyHedge&apos;s 1,332-satoshi dust threshold for this
-          size, so 0 satoshis of platform fee outputs are attached.
+          Fee is below AnyHedge&apos;s 1,332-satoshi dust threshold for this
+          size, so 0 satoshis of fee outputs are attached.
         </p>
       ) : (
         <div style={{ marginTop: 10, display: 'grid', gap: 6 }}>
