@@ -22,7 +22,7 @@ Each subdirectory is a snapshot of the upstream repository's tracked files at th
 - `@generalprotocols/anyhedge-contracts` → `vendor/anyhedge-contracts`
 - `@generalprotocols/price-oracle` → `vendor/priceoracle-library`
 
-The vendored `package.json` files have their `devDependencies` removed (lint/test/docs tooling only). npm installs the devDependencies of `file:`-linked packages, so leaving them in caused `package-lock.json` to pull `@generalprotocols/eslint-config` and `@generalprotocols/cspell-dictionary` from GitHub. With them removed, a clean install resolves only the committed local copies for every General Protocols package.
+The vendored `package.json` files have their `devDependencies` removed (lint/test/docs tooling only). npm installs the devDependencies of `file:`-linked packages, so leaving them in caused `package-lock.json` to pull `@generalprotocols/eslint-config` and `@generalprotocols/cspell-dictionary` from GitHub. With them removed, a clean install resolves only the committed local copies for every General Protocols package. Nested upstream lockfiles (`vendor/**/package-lock.json`) are also removed, and `npm run check:github` (run by `prebuild`/`pretest`) fails the build if a GitHub URL, a `git+` dependency, or a nested lockfile reappears.
 
 ## Security
 

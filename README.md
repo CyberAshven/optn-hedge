@@ -31,10 +31,13 @@ optn-hedge/
 
 ```bash
 npm install --ignore-scripts
+npm run check:github   # fails if any General Protocols dep tries to leave vendor/
 npm run build
 npm test
 npm run typecheck
 ```
+
+`prebuild`/`pretest` run the same check automatically: the repo fetches nothing from GitHub, and all General Protocols code resolves to the committed copies in `vendor/`.
 
 Start backend & frontend in separate terminals:
 
