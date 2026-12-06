@@ -270,7 +270,7 @@ const buildFundingTransaction = async function(shortPrivateKey, shortMutualRedee
 	}
 
 	// It is a rule of the BCH network that an output must have a minimum value.
-	// See [issue #22](https://github.com/CyberAshven/optn-hedge/issues) for discussion of this number
+	// See [issue #22](https://github.com/CyberAshven/optn-hedge/issues/22) for discussion of this number
 	const MIN_RETURN_AMOUNT = BigInt('1332');
 
 	// Send the remainder back to the wallets if it is at least the min return amount.

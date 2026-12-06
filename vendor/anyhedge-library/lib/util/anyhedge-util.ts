@@ -425,7 +425,7 @@ export const extractConstructorParameters = function(redeemScript: Uint8Array): 
 
 	// Parse redeem script
 	// Note: the order and type of these can be confirmed by reading artifact.json["constructorInputs"] of the target contract in reverse order
-	//       Issue for making this programmatic: https://github.com/CyberAshven/optn-hedge/issues
+	//       Issue for making this programmatic: https://github.com/CyberAshven/optn-hedge/issues/333
 	const constructorParametersMaybeMalformed = decodeAuthenticationInstructions(redeemScript)
 		.slice(0, CONSTRUCTOR_PARAMETER_COUNT);
 

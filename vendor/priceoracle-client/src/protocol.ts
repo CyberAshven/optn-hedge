@@ -46,7 +46,7 @@ export const OracleProtocol = {
    *
    * NOTE: We prefix our messages with this identifier when compiled to a BCH VM compatible format.
    *
-   * @see https://github.com/CyberAshven/optn-hedge/issues
+   * @see https://github.com/CyberAshven/optn-hedge/blob/main/vendor/priceoracle-library/lib/protocol.ts?ref_type=heads#L11
    */
   IDENTIFIER: hexToBin('71808079'),
 

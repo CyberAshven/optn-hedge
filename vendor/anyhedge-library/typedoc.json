@@ -22,7 +22,7 @@
 	{
 		"Whitepaper": "https://github.com/CyberAshven/optn-hedge/tree/main/vendor/anyhedge-whitepaper",
 		"Contract": "https://github.com/CyberAshven/optn-hedge/tree/main/vendor/anyhedge-contracts",
-		"Examples": "https://github.com/CyberAshven/optn-hedge/issues
+		"Examples": "https://github.com/CyberAshven/optn-hedge/tree/main/vendor/anyhedge-library/examples?ref_type=heads",
 		"|": "",
 		"NPM": "https://www.npmjs.com/package/@generalprotocols/anyhedge",
 	}

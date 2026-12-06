@@ -50,7 +50,7 @@ export const MIN_INTEGER_DIVISION_PRECISION_STEPS = BigInt('500');
 export const MAX_CONTRACT_SATS = BigInt('100000') * SATS_PER_BCH;
 
 // Minimum and maximum (2**31-1) price allowed according to Price Oracle specification:
-// https://github.com/CyberAshven/optn-hedge/issues
+// https://github.com/CyberAshven/optn-hedge/tree/main/vendor/priceoracle-specification/-/blob/master/README.md?ref_type=heads#price-messages
 export const MIN_PRICE_ORACLE_UNITS_PER_BCH = BigInt('1');
 export const MAX_PRICE_ORACLE_UNITS_PER_BCH = BigInt('2147483647');
 

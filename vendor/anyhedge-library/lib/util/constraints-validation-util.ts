@@ -94,7 +94,7 @@ export const validateIntegerDivisionPrecision = async function(
  * There is a separate formal analysis of AnyHedge that identifies a set of input guarantees
  * for which the output is guaranteed to meet certain safety and policy requirements.
  * The formal analysis can be run from here:
- * https://github.com/CyberAshven/optn-hedge/issues/-/blob/main/validate-anyhedge-v12.py?ref_type=heads
+ * https://github.com/CyberAshven/optn-hedge/blob/main/vendor/anyhedge-library/lib/util/constraints-validation-util.ts
  * Here we validate the parameters against the result of the analysis.
  * Some validations may be redundant, which is not considered a problem.
  *

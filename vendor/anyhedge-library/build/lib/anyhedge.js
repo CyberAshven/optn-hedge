@@ -1490,7 +1490,7 @@ export class AnyHedgeManager {
      * @throws {SettlementParseError} if the transaction does not have exactly two outputs.
      * @throws {SettlementParseError} if the unlocking script does not include exactly 6 or 10 input parameters.
      * @throws {SettlementParseError} if the redeem script does not match expectations for an AnyHedge contract.
-     * @returns ContractParameters, ContractSettlement, and ContractFunding objects. See {@link https://github.com/CyberAshven/optn-hedge/issues to inspect the data that this function returns.
+     * @returns ContractParameters, ContractSettlement, and ContractFunding objects. See {@link https://github.com/CyberAshven/optn-hedge/blob/main/vendor/anyhedge-library/examples/parse-settlement-transaction.js|examples/parse-settlement-transaction.js} to inspect the data that this function returns.
      */
     async parseSettlementTransaction(settlementTransactionHex) {
         return parseSettlementTransaction(settlementTransactionHex);
