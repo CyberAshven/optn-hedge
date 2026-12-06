@@ -1,0 +1,220 @@
+import { useState } from 'react';
+import type { EnrichedP2POffer, MatchedContract } from '@optn-hedge/shared';
+import { api, type OracleWithTick } from '../api';
+import type { UserIdentity } from '../components/Navbar';
+
+interface OrderbookPageProps {
+  oracles: OracleWithTick[];
+  offers: EnrichedP2POffer[];
+  cancelTokens: Record<string, string>;
+  identity: UserIdentity | null;
+  onOpenWallet: () => void;
+  onRefresh: () => void;
+  onOfferCancelled: (offerId: string) => void;
+  onContractMatched: (contract: MatchedContract) => void;
+}
+
+export function OrderbookPage({
+  oracles,
+  offers,
+  cancelTokens,
+  identity,
+  onOpenWallet,
+  onRefresh,
+  onOfferCancelled,
+  onContractMatched,
+}: OrderbookPageProps) {
+  const [filterOracle, setFilterOracle] = useState('');
+  const [filterTakerSide, setFilterTakerSide] = useState('');
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const visibleOffers = offers.filter((o) => {
+    if (
+      filterOracle &&
+      o.oraclePublicKey.toLowerCase() !== filterOracle.toLowerCase()
+    ) {
+      return false;
+    }
+    if (filterTakerSide && o.takerSide !== filterTakerSide) return false;
+    return true;
+  });
+
+  const handleTake = async (offer: EnrichedP2POffer) => {
+    if (!identity) {
+      onOpenWallet();
+      return;
+    }
+    setBusyId(offer.id);
+    setError(null);
+    try {
+      const res = await api.takeOffer(offer.id, {
+        takerAddress: identity.address,
+        takerMutualRedeemPublicKey: identity.publicKey,
+      });
+      onContractMatched(res.contract);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Take offer failed');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleCancel = async (offerId: string) => {
+    const token = cancelTokens[offerId];
+    if (!token) return;
+    setBusyId(offerId);
+    setError(null);
+    try {
+      await api.cancelOffer(offerId, token);
+      onOfferCancelled(offerId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Cancel failed');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <div>
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: 12,
+          flexWrap: 'wrap',
+          marginBottom: 16,
+        }}
+      >
+        <div>
+          <h2 style={{ margin: 0 }}>Live P2P Orderbook</h2>
+          <p style={{ color: 'var(--text-muted)', margin: '4px 0 0' }}>
+            Every match compiles an AnyHedge v0.12 P2SH32 smart contract directly
+            between Maker &amp; Taker with OPTN Labs multi-output dev fees.
+          </p>
+        </div>
+
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+          <select
+            className="select"
+            style={{ width: 'auto' }}
+            value={filterOracle}
+            onChange={(e) => setFilterOracle(e.target.value)}
+          >
+            <option value="">All 9 Assets</option>
+            {oracles.map((o) => (
+              <option key={o.publicKey} value={o.publicKey}>
+                {o.pairLabel}
+              </option>
+            ))}
+          </select>
+
+          <select
+            className="select"
+            style={{ width: 'auto' }}
+            value={filterTakerSide}
+            onChange={(e) => setFilterTakerSide(e.target.value)}
+          >
+            <option value="">Any Taker Side</option>
+            <option value="long">Take LONG</option>
+            <option value="short">Take SHORT</option>
+          </select>
+
+          <button type="button" className="btn btn-sm" onClick={onRefresh}>
+            Refresh
+          </button>
+        </div>
+      </div>
+
+      {error && <div className="alert alert-error">{error}</div>}
+
+      <div className="card">
+        {visibleOffers.length === 0 ? (
+          <p style={{ color: 'var(--text-muted)', margin: 0 }}>
+            No open P2P offers match the current filter. Create one from the
+            Trade tab!
+          </p>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Offer</th>
+                  <th>Pair</th>
+                  <th>Mode</th>
+                  <th>Taker Side</th>
+                  <th>Est. Taker Collateral</th>
+                  <th>Liq Bounds</th>
+                  <th>Duration</th>
+                  <th>Premium</th>
+                  <th>OPTN Fee</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleOffers.map((o) => (
+                  <tr key={o.id}>
+                    <td className="mono">{o.id}</td>
+                    <td>
+                      <strong>{o.unitCode} / BCH</strong>
+                    </td>
+                    <td>{o.mode.toUpperCase()}</td>
+                    <td>
+                      <span
+                        className={`tag ${o.takerSide === 'long' ? 'tag-green' : 'tag-red'}`}
+                      >
+                        {o.takerSide.toUpperCase()}
+                      </span>
+                    </td>
+                    <td className="mono">
+                      {(Number(o.estimatedTakerInputSatoshis) / 1e8).toFixed(5)}{' '}
+                      BCH
+                    </td>
+                    <td className="mono">
+                      {o.lowLiquidationPriceMultiplier}x –{' '}
+                      {o.highLiquidationPriceMultiplier}x
+                    </td>
+                    <td className="mono">
+                      {(o.durationInSeconds / 86_400).toFixed(2)}d
+                    </td>
+                    <td className="mono">
+                      {o.makerPremiumBps >= 0
+                        ? `+${o.makerPremiumBps}`
+                        : o.makerPremiumBps}{' '}
+                      bps
+                    </td>
+                    <td className="mono">
+                      {Number(o.estimatedTotalDevFeeSatoshis).toLocaleString()}{' '}
+                      sats
+                    </td>
+                    <td style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        disabled={busyId === o.id}
+                        onClick={() => handleTake(o)}
+                      >
+                        {busyId === o.id ? 'Matching...' : 'Take Offer'}
+                      </button>
+                      {cancelTokens[o.id] && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-danger"
+                          disabled={busyId === o.id}
+                          onClick={() => handleCancel(o.id)}
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

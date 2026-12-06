@@ -1,0 +1,3066 @@
+{
+  "capturedAtUtc": "2026-12-06T16:08:56.621718+00:00",
+  "sourceEndpoint": "https://oracles.generalprotocols.com/api/v1/oracleMetadata",
+  "oracles": {
+    "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818": {
+      "decodedSummary": {
+        "SOURCE_NUMERATOR_UNIT_CODE": "USD",
+        "SOURCE_NUMERATOR_UNIT_NAME": "US Dollar",
+        "ATTESTATION_PERIOD": "60000",
+        "ATTESTATION_SCALING": "100",
+        "RELAY_SERVER": "https://oracles.generalprotocols.com/",
+        "OPERATOR_NAME": "General Protocols",
+        "STARTING_TIMESTAMP": "1680523200",
+        "OPERATOR_WEBSITE": "https://generalprotocols.com/price-oracle-policy/",
+        "SOURCE_NAME": "General Protocols",
+        "SOURCE_WEBSITE": "https://generalprotocols.com/price-source-policy",
+        "SOURCE_DENOMINATOR_UNIT_NAME": "Bitcoin Cash",
+        "SOURCE_DENOMINATOR_UNIT_CODE": "BCH",
+        "OPERATOR_HASH": "12eed4eeaa538698067ebdb67ff7a68d1ecd93d39d895f14eb9113e3e89e8f5c",
+        "SOURCE_HASH": "fcd3a76f129aa9f5436d0acb670be767c8fe68c2b1726c28008176a5e8b8b699",
+        "ENDING_TIMESTAMP": "1839412800"
+      },
+      "rawResponse": {
+        "oracleMetadata": [
+          {
+            "message": "073614640b000000caffffff555344",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "bf2b01416f62d234a6fe708ba16fd20cf1eb6a81484f3af5bf1c975d4664beb0ed3f9738c95d844dd40c4d2d6ea5c926030a33ba507417a31b7d3bf381fb77ad"
+          },
+          {
+            "message": "073614640a000000cbffffff555320446f6c6c6172",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "b9b1af297f690d6a042d5ac8ca2bf2e1c6de890f5600c07a31cd345276a7f5f3777fa42f8ce799d19638f66f842f14aebd605624f96486e6fcfdf5a40157a6e4"
+          },
+          {
+            "message": "0736146407000000f9ffffff3630303030",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "fe4425c85177e4a07bdc255086c723c322c5c32c59ca3af156a4bf75028c87f522a0254fffdc5c6c2b2b7c667db0efb95fb39dc9faac819024726b1273885c72"
+          },
+          {
+            "message": "0736146406000000faffffff313030",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "6802a1254ba5fa23dc3fdb89cfdb7d95ceeb40fbb04cdfa6faa5a029650b739c6078cd3f5bc7bd817569c18fe158966fcf6b1c1803fd719f6da701c529da7e19"
+          },
+          {
+            "message": "0736146403000000fdffffff68747470733a2f2f6f7261636c65732e67656e6572616c70726f746f636f6c732e636f6d2f",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "96fd4defea4f6944597ea7f579aa13da352d995913234a4b1dac4c2e3f065dd1c1af87492b499872957be5d081596a3495c422f01a6264b1dc23a5e3615e3705"
+          },
+          {
+            "message": "0736146401000000ffffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "07e6bfa6513a76e0b0a9f80f3029d8e9c877998cbd9b69fe2382b03eb5931adc0a0d2b1004aeafc08f0687aa45a83e10e317bce7ad9e961c365591a9b7f560b8"
+          },
+          {
+            "message": "eec62a6448600000fcffffff31363830353233323030",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "768d3c65cbc1bdccb10b81c4490f1f0bf86a634518cb65db02cacdf7262ece41ed972f658fe9533f720ec6d2925af970b1f383c37db9499bad2960df7762f966"
+          },
+          {
+            "message": "e2283164837b0000feffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d6f7261636c652d706f6c6963792f",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "75833e06a82c84f30e375b4c9282cafaf6fb88e543b97151e7566208490453c7d3992b9f4af6b320c62e7bc57db4fb3bd1883b4edbbb9dfb6464ba796d9062b5"
+          },
+          {
+            "message": "e2283164857b0000cdffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "0ed71c217e42ca5969ab84b24509f33e185b3e7e86adb1a863c32f54484cf69bc550f1a9a0ee08ee533864434884dcabada30a47c1428604c0a58d058a40669e"
+          },
+          {
+            "message": "e2283164867b0000ccffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d736f757263652d706f6c696379",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "9ac9e54aab194bbd9a25836baab78da23f1bb94390871f2b4911b5700a0563b664fe3151cb2f488b763ecc9e7d7ef190d3665a4c984b9f1b2620a36d500445b9"
+          },
+          {
+            "message": "0389f9641ad20300c8ffffff426974636f696e2043617368",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "65895e31ceb577a430c659f3a4df27181e2295884be0ce4536b69ff6047677ab121c97a477e6446607d7478faf0c674e6882bb07e6db6f8a2f8c99c22eed8fbe"
+          },
+          {
+            "message": "0389f9641bd20300c7ffffff424348",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "6fa59411d2fb6712274f8a4e845b9f5456d431187e8074004f97fc92fe93f414346917e63344b0bc2fceb015bc451299cf455ebe387dbe99b025af20c20e0af9"
+          },
+          {
+            "message": "9d100365c1fa0300f8ffffff31326565643465656161353338363938303637656264623637666637613638643165636439336433396438393566313465623931313365336538396538663563",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "fed6eb9a267bcd2c78325539b2b105aa8c28f47993a77af8eb5b0eb9adae7ed0f4d9bbccddcd67ed76aacb78650668ca56db1081293ab89b47c77078164b73fa"
+          },
+          {
+            "message": "ea9c0c6afc761900c9ffffff66636433613736663132396161396635343336643061636236373062653736376338666536386332623137323663323830303831373661356538623862363939",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "a1ebe3c2bfb735c55be0933ddf8ee761e3cf0ec752f51c698747cde0c479bf4e97796e19879dd99749fd1099e5b2b4274635e30e86e7fc81001d17cae58109c7"
+          },
+          {
+            "message": "b29ec76a83941c00fbffffff31383339343132383030",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "4bf6ed4dbff9b0f6e5af16100a87abb2809820fb7e80dcf4472cd13b25b287e6843f4265339f12b12d5cae6ca7de1b07233abfa4a7c2e4b9ec9551cdd095ae31"
+          }
+        ]
+      },
+      "decodedMessages": [
+        {
+          "raw": {
+            "message": "073614640b000000caffffff555344",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "bf2b01416f62d234a6fe708ba16fd20cf1eb6a81484f3af5bf1c975d4664beb0ed3f9738c95d844dd40c4d2d6ea5c926030a33ba507417a31b7d3bf381fb77ad"
+          },
+          "decoded": {
+            "timestamp": 1679046151,
+            "timestampIso": "2023-03-17T09:42:31+00:00",
+            "sequence": 11,
+            "metadataType": -54,
+            "metadataTypeName": "SOURCE_NUMERATOR_UNIT_CODE",
+            "payloadHex": "555344",
+            "payloadUtf8": "USD"
+          }
+        },
+        {
+          "raw": {
+            "message": "073614640a000000cbffffff555320446f6c6c6172",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "b9b1af297f690d6a042d5ac8ca2bf2e1c6de890f5600c07a31cd345276a7f5f3777fa42f8ce799d19638f66f842f14aebd605624f96486e6fcfdf5a40157a6e4"
+          },
+          "decoded": {
+            "timestamp": 1679046151,
+            "timestampIso": "2023-03-17T09:42:31+00:00",
+            "sequence": 10,
+            "metadataType": -53,
+            "metadataTypeName": "SOURCE_NUMERATOR_UNIT_NAME",
+            "payloadHex": "555320446f6c6c6172",
+            "payloadUtf8": "US Dollar"
+          }
+        },
+        {
+          "raw": {
+            "message": "0736146407000000f9ffffff3630303030",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "fe4425c85177e4a07bdc255086c723c322c5c32c59ca3af156a4bf75028c87f522a0254fffdc5c6c2b2b7c667db0efb95fb39dc9faac819024726b1273885c72"
+          },
+          "decoded": {
+            "timestamp": 1679046151,
+            "timestampIso": "2023-03-17T09:42:31+00:00",
+            "sequence": 7,
+            "metadataType": -7,
+            "metadataTypeName": "ATTESTATION_PERIOD",
+            "payloadHex": "3630303030",
+            "payloadUtf8": "60000"
+          }
+        },
+        {
+          "raw": {
+            "message": "0736146406000000faffffff313030",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "6802a1254ba5fa23dc3fdb89cfdb7d95ceeb40fbb04cdfa6faa5a029650b739c6078cd3f5bc7bd817569c18fe158966fcf6b1c1803fd719f6da701c529da7e19"
+          },
+          "decoded": {
+            "timestamp": 1679046151,
+            "timestampIso": "2023-03-17T09:42:31+00:00",
+            "sequence": 6,
+            "metadataType": -6,
+            "metadataTypeName": "ATTESTATION_SCALING",
+            "payloadHex": "313030",
+            "payloadUtf8": "100"
+          }
+        },
+        {
+          "raw": {
+            "message": "0736146403000000fdffffff68747470733a2f2f6f7261636c65732e67656e6572616c70726f746f636f6c732e636f6d2f",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "96fd4defea4f6944597ea7f579aa13da352d995913234a4b1dac4c2e3f065dd1c1af87492b499872957be5d081596a3495c422f01a6264b1dc23a5e3615e3705"
+          },
+          "decoded": {
+            "timestamp": 1679046151,
+            "timestampIso": "2023-03-17T09:42:31+00:00",
+            "sequence": 3,
+            "metadataType": -3,
+            "metadataTypeName": "RELAY_SERVER",
+            "payloadHex": "68747470733a2f2f6f7261636c65732e67656e6572616c70726f746f636f6c732e636f6d2f",
+            "payloadUtf8": "https://oracles.generalprotocols.com/"
+          }
+        },
+        {
+          "raw": {
+            "message": "0736146401000000ffffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "07e6bfa6513a76e0b0a9f80f3029d8e9c877998cbd9b69fe2382b03eb5931adc0a0d2b1004aeafc08f0687aa45a83e10e317bce7ad9e961c365591a9b7f560b8"
+          },
+          "decoded": {
+            "timestamp": 1679046151,
+            "timestampIso": "2023-03-17T09:42:31+00:00",
+            "sequence": 1,
+            "metadataType": -1,
+            "metadataTypeName": "OPERATOR_NAME",
+            "payloadHex": "47656e6572616c2050726f746f636f6c73",
+            "payloadUtf8": "General Protocols"
+          }
+        },
+        {
+          "raw": {
+            "message": "eec62a6448600000fcffffff31363830353233323030",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "768d3c65cbc1bdccb10b81c4490f1f0bf86a634518cb65db02cacdf7262ece41ed972f658fe9533f720ec6d2925af970b1f383c37db9499bad2960df7762f966"
+          },
+          "decoded": {
+            "timestamp": 1680525038,
+            "timestampIso": "2023-04-03T12:30:38+00:00",
+            "sequence": 24648,
+            "metadataType": -4,
+            "metadataTypeName": "STARTING_TIMESTAMP",
+            "payloadHex": "31363830353233323030",
+            "payloadUtf8": "1680523200"
+          }
+        },
+        {
+          "raw": {
+            "message": "e2283164837b0000feffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d6f7261636c652d706f6c6963792f",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "75833e06a82c84f30e375b4c9282cafaf6fb88e543b97151e7566208490453c7d3992b9f4af6b320c62e7bc57db4fb3bd1883b4edbbb9dfb6464ba796d9062b5"
+          },
+          "decoded": {
+            "timestamp": 1680943330,
+            "timestampIso": "2023-04-08T08:42:10+00:00",
+            "sequence": 31619,
+            "metadataType": -2,
+            "metadataTypeName": "OPERATOR_WEBSITE",
+            "payloadHex": "68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d6f7261636c652d706f6c6963792f",
+            "payloadUtf8": "https://generalprotocols.com/price-oracle-policy/"
+          }
+        },
+        {
+          "raw": {
+            "message": "e2283164857b0000cdffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "0ed71c217e42ca5969ab84b24509f33e185b3e7e86adb1a863c32f54484cf69bc550f1a9a0ee08ee533864434884dcabada30a47c1428604c0a58d058a40669e"
+          },
+          "decoded": {
+            "timestamp": 1680943330,
+            "timestampIso": "2023-04-08T08:42:10+00:00",
+            "sequence": 31621,
+            "metadataType": -51,
+            "metadataTypeName": "SOURCE_NAME",
+            "payloadHex": "47656e6572616c2050726f746f636f6c73",
+            "payloadUtf8": "General Protocols"
+          }
+        },
+        {
+          "raw": {
+            "message": "e2283164867b0000ccffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d736f757263652d706f6c696379",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "9ac9e54aab194bbd9a25836baab78da23f1bb94390871f2b4911b5700a0563b664fe3151cb2f488b763ecc9e7d7ef190d3665a4c984b9f1b2620a36d500445b9"
+          },
+          "decoded": {
+            "timestamp": 1680943330,
+            "timestampIso": "2023-04-08T08:42:10+00:00",
+            "sequence": 31622,
+            "metadataType": -52,
+            "metadataTypeName": "SOURCE_WEBSITE",
+            "payloadHex": "68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d736f757263652d706f6c696379",
+            "payloadUtf8": "https://generalprotocols.com/price-source-policy"
+          }
+        },
+        {
+          "raw": {
+            "message": "0389f9641ad20300c8ffffff426974636f696e2043617368",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "65895e31ceb577a430c659f3a4df27181e2295884be0ce4536b69ff6047677ab121c97a477e6446607d7478faf0c674e6882bb07e6db6f8a2f8c99c22eed8fbe"
+          },
+          "decoded": {
+            "timestamp": 1694075139,
+            "timestampIso": "2023-09-07T08:25:39+00:00",
+            "sequence": 250394,
+            "metadataType": -56,
+            "metadataTypeName": "SOURCE_DENOMINATOR_UNIT_NAME",
+            "payloadHex": "426974636f696e2043617368",
+            "payloadUtf8": "Bitcoin Cash"
+          }
+        },
+        {
+          "raw": {
+            "message": "0389f9641bd20300c7ffffff424348",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "6fa59411d2fb6712274f8a4e845b9f5456d431187e8074004f97fc92fe93f414346917e63344b0bc2fceb015bc451299cf455ebe387dbe99b025af20c20e0af9"
+          },
+          "decoded": {
+            "timestamp": 1694075139,
+            "timestampIso": "2023-09-07T08:25:39+00:00",
+            "sequence": 250395,
+            "metadataType": -57,
+            "metadataTypeName": "SOURCE_DENOMINATOR_UNIT_CODE",
+            "payloadHex": "424348",
+            "payloadUtf8": "BCH"
+          }
+        },
+        {
+          "raw": {
+            "message": "9d100365c1fa0300f8ffffff31326565643465656161353338363938303637656264623637666637613638643165636439336433396438393566313465623931313365336538396538663563",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "fed6eb9a267bcd2c78325539b2b105aa8c28f47993a77af8eb5b0eb9adae7ed0f4d9bbccddcd67ed76aacb78650668ca56db1081293ab89b47c77078164b73fa"
+          },
+          "decoded": {
+            "timestamp": 1694699677,
+            "timestampIso": "2023-09-14T13:54:37+00:00",
+            "sequence": 260801,
+            "metadataType": -8,
+            "metadataTypeName": "OPERATOR_HASH",
+            "payloadHex": "31326565643465656161353338363938303637656264623637666637613638643165636439336433396438393566313465623931313365336538396538663563",
+            "payloadUtf8": "12eed4eeaa538698067ebdb67ff7a68d1ecd93d39d895f14eb9113e3e89e8f5c"
+          }
+        },
+        {
+          "raw": {
+            "message": "ea9c0c6afc761900c9ffffff66636433613736663132396161396635343336643061636236373062653736376338666536386332623137323663323830303831373661356538623862363939",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "a1ebe3c2bfb735c55be0933ddf8ee761e3cf0ec752f51c698747cde0c479bf4e97796e19879dd99749fd1099e5b2b4274635e30e86e7fc81001d17cae58109c7"
+          },
+          "decoded": {
+            "timestamp": 1779211498,
+            "timestampIso": "2026-05-19T17:24:58+00:00",
+            "sequence": 1668860,
+            "metadataType": -55,
+            "metadataTypeName": "SOURCE_HASH",
+            "payloadHex": "66636433613736663132396161396635343336643061636236373062653736376338666536386332623137323663323830303831373661356538623862363939",
+            "payloadUtf8": "fcd3a76f129aa9f5436d0acb670be767c8fe68c2b1726c28008176a5e8b8b699"
+          }
+        },
+        {
+          "raw": {
+            "message": "b29ec76a83941c00fbffffff31383339343132383030",
+            "publicKey": "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            "signature": "4bf6ed4dbff9b0f6e5af16100a87abb2809820fb7e80dcf4472cd13b25b287e6843f4265339f12b12d5cae6ca7de1b07233abfa4a7c2e4b9ec9551cdd095ae31"
+          },
+          "decoded": {
+            "timestamp": 1791467186,
+            "timestampIso": "2026-10-08T13:46:26+00:00",
+            "sequence": 1873027,
+            "metadataType": -5,
+            "metadataTypeName": "ENDING_TIMESTAMP",
+            "payloadHex": "31383339343132383030",
+            "payloadUtf8": "1839412800"
+          }
+        }
+      ]
+    },
+    "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5": {
+      "decodedSummary": {
+        "OPERATOR_WEBSITE": "https://generalprotocols.com/price-oracle-policy/",
+        "RELAY_SERVER": "https://oracles.generalprotocols.com/",
+        "STARTING_TIMESTAMP": "1680523200",
+        "ATTESTATION_SCALING": "100",
+        "ATTESTATION_PERIOD": "60000",
+        "SOURCE_NAME": "General Protocols",
+        "SOURCE_WEBSITE": "https://generalprotocols.com/price-source-policy",
+        "SOURCE_NUMERATOR_UNIT_NAME": "Euro",
+        "SOURCE_NUMERATOR_UNIT_CODE": "EUR",
+        "OPERATOR_NAME": "General Protocols",
+        "SOURCE_DENOMINATOR_UNIT_NAME": "Bitcoin Cash",
+        "SOURCE_DENOMINATOR_UNIT_CODE": "BCH",
+        "OPERATOR_HASH": "12eed4eeaa538698067ebdb67ff7a68d1ecd93d39d895f14eb9113e3e89e8f5c",
+        "SOURCE_HASH": "fcd3a76f129aa9f5436d0acb670be767c8fe68c2b1726c28008176a5e8b8b699",
+        "ENDING_TIMESTAMP": "1839412800"
+      },
+      "rawResponse": {
+        "oracleMetadata": [
+          {
+            "message": "b08a926402000000feffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d6f7261636c652d706f6c6963792f",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "1fd0cb7e65e27067fbe83d7c0dd8f2306172f86e82b22f935346e158abb98a63f5d15429f454ed35ed19fe1ee211fdfb0eb260a5593397d6de1abf44a36ce439"
+          },
+          {
+            "message": "b08a926403000000fdffffff68747470733a2f2f6f7261636c65732e67656e6572616c70726f746f636f6c732e636f6d2f",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "c1d66b5c84d885eef774a6fc793c6c8adcbeffaa472063844c7cdbc11609af2d4e859eb78051587b37527b28db1fb740ae1c8f79b276ca84909010918c6db981"
+          },
+          {
+            "message": "b08a926404000000fcffffff31363830353233323030",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "6c77710e4d5eab570d3259d34145252b9d3655264bb759f1900b08fa65e449acac7770aa11c8a187fc71c3c1396bca90e04dde9115a079ae376ded41b3a2bc0f"
+          },
+          {
+            "message": "b08a926406000000faffffff313030",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "9d3ba73cf85c94e3b9b9a6b252f5abdcdd30e627fcd0c3f7d0c13979246406e6476675474923b1f73cc95e665b95638d837ae644779f577dfe0a67d9a5f9845f"
+          },
+          {
+            "message": "b08a926407000000f9ffffff3630303030",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "3a66e426a89b9e3ec398c70df571843fee4b23a9d2998aa2ade41c675f4f650ea7c95b0ea6fbd9fbf0771ccba8afe84d6bd87d6382ebf21df407440146647c22"
+          },
+          {
+            "message": "b08a926409000000cdffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "5d87ac22ecd7a6fca83ebcbf1ac5700415165b2fbf5e93ae4bbf008fdcdc0066f9ab3515a6744770e076abfbd52905160a54878b0ea4386001be814d45f151f9"
+          },
+          {
+            "message": "b08a92640a000000ccffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d736f757263652d706f6c696379",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "5a5e591f0eaa348ba8fd1a926a35e7d80d1cf80b4bd43d4a8499a38da1571f2638a9c33b5107462095459e05ea12eae43aad3d33ea970aa291d06c3314474768"
+          },
+          {
+            "message": "b08a92640b000000cbffffff4575726f",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "0813a3c911811cfa26d9ad3d3c7ee63ba596527c16cb02f377e6f550330fd7a5aec8ec7538ae2c8803ed3d72a9967157bef6b261d7611f1f342ef49dacddc991"
+          },
+          {
+            "message": "b08a92640c000000caffffff455552",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "061ced5b6a6660059f35b5cb4be1d6aaf5097fae99b6df8f3831f21e3af36ffc372736785283b924eb32a49905c0b4c52c8be96dc8d872ce2f41f409b5be0350"
+          },
+          {
+            "message": "b08a926401000000ffffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "1ed3ad28f73f61db30632f879db6ef028619e52f7b1a891975e7ba04126b4002a8b86b9221d7e3e700ba3457a9d581a029c5b90d6001adf732206081c8c0feaa"
+          },
+          {
+            "message": "0389f9644eb70100c8ffffff426974636f696e2043617368",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "c91761a0111f6f9917cb41cb1187efb790acd862bb4dd3c497c6864ee3219c20e25a99cdf8c860493f9dd0a2cf8d68359c8c876330caf677c672d55da7322179"
+          },
+          {
+            "message": "0389f9644fb70100c7ffffff424348",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "4fe07ebca61e3ad27e61dc6dc2a086239107a7ab513cb540ba5926d984d35c8a42edec16b05cd48af44327c1afc263d9437f439ee1d7f3f4b2ed53dce591c387"
+          },
+          {
+            "message": "a7100365f5df0100f8ffffff31326565643465656161353338363938303637656264623637666637613638643165636439336433396438393566313465623931313365336538396538663563",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "d643f55e83c8a10e2db92f9680889b13dd715d69f4ebdb09fc42a9ad17212062d94a2dd49b35bc6dda66308f83bb3561cd6614c39645cd3ab67569cafa74ec03"
+          },
+          {
+            "message": "299d0c6a355c1700c9ffffff66636433613736663132396161396635343336643061636236373062653736376338666536386332623137323663323830303831373661356538623862363939",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "e07ba64631865764857d70353c4b6113f72b64ed38a53957795ae517adcdb060ce57e716cef51fc18636ee42fb681ab78461b6ce46725edf6944a1cf06f1d5af"
+          },
+          {
+            "message": "ad9ec76ab1791a00fbffffff31383339343132383030",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "62a0f66fb893022731d44aab3e018a4ffc1122d9588d6fe703c06d2eab9e0b2afe684571ce58a94c01f901723e336f5ffd3444877994da83fb752a223dad6758"
+          }
+        ]
+      },
+      "decodedMessages": [
+        {
+          "raw": {
+            "message": "b08a926402000000feffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d6f7261636c652d706f6c6963792f",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "1fd0cb7e65e27067fbe83d7c0dd8f2306172f86e82b22f935346e158abb98a63f5d15429f454ed35ed19fe1ee211fdfb0eb260a5593397d6de1abf44a36ce439"
+          },
+          "decoded": {
+            "timestamp": 1687325360,
+            "timestampIso": "2023-06-21T05:29:20+00:00",
+            "sequence": 2,
+            "metadataType": -2,
+            "metadataTypeName": "OPERATOR_WEBSITE",
+            "payloadHex": "68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d6f7261636c652d706f6c6963792f",
+            "payloadUtf8": "https://generalprotocols.com/price-oracle-policy/"
+          }
+        },
+        {
+          "raw": {
+            "message": "b08a926403000000fdffffff68747470733a2f2f6f7261636c65732e67656e6572616c70726f746f636f6c732e636f6d2f",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "c1d66b5c84d885eef774a6fc793c6c8adcbeffaa472063844c7cdbc11609af2d4e859eb78051587b37527b28db1fb740ae1c8f79b276ca84909010918c6db981"
+          },
+          "decoded": {
+            "timestamp": 1687325360,
+            "timestampIso": "2023-06-21T05:29:20+00:00",
+            "sequence": 3,
+            "metadataType": -3,
+            "metadataTypeName": "RELAY_SERVER",
+            "payloadHex": "68747470733a2f2f6f7261636c65732e67656e6572616c70726f746f636f6c732e636f6d2f",
+            "payloadUtf8": "https://oracles.generalprotocols.com/"
+          }
+        },
+        {
+          "raw": {
+            "message": "b08a926404000000fcffffff31363830353233323030",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "6c77710e4d5eab570d3259d34145252b9d3655264bb759f1900b08fa65e449acac7770aa11c8a187fc71c3c1396bca90e04dde9115a079ae376ded41b3a2bc0f"
+          },
+          "decoded": {
+            "timestamp": 1687325360,
+            "timestampIso": "2023-06-21T05:29:20+00:00",
+            "sequence": 4,
+            "metadataType": -4,
+            "metadataTypeName": "STARTING_TIMESTAMP",
+            "payloadHex": "31363830353233323030",
+            "payloadUtf8": "1680523200"
+          }
+        },
+        {
+          "raw": {
+            "message": "b08a926406000000faffffff313030",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "9d3ba73cf85c94e3b9b9a6b252f5abdcdd30e627fcd0c3f7d0c13979246406e6476675474923b1f73cc95e665b95638d837ae644779f577dfe0a67d9a5f9845f"
+          },
+          "decoded": {
+            "timestamp": 1687325360,
+            "timestampIso": "2023-06-21T05:29:20+00:00",
+            "sequence": 6,
+            "metadataType": -6,
+            "metadataTypeName": "ATTESTATION_SCALING",
+            "payloadHex": "313030",
+            "payloadUtf8": "100"
+          }
+        },
+        {
+          "raw": {
+            "message": "b08a926407000000f9ffffff3630303030",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "3a66e426a89b9e3ec398c70df571843fee4b23a9d2998aa2ade41c675f4f650ea7c95b0ea6fbd9fbf0771ccba8afe84d6bd87d6382ebf21df407440146647c22"
+          },
+          "decoded": {
+            "timestamp": 1687325360,
+            "timestampIso": "2023-06-21T05:29:20+00:00",
+            "sequence": 7,
+            "metadataType": -7,
+            "metadataTypeName": "ATTESTATION_PERIOD",
+            "payloadHex": "3630303030",
+            "payloadUtf8": "60000"
+          }
+        },
+        {
+          "raw": {
+            "message": "b08a926409000000cdffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "5d87ac22ecd7a6fca83ebcbf1ac5700415165b2fbf5e93ae4bbf008fdcdc0066f9ab3515a6744770e076abfbd52905160a54878b0ea4386001be814d45f151f9"
+          },
+          "decoded": {
+            "timestamp": 1687325360,
+            "timestampIso": "2023-06-21T05:29:20+00:00",
+            "sequence": 9,
+            "metadataType": -51,
+            "metadataTypeName": "SOURCE_NAME",
+            "payloadHex": "47656e6572616c2050726f746f636f6c73",
+            "payloadUtf8": "General Protocols"
+          }
+        },
+        {
+          "raw": {
+            "message": "b08a92640a000000ccffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d736f757263652d706f6c696379",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "5a5e591f0eaa348ba8fd1a926a35e7d80d1cf80b4bd43d4a8499a38da1571f2638a9c33b5107462095459e05ea12eae43aad3d33ea970aa291d06c3314474768"
+          },
+          "decoded": {
+            "timestamp": 1687325360,
+            "timestampIso": "2023-06-21T05:29:20+00:00",
+            "sequence": 10,
+            "metadataType": -52,
+            "metadataTypeName": "SOURCE_WEBSITE",
+            "payloadHex": "68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d736f757263652d706f6c696379",
+            "payloadUtf8": "https://generalprotocols.com/price-source-policy"
+          }
+        },
+        {
+          "raw": {
+            "message": "b08a92640b000000cbffffff4575726f",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "0813a3c911811cfa26d9ad3d3c7ee63ba596527c16cb02f377e6f550330fd7a5aec8ec7538ae2c8803ed3d72a9967157bef6b261d7611f1f342ef49dacddc991"
+          },
+          "decoded": {
+            "timestamp": 1687325360,
+            "timestampIso": "2023-06-21T05:29:20+00:00",
+            "sequence": 11,
+            "metadataType": -53,
+            "metadataTypeName": "SOURCE_NUMERATOR_UNIT_NAME",
+            "payloadHex": "4575726f",
+            "payloadUtf8": "Euro"
+          }
+        },
+        {
+          "raw": {
+            "message": "b08a92640c000000caffffff455552",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "061ced5b6a6660059f35b5cb4be1d6aaf5097fae99b6df8f3831f21e3af36ffc372736785283b924eb32a49905c0b4c52c8be96dc8d872ce2f41f409b5be0350"
+          },
+          "decoded": {
+            "timestamp": 1687325360,
+            "timestampIso": "2023-06-21T05:29:20+00:00",
+            "sequence": 12,
+            "metadataType": -54,
+            "metadataTypeName": "SOURCE_NUMERATOR_UNIT_CODE",
+            "payloadHex": "455552",
+            "payloadUtf8": "EUR"
+          }
+        },
+        {
+          "raw": {
+            "message": "b08a926401000000ffffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "1ed3ad28f73f61db30632f879db6ef028619e52f7b1a891975e7ba04126b4002a8b86b9221d7e3e700ba3457a9d581a029c5b90d6001adf732206081c8c0feaa"
+          },
+          "decoded": {
+            "timestamp": 1687325360,
+            "timestampIso": "2023-06-21T05:29:20+00:00",
+            "sequence": 1,
+            "metadataType": -1,
+            "metadataTypeName": "OPERATOR_NAME",
+            "payloadHex": "47656e6572616c2050726f746f636f6c73",
+            "payloadUtf8": "General Protocols"
+          }
+        },
+        {
+          "raw": {
+            "message": "0389f9644eb70100c8ffffff426974636f696e2043617368",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "c91761a0111f6f9917cb41cb1187efb790acd862bb4dd3c497c6864ee3219c20e25a99cdf8c860493f9dd0a2cf8d68359c8c876330caf677c672d55da7322179"
+          },
+          "decoded": {
+            "timestamp": 1694075139,
+            "timestampIso": "2023-09-07T08:25:39+00:00",
+            "sequence": 112462,
+            "metadataType": -56,
+            "metadataTypeName": "SOURCE_DENOMINATOR_UNIT_NAME",
+            "payloadHex": "426974636f696e2043617368",
+            "payloadUtf8": "Bitcoin Cash"
+          }
+        },
+        {
+          "raw": {
+            "message": "0389f9644fb70100c7ffffff424348",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "4fe07ebca61e3ad27e61dc6dc2a086239107a7ab513cb540ba5926d984d35c8a42edec16b05cd48af44327c1afc263d9437f439ee1d7f3f4b2ed53dce591c387"
+          },
+          "decoded": {
+            "timestamp": 1694075139,
+            "timestampIso": "2023-09-07T08:25:39+00:00",
+            "sequence": 112463,
+            "metadataType": -57,
+            "metadataTypeName": "SOURCE_DENOMINATOR_UNIT_CODE",
+            "payloadHex": "424348",
+            "payloadUtf8": "BCH"
+          }
+        },
+        {
+          "raw": {
+            "message": "a7100365f5df0100f8ffffff31326565643465656161353338363938303637656264623637666637613638643165636439336433396438393566313465623931313365336538396538663563",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "d643f55e83c8a10e2db92f9680889b13dd715d69f4ebdb09fc42a9ad17212062d94a2dd49b35bc6dda66308f83bb3561cd6614c39645cd3ab67569cafa74ec03"
+          },
+          "decoded": {
+            "timestamp": 1694699687,
+            "timestampIso": "2023-09-14T13:54:47+00:00",
+            "sequence": 122869,
+            "metadataType": -8,
+            "metadataTypeName": "OPERATOR_HASH",
+            "payloadHex": "31326565643465656161353338363938303637656264623637666637613638643165636439336433396438393566313465623931313365336538396538663563",
+            "payloadUtf8": "12eed4eeaa538698067ebdb67ff7a68d1ecd93d39d895f14eb9113e3e89e8f5c"
+          }
+        },
+        {
+          "raw": {
+            "message": "299d0c6a355c1700c9ffffff66636433613736663132396161396635343336643061636236373062653736376338666536386332623137323663323830303831373661356538623862363939",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "e07ba64631865764857d70353c4b6113f72b64ed38a53957795ae517adcdb060ce57e716cef51fc18636ee42fb681ab78461b6ce46725edf6944a1cf06f1d5af"
+          },
+          "decoded": {
+            "timestamp": 1779211561,
+            "timestampIso": "2026-05-19T17:26:01+00:00",
+            "sequence": 1530933,
+            "metadataType": -55,
+            "metadataTypeName": "SOURCE_HASH",
+            "payloadHex": "66636433613736663132396161396635343336643061636236373062653736376338666536386332623137323663323830303831373661356538623862363939",
+            "payloadUtf8": "fcd3a76f129aa9f5436d0acb670be767c8fe68c2b1726c28008176a5e8b8b699"
+          }
+        },
+        {
+          "raw": {
+            "message": "ad9ec76ab1791a00fbffffff31383339343132383030",
+            "publicKey": "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            "signature": "62a0f66fb893022731d44aab3e018a4ffc1122d9588d6fe703c06d2eab9e0b2afe684571ce58a94c01f901723e336f5ffd3444877994da83fb752a223dad6758"
+          },
+          "decoded": {
+            "timestamp": 1791467181,
+            "timestampIso": "2026-10-08T13:46:21+00:00",
+            "sequence": 1735089,
+            "metadataType": -5,
+            "metadataTypeName": "ENDING_TIMESTAMP",
+            "payloadHex": "31383339343132383030",
+            "payloadUtf8": "1839412800"
+          }
+        }
+      ]
+    },
+    "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a": {
+      "decodedSummary": {
+        "SOURCE_NUMERATOR_UNIT_CODE": "CNY",
+        "SOURCE_NUMERATOR_UNIT_NAME": "Chinese Yuan",
+        "ATTESTATION_PERIOD": "60000",
+        "ATTESTATION_SCALING": "100",
+        "RELAY_SERVER": "https://oracles.generalprotocols.com/",
+        "OPERATOR_NAME": "General Protocols",
+        "STARTING_TIMESTAMP": "1680523200",
+        "OPERATOR_WEBSITE": "https://generalprotocols.com/price-oracle-policy/",
+        "SOURCE_NAME": "General Protocols",
+        "SOURCE_WEBSITE": "https://generalprotocols.com/price-source-policy",
+        "SOURCE_DENOMINATOR_UNIT_NAME": "Bitcoin Cash",
+        "SOURCE_DENOMINATOR_UNIT_CODE": "BCH",
+        "OPERATOR_HASH": "12eed4eeaa538698067ebdb67ff7a68d1ecd93d39d895f14eb9113e3e89e8f5c",
+        "ENDING_TIMESTAMP": "1800014400",
+        "SOURCE_HASH": "fcd3a76f129aa9f5436d0acb670be767c8fe68c2b1726c28008176a5e8b8b699"
+      },
+      "rawResponse": {
+        "oracleMetadata": [
+          {
+            "message": "143614640b000000caffffff434e59",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "06821013833103f7f47a092bccb94c4f8019430cba926ff8d64e4cbea1edb265c45940834a015a801478e359f98175e260acc5d0fc9e494b100a114d8c6c2f7e"
+          },
+          {
+            "message": "143614640a000000cbffffff4368696e657365205975616e",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "5c3daa3b2a6a6ee0f5165f32dcd5c01efde24db21007bf491b01826ed19c856509b1e6867c4862e83f1bf87711afcf5abc8f347add1bb83ff8ada6a49c0f7bee"
+          },
+          {
+            "message": "1436146407000000f9ffffff3630303030",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "1260816c39c6c555795a028ca06558629e45bb5654c007d91a9c67878949363757e5e966a1a342d8ae943d5b0fb1b7f0c8670328b6985562062aa67393dd4d1b"
+          },
+          {
+            "message": "1436146406000000faffffff313030",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "3e5a84f673297f17d8d2afd3fc0b935d8691bac232d403c12683a19dfb3a12f2a270de55ffc135cba8520170354573a4bb3b2c734c43eedfbb4ce4be803ffd68"
+          },
+          {
+            "message": "1436146403000000fdffffff68747470733a2f2f6f7261636c65732e67656e6572616c70726f746f636f6c732e636f6d2f",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "aec5c4593b754e9f8060470f5fc4ec5de648c64b7032d1bd7c35113562ee454fc76f0d226df6b1b4e196023330388bdc8297fd6efd6e4a32bfafd6d086b0df44"
+          },
+          {
+            "message": "1436146401000000ffffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "8c8c34156d83189c1bcffa63209581813b33e2986052a8fac63e81e9fc8ef6da80bbc56ef373323628a0f68b543fe8b13a3f84bd5e18c45537704d0b3dc8e5af"
+          },
+          {
+            "message": "e8c62a6448600000fcffffff31363830353233323030",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "46799a02411803e8ab2772354662a16c524e02181114ea8b3e05a11d9288dc26721a714edc0ef7c75bfecf028d1684a745553b4682ca9e5e5fa6aa4a1013c92e"
+          },
+          {
+            "message": "e5283164837b0000feffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d6f7261636c652d706f6c6963792f",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "d6374651c5fd87ebf3029bad9336381b1b92b197978883b5bf4d923c6da31fa89c8cd908cc6b5d74924ed6daea046fb00579d7f63a30247835550bd81dfe19da"
+          },
+          {
+            "message": "e5283164857b0000cdffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "052aaa44e9241bd1a11d705c75a56b14602375323d4f30222de575d58a759b08afb89919ed776f5539049b68556c893acf03ee2073bde132906fd79504590e77"
+          },
+          {
+            "message": "e5283164867b0000ccffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d736f757263652d706f6c696379",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "d8fd1895036db461734f757f643b5701a4cd1a921e63daf5643ed37b8327c4a2f0ea4f4441c8fdde2dea3383bdca298bb95030986ad3e6539f8c61bd9b2d1da8"
+          },
+          {
+            "message": "0489f96418d20300c8ffffff426974636f696e2043617368",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "af6efb6e8dc2667c09b600831f7a096f746d18a84ee24be7dfd2e48711f9595df1fd0bf8b65990890e291112fc2ad8cb35bcbc8a5092d5fd7b6a7ad38cb09c85"
+          },
+          {
+            "message": "0489f96419d20300c7ffffff424348",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "2898effa945417f4d4f72fb2b537a3aa1f40a34709e4b734c0d0ccb1cde1632eb0491ddb4c89a552f8eb2919f7c152eb2fd9621fd6d8739c550d04bf802ac5a1"
+          },
+          {
+            "message": "a3100365bdfa0300f8ffffff31326565643465656161353338363938303637656264623637666637613638643165636439336433396438393566313465623931313365336538396538663563",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "285136e34cd7f0aac841b79e8a7c1adef5647c4e76b6829b3e43188e03ec5699e40e5512298d3a3ff193d90b3b035665fe45f5c18a7e5727162bfcb42bb835fe"
+          },
+          {
+            "message": "63e80c6952341500fbffffff31383030303134343030",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "cf96b90af639b1b13f8487a13de5e2aba1e0f484ff66553d22f47abe4d67c4a3071e1b8d394107c2d545c204651cde1d8d13044cb1d03f4794e36dbe5fbe5e30"
+          },
+          {
+            "message": "1b9d0c6a01771900c9ffffff66636433613736663132396161396635343336643061636236373062653736376338666536386332623137323663323830303831373661356538623862363939",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "2d3ac4eef41c88fb5a8a87ec3bd062fbdc177ae3962635f8400bce1897b0da71a9512aed0d17946316995bdbca7480430f1ea30d6f613033408278b542c4965e"
+          }
+        ]
+      },
+      "decodedMessages": [
+        {
+          "raw": {
+            "message": "143614640b000000caffffff434e59",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "06821013833103f7f47a092bccb94c4f8019430cba926ff8d64e4cbea1edb265c45940834a015a801478e359f98175e260acc5d0fc9e494b100a114d8c6c2f7e"
+          },
+          "decoded": {
+            "timestamp": 1679046164,
+            "timestampIso": "2023-03-17T09:42:44+00:00",
+            "sequence": 11,
+            "metadataType": -54,
+            "metadataTypeName": "SOURCE_NUMERATOR_UNIT_CODE",
+            "payloadHex": "434e59",
+            "payloadUtf8": "CNY"
+          }
+        },
+        {
+          "raw": {
+            "message": "143614640a000000cbffffff4368696e657365205975616e",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "5c3daa3b2a6a6ee0f5165f32dcd5c01efde24db21007bf491b01826ed19c856509b1e6867c4862e83f1bf87711afcf5abc8f347add1bb83ff8ada6a49c0f7bee"
+          },
+          "decoded": {
+            "timestamp": 1679046164,
+            "timestampIso": "2023-03-17T09:42:44+00:00",
+            "sequence": 10,
+            "metadataType": -53,
+            "metadataTypeName": "SOURCE_NUMERATOR_UNIT_NAME",
+            "payloadHex": "4368696e657365205975616e",
+            "payloadUtf8": "Chinese Yuan"
+          }
+        },
+        {
+          "raw": {
+            "message": "1436146407000000f9ffffff3630303030",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "1260816c39c6c555795a028ca06558629e45bb5654c007d91a9c67878949363757e5e966a1a342d8ae943d5b0fb1b7f0c8670328b6985562062aa67393dd4d1b"
+          },
+          "decoded": {
+            "timestamp": 1679046164,
+            "timestampIso": "2023-03-17T09:42:44+00:00",
+            "sequence": 7,
+            "metadataType": -7,
+            "metadataTypeName": "ATTESTATION_PERIOD",
+            "payloadHex": "3630303030",
+            "payloadUtf8": "60000"
+          }
+        },
+        {
+          "raw": {
+            "message": "1436146406000000faffffff313030",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "3e5a84f673297f17d8d2afd3fc0b935d8691bac232d403c12683a19dfb3a12f2a270de55ffc135cba8520170354573a4bb3b2c734c43eedfbb4ce4be803ffd68"
+          },
+          "decoded": {
+            "timestamp": 1679046164,
+            "timestampIso": "2023-03-17T09:42:44+00:00",
+            "sequence": 6,
+            "metadataType": -6,
+            "metadataTypeName": "ATTESTATION_SCALING",
+            "payloadHex": "313030",
+            "payloadUtf8": "100"
+          }
+        },
+        {
+          "raw": {
+            "message": "1436146403000000fdffffff68747470733a2f2f6f7261636c65732e67656e6572616c70726f746f636f6c732e636f6d2f",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "aec5c4593b754e9f8060470f5fc4ec5de648c64b7032d1bd7c35113562ee454fc76f0d226df6b1b4e196023330388bdc8297fd6efd6e4a32bfafd6d086b0df44"
+          },
+          "decoded": {
+            "timestamp": 1679046164,
+            "timestampIso": "2023-03-17T09:42:44+00:00",
+            "sequence": 3,
+            "metadataType": -3,
+            "metadataTypeName": "RELAY_SERVER",
+            "payloadHex": "68747470733a2f2f6f7261636c65732e67656e6572616c70726f746f636f6c732e636f6d2f",
+            "payloadUtf8": "https://oracles.generalprotocols.com/"
+          }
+        },
+        {
+          "raw": {
+            "message": "1436146401000000ffffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "8c8c34156d83189c1bcffa63209581813b33e2986052a8fac63e81e9fc8ef6da80bbc56ef373323628a0f68b543fe8b13a3f84bd5e18c45537704d0b3dc8e5af"
+          },
+          "decoded": {
+            "timestamp": 1679046164,
+            "timestampIso": "2023-03-17T09:42:44+00:00",
+            "sequence": 1,
+            "metadataType": -1,
+            "metadataTypeName": "OPERATOR_NAME",
+            "payloadHex": "47656e6572616c2050726f746f636f6c73",
+            "payloadUtf8": "General Protocols"
+          }
+        },
+        {
+          "raw": {
+            "message": "e8c62a6448600000fcffffff31363830353233323030",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "46799a02411803e8ab2772354662a16c524e02181114ea8b3e05a11d9288dc26721a714edc0ef7c75bfecf028d1684a745553b4682ca9e5e5fa6aa4a1013c92e"
+          },
+          "decoded": {
+            "timestamp": 1680525032,
+            "timestampIso": "2023-04-03T12:30:32+00:00",
+            "sequence": 24648,
+            "metadataType": -4,
+            "metadataTypeName": "STARTING_TIMESTAMP",
+            "payloadHex": "31363830353233323030",
+            "payloadUtf8": "1680523200"
+          }
+        },
+        {
+          "raw": {
+            "message": "e5283164837b0000feffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d6f7261636c652d706f6c6963792f",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "d6374651c5fd87ebf3029bad9336381b1b92b197978883b5bf4d923c6da31fa89c8cd908cc6b5d74924ed6daea046fb00579d7f63a30247835550bd81dfe19da"
+          },
+          "decoded": {
+            "timestamp": 1680943333,
+            "timestampIso": "2023-04-08T08:42:13+00:00",
+            "sequence": 31619,
+            "metadataType": -2,
+            "metadataTypeName": "OPERATOR_WEBSITE",
+            "payloadHex": "68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d6f7261636c652d706f6c6963792f",
+            "payloadUtf8": "https://generalprotocols.com/price-oracle-policy/"
+          }
+        },
+        {
+          "raw": {
+            "message": "e5283164857b0000cdffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "052aaa44e9241bd1a11d705c75a56b14602375323d4f30222de575d58a759b08afb89919ed776f5539049b68556c893acf03ee2073bde132906fd79504590e77"
+          },
+          "decoded": {
+            "timestamp": 1680943333,
+            "timestampIso": "2023-04-08T08:42:13+00:00",
+            "sequence": 31621,
+            "metadataType": -51,
+            "metadataTypeName": "SOURCE_NAME",
+            "payloadHex": "47656e6572616c2050726f746f636f6c73",
+            "payloadUtf8": "General Protocols"
+          }
+        },
+        {
+          "raw": {
+            "message": "e5283164867b0000ccffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d736f757263652d706f6c696379",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "d8fd1895036db461734f757f643b5701a4cd1a921e63daf5643ed37b8327c4a2f0ea4f4441c8fdde2dea3383bdca298bb95030986ad3e6539f8c61bd9b2d1da8"
+          },
+          "decoded": {
+            "timestamp": 1680943333,
+            "timestampIso": "2023-04-08T08:42:13+00:00",
+            "sequence": 31622,
+            "metadataType": -52,
+            "metadataTypeName": "SOURCE_WEBSITE",
+            "payloadHex": "68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d736f757263652d706f6c696379",
+            "payloadUtf8": "https://generalprotocols.com/price-source-policy"
+          }
+        },
+        {
+          "raw": {
+            "message": "0489f96418d20300c8ffffff426974636f696e2043617368",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "af6efb6e8dc2667c09b600831f7a096f746d18a84ee24be7dfd2e48711f9595df1fd0bf8b65990890e291112fc2ad8cb35bcbc8a5092d5fd7b6a7ad38cb09c85"
+          },
+          "decoded": {
+            "timestamp": 1694075140,
+            "timestampIso": "2023-09-07T08:25:40+00:00",
+            "sequence": 250392,
+            "metadataType": -56,
+            "metadataTypeName": "SOURCE_DENOMINATOR_UNIT_NAME",
+            "payloadHex": "426974636f696e2043617368",
+            "payloadUtf8": "Bitcoin Cash"
+          }
+        },
+        {
+          "raw": {
+            "message": "0489f96419d20300c7ffffff424348",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "2898effa945417f4d4f72fb2b537a3aa1f40a34709e4b734c0d0ccb1cde1632eb0491ddb4c89a552f8eb2919f7c152eb2fd9621fd6d8739c550d04bf802ac5a1"
+          },
+          "decoded": {
+            "timestamp": 1694075140,
+            "timestampIso": "2023-09-07T08:25:40+00:00",
+            "sequence": 250393,
+            "metadataType": -57,
+            "metadataTypeName": "SOURCE_DENOMINATOR_UNIT_CODE",
+            "payloadHex": "424348",
+            "payloadUtf8": "BCH"
+          }
+        },
+        {
+          "raw": {
+            "message": "a3100365bdfa0300f8ffffff31326565643465656161353338363938303637656264623637666637613638643165636439336433396438393566313465623931313365336538396538663563",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "285136e34cd7f0aac841b79e8a7c1adef5647c4e76b6829b3e43188e03ec5699e40e5512298d3a3ff193d90b3b035665fe45f5c18a7e5727162bfcb42bb835fe"
+          },
+          "decoded": {
+            "timestamp": 1694699683,
+            "timestampIso": "2023-09-14T13:54:43+00:00",
+            "sequence": 260797,
+            "metadataType": -8,
+            "metadataTypeName": "OPERATOR_HASH",
+            "payloadHex": "31326565643465656161353338363938303637656264623637666637613638643165636439336433396438393566313465623931313365336538396538663563",
+            "payloadUtf8": "12eed4eeaa538698067ebdb67ff7a68d1ecd93d39d895f14eb9113e3e89e8f5c"
+          }
+        },
+        {
+          "raw": {
+            "message": "63e80c6952341500fbffffff31383030303134343030",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "cf96b90af639b1b13f8487a13de5e2aba1e0f484ff66553d22f47abe4d67c4a3071e1b8d394107c2d545c204651cde1d8d13044cb1d03f4794e36dbe5fbe5e30"
+          },
+          "decoded": {
+            "timestamp": 1762453603,
+            "timestampIso": "2025-11-06T18:26:43+00:00",
+            "sequence": 1389650,
+            "metadataType": -5,
+            "metadataTypeName": "ENDING_TIMESTAMP",
+            "payloadHex": "31383030303134343030",
+            "payloadUtf8": "1800014400"
+          }
+        },
+        {
+          "raw": {
+            "message": "1b9d0c6a01771900c9ffffff66636433613736663132396161396635343336643061636236373062653736376338666536386332623137323663323830303831373661356538623862363939",
+            "publicKey": "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            "signature": "2d3ac4eef41c88fb5a8a87ec3bd062fbdc177ae3962635f8400bce1897b0da71a9512aed0d17946316995bdbca7480430f1ea30d6f613033408278b542c4965e"
+          },
+          "decoded": {
+            "timestamp": 1779211547,
+            "timestampIso": "2026-05-19T17:25:47+00:00",
+            "sequence": 1668865,
+            "metadataType": -55,
+            "metadataTypeName": "SOURCE_HASH",
+            "payloadHex": "66636433613736663132396161396635343336643061636236373062653736376338666536386332623137323663323830303831373661356538623862363939",
+            "payloadUtf8": "fcd3a76f129aa9f5436d0acb670be767c8fe68c2b1726c28008176a5e8b8b699"
+          }
+        }
+      ]
+    },
+    "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd": {
+      "decodedSummary": {
+        "SOURCE_NUMERATOR_UNIT_CODE": "XAU",
+        "SOURCE_NUMERATOR_UNIT_NAME": "Gold",
+        "ATTESTATION_PERIOD": "60000",
+        "ATTESTATION_SCALING": "100000",
+        "RELAY_SERVER": "https://oracles.generalprotocols.com/",
+        "OPERATOR_NAME": "General Protocols",
+        "STARTING_TIMESTAMP": "1680523200",
+        "OPERATOR_WEBSITE": "https://generalprotocols.com/price-oracle-policy/",
+        "SOURCE_NAME": "General Protocols",
+        "SOURCE_WEBSITE": "https://generalprotocols.com/price-source-policy",
+        "SOURCE_DENOMINATOR_UNIT_NAME": "Bitcoin Cash",
+        "SOURCE_DENOMINATOR_UNIT_CODE": "BCH",
+        "OPERATOR_HASH": "12eed4eeaa538698067ebdb67ff7a68d1ecd93d39d895f14eb9113e3e89e8f5c",
+        "ENDING_TIMESTAMP": "1800014400",
+        "SOURCE_HASH": "fcd3a76f129aa9f5436d0acb670be767c8fe68c2b1726c28008176a5e8b8b699"
+      },
+      "rawResponse": {
+        "oracleMetadata": [
+          {
+            "message": "073614640b000000caffffff584155",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "6a7e7e77e4fd02cb3d5381c035e2e58829e132fb3d50dd896082583c63779ab8d50e3c4a5030c71191e08b6b8d788428c1a723562c79a1e1d49c2a9da11120f2"
+          },
+          {
+            "message": "073614640a000000cbffffff476f6c64",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "2a8de5cd276ef5f51320f63b4d54e9bee653d5bf7b4c5e6ae18c3455d36e184a950c146c1edf7d1691df9a182443b88826d9387254231f05274b74036880ca4b"
+          },
+          {
+            "message": "0736146407000000f9ffffff3630303030",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "81c2fa76cd4647d4ea551631d9dc5a2e496e0639ef4624e64f5dbbb1c4692770c4e9e0688829d88969ec35f213ecf7ce508571bb13c46e1d0eb18bc0e18d9ae6"
+          },
+          {
+            "message": "0736146406000000faffffff313030303030",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "8def85ecbd5d759a66dd9e5f09206b821311926601befe91d89d7bd5ac58a5fb7442ccb60a84febc61d6cf88ea5e8890cfbf34ef63a16226f1a48894c9d1a36f"
+          },
+          {
+            "message": "0736146403000000fdffffff68747470733a2f2f6f7261636c65732e67656e6572616c70726f746f636f6c732e636f6d2f",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "62fd3b08884b02dca1db6c51d1a352413dfcb5ec57227d1106946a44211a3ccc8253374fd0bb3810909113571b619510b03e3fb0b31e0887fb55a9a9aba16eb7"
+          },
+          {
+            "message": "0736146401000000ffffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "4bec9b4beda6faa61aee2f99c449f80a16d03727a9d841a19091f00d9b19be5b142dd8ea08ccf45977957e75609fd6a346289796ca679b9f35400339e5d1d3f7"
+          },
+          {
+            "message": "dec62a6448600000fcffffff31363830353233323030",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "8fd2eedd28f084ff4e482f25f9f7553d4244c287e1f0b68635173662315bc42fdc7bc0d370b2c414f4e90666466e17b2aba4f46bea52d79265c6146e9504122c"
+          },
+          {
+            "message": "de283164837b0000feffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d6f7261636c652d706f6c6963792f",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "c74f120a5f2d522ee6a3851a47d8dcfa096eb0c431f45cc31ad69b333cd73ef2da9b95a8be50586aff38383631b218c0e8e7f9b086fec48553a0aaa3489f6f83"
+          },
+          {
+            "message": "de283164857b0000cdffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "44e99d2aca02c7f40dd56adf9055c369740decd62c94139439f2609961d8010963c0a1439685f63c58f08ae4805586fefdda56b87ab28026ec6dc3c78f9bef69"
+          },
+          {
+            "message": "de283164867b0000ccffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d736f757263652d706f6c696379",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "3bbe3718fa41c20e96c63ed7e5c6ed2e61d48ad717b195b6e734d32e2ce667526a8ed92d6b9f24d7b305d6061ebc55bbdcfe7c4f206ef909842f2424395142a5"
+          },
+          {
+            "message": "0589f96417d20300c8ffffff426974636f696e2043617368",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "1c1662911d11b1fc41c004c7782c4059dc765e0afa89edfb87537ef18f6e0a76d808c977c208e188ad84271471b9fbe6aeddbfdb600e77532988f20f268204ed"
+          },
+          {
+            "message": "0589f96418d20300c7ffffff424348",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "40119a718e2cbfb7edd67c57c1205a74326a251a7c6c3c2179aaf73d4dee97f1bec7970c6d9eac819aab365cbcfd50e3afe77241c4965f377ba005a3e6fc4049"
+          },
+          {
+            "message": "ab100365bcfa0300f8ffffff31326565643465656161353338363938303637656264623637666637613638643165636439336433396438393566313465623931313365336538396538663563",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "696648317335717e9ed3dd98476eb70b3c28fdc807ff2cddd54229cbf00ada657ab1a090d82a6db144632a2db33bd044c5ef5ee0e52d1239009f9fc924451d0b"
+          },
+          {
+            "message": "80e80c694e341500fbffffff31383030303134343030",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "35c344afcce27555e0ebc45aae71698c3cc0fcb75384450e8e77a78615cf0ca833aee0917a057639d511cf4d105d4fbc6a4eb13f123bb5471845e1ee6817c3f3"
+          },
+          {
+            "message": "329d0c6afe761900c9ffffff66636433613736663132396161396635343336643061636236373062653736376338666536386332623137323663323830303831373661356538623862363939",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "a75c38a26dfdf84b6d2b5a2ece1386a14dee06bac167e428131aafcebb929b5faa2908adc290de069c9ce8bf2a055fbd7b8c46b3aac78a36cb538f93fc321eb6"
+          }
+        ]
+      },
+      "decodedMessages": [
+        {
+          "raw": {
+            "message": "073614640b000000caffffff584155",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "6a7e7e77e4fd02cb3d5381c035e2e58829e132fb3d50dd896082583c63779ab8d50e3c4a5030c71191e08b6b8d788428c1a723562c79a1e1d49c2a9da11120f2"
+          },
+          "decoded": {
+            "timestamp": 1679046151,
+            "timestampIso": "2023-03-17T09:42:31+00:00",
+            "sequence": 11,
+            "metadataType": -54,
+            "metadataTypeName": "SOURCE_NUMERATOR_UNIT_CODE",
+            "payloadHex": "584155",
+            "payloadUtf8": "XAU"
+          }
+        },
+        {
+          "raw": {
+            "message": "073614640a000000cbffffff476f6c64",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "2a8de5cd276ef5f51320f63b4d54e9bee653d5bf7b4c5e6ae18c3455d36e184a950c146c1edf7d1691df9a182443b88826d9387254231f05274b74036880ca4b"
+          },
+          "decoded": {
+            "timestamp": 1679046151,
+            "timestampIso": "2023-03-17T09:42:31+00:00",
+            "sequence": 10,
+            "metadataType": -53,
+            "metadataTypeName": "SOURCE_NUMERATOR_UNIT_NAME",
+            "payloadHex": "476f6c64",
+            "payloadUtf8": "Gold"
+          }
+        },
+        {
+          "raw": {
+            "message": "0736146407000000f9ffffff3630303030",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "81c2fa76cd4647d4ea551631d9dc5a2e496e0639ef4624e64f5dbbb1c4692770c4e9e0688829d88969ec35f213ecf7ce508571bb13c46e1d0eb18bc0e18d9ae6"
+          },
+          "decoded": {
+            "timestamp": 1679046151,
+            "timestampIso": "2023-03-17T09:42:31+00:00",
+            "sequence": 7,
+            "metadataType": -7,
+            "metadataTypeName": "ATTESTATION_PERIOD",
+            "payloadHex": "3630303030",
+            "payloadUtf8": "60000"
+          }
+        },
+        {
+          "raw": {
+            "message": "0736146406000000faffffff313030303030",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "8def85ecbd5d759a66dd9e5f09206b821311926601befe91d89d7bd5ac58a5fb7442ccb60a84febc61d6cf88ea5e8890cfbf34ef63a16226f1a48894c9d1a36f"
+          },
+          "decoded": {
+            "timestamp": 1679046151,
+            "timestampIso": "2023-03-17T09:42:31+00:00",
+            "sequence": 6,
+            "metadataType": -6,
+            "metadataTypeName": "ATTESTATION_SCALING",
+            "payloadHex": "313030303030",
+            "payloadUtf8": "100000"
+          }
+        },
+        {
+          "raw": {
+            "message": "0736146403000000fdffffff68747470733a2f2f6f7261636c65732e67656e6572616c70726f746f636f6c732e636f6d2f",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "62fd3b08884b02dca1db6c51d1a352413dfcb5ec57227d1106946a44211a3ccc8253374fd0bb3810909113571b619510b03e3fb0b31e0887fb55a9a9aba16eb7"
+          },
+          "decoded": {
+            "timestamp": 1679046151,
+            "timestampIso": "2023-03-17T09:42:31+00:00",
+            "sequence": 3,
+            "metadataType": -3,
+            "metadataTypeName": "RELAY_SERVER",
+            "payloadHex": "68747470733a2f2f6f7261636c65732e67656e6572616c70726f746f636f6c732e636f6d2f",
+            "payloadUtf8": "https://oracles.generalprotocols.com/"
+          }
+        },
+        {
+          "raw": {
+            "message": "0736146401000000ffffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "4bec9b4beda6faa61aee2f99c449f80a16d03727a9d841a19091f00d9b19be5b142dd8ea08ccf45977957e75609fd6a346289796ca679b9f35400339e5d1d3f7"
+          },
+          "decoded": {
+            "timestamp": 1679046151,
+            "timestampIso": "2023-03-17T09:42:31+00:00",
+            "sequence": 1,
+            "metadataType": -1,
+            "metadataTypeName": "OPERATOR_NAME",
+            "payloadHex": "47656e6572616c2050726f746f636f6c73",
+            "payloadUtf8": "General Protocols"
+          }
+        },
+        {
+          "raw": {
+            "message": "dec62a6448600000fcffffff31363830353233323030",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "8fd2eedd28f084ff4e482f25f9f7553d4244c287e1f0b68635173662315bc42fdc7bc0d370b2c414f4e90666466e17b2aba4f46bea52d79265c6146e9504122c"
+          },
+          "decoded": {
+            "timestamp": 1680525022,
+            "timestampIso": "2023-04-03T12:30:22+00:00",
+            "sequence": 24648,
+            "metadataType": -4,
+            "metadataTypeName": "STARTING_TIMESTAMP",
+            "payloadHex": "31363830353233323030",
+            "payloadUtf8": "1680523200"
+          }
+        },
+        {
+          "raw": {
+            "message": "de283164837b0000feffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d6f7261636c652d706f6c6963792f",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "c74f120a5f2d522ee6a3851a47d8dcfa096eb0c431f45cc31ad69b333cd73ef2da9b95a8be50586aff38383631b218c0e8e7f9b086fec48553a0aaa3489f6f83"
+          },
+          "decoded": {
+            "timestamp": 1680943326,
+            "timestampIso": "2023-04-08T08:42:06+00:00",
+            "sequence": 31619,
+            "metadataType": -2,
+            "metadataTypeName": "OPERATOR_WEBSITE",
+            "payloadHex": "68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d6f7261636c652d706f6c6963792f",
+            "payloadUtf8": "https://generalprotocols.com/price-oracle-policy/"
+          }
+        },
+        {
+          "raw": {
+            "message": "de283164857b0000cdffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "44e99d2aca02c7f40dd56adf9055c369740decd62c94139439f2609961d8010963c0a1439685f63c58f08ae4805586fefdda56b87ab28026ec6dc3c78f9bef69"
+          },
+          "decoded": {
+            "timestamp": 1680943326,
+            "timestampIso": "2023-04-08T08:42:06+00:00",
+            "sequence": 31621,
+            "metadataType": -51,
+            "metadataTypeName": "SOURCE_NAME",
+            "payloadHex": "47656e6572616c2050726f746f636f6c73",
+            "payloadUtf8": "General Protocols"
+          }
+        },
+        {
+          "raw": {
+            "message": "de283164867b0000ccffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d736f757263652d706f6c696379",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "3bbe3718fa41c20e96c63ed7e5c6ed2e61d48ad717b195b6e734d32e2ce667526a8ed92d6b9f24d7b305d6061ebc55bbdcfe7c4f206ef909842f2424395142a5"
+          },
+          "decoded": {
+            "timestamp": 1680943326,
+            "timestampIso": "2023-04-08T08:42:06+00:00",
+            "sequence": 31622,
+            "metadataType": -52,
+            "metadataTypeName": "SOURCE_WEBSITE",
+            "payloadHex": "68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d736f757263652d706f6c696379",
+            "payloadUtf8": "https://generalprotocols.com/price-source-policy"
+          }
+        },
+        {
+          "raw": {
+            "message": "0589f96417d20300c8ffffff426974636f696e2043617368",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "1c1662911d11b1fc41c004c7782c4059dc765e0afa89edfb87537ef18f6e0a76d808c977c208e188ad84271471b9fbe6aeddbfdb600e77532988f20f268204ed"
+          },
+          "decoded": {
+            "timestamp": 1694075141,
+            "timestampIso": "2023-09-07T08:25:41+00:00",
+            "sequence": 250391,
+            "metadataType": -56,
+            "metadataTypeName": "SOURCE_DENOMINATOR_UNIT_NAME",
+            "payloadHex": "426974636f696e2043617368",
+            "payloadUtf8": "Bitcoin Cash"
+          }
+        },
+        {
+          "raw": {
+            "message": "0589f96418d20300c7ffffff424348",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "40119a718e2cbfb7edd67c57c1205a74326a251a7c6c3c2179aaf73d4dee97f1bec7970c6d9eac819aab365cbcfd50e3afe77241c4965f377ba005a3e6fc4049"
+          },
+          "decoded": {
+            "timestamp": 1694075141,
+            "timestampIso": "2023-09-07T08:25:41+00:00",
+            "sequence": 250392,
+            "metadataType": -57,
+            "metadataTypeName": "SOURCE_DENOMINATOR_UNIT_CODE",
+            "payloadHex": "424348",
+            "payloadUtf8": "BCH"
+          }
+        },
+        {
+          "raw": {
+            "message": "ab100365bcfa0300f8ffffff31326565643465656161353338363938303637656264623637666637613638643165636439336433396438393566313465623931313365336538396538663563",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "696648317335717e9ed3dd98476eb70b3c28fdc807ff2cddd54229cbf00ada657ab1a090d82a6db144632a2db33bd044c5ef5ee0e52d1239009f9fc924451d0b"
+          },
+          "decoded": {
+            "timestamp": 1694699691,
+            "timestampIso": "2023-09-14T13:54:51+00:00",
+            "sequence": 260796,
+            "metadataType": -8,
+            "metadataTypeName": "OPERATOR_HASH",
+            "payloadHex": "31326565643465656161353338363938303637656264623637666637613638643165636439336433396438393566313465623931313365336538396538663563",
+            "payloadUtf8": "12eed4eeaa538698067ebdb67ff7a68d1ecd93d39d895f14eb9113e3e89e8f5c"
+          }
+        },
+        {
+          "raw": {
+            "message": "80e80c694e341500fbffffff31383030303134343030",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "35c344afcce27555e0ebc45aae71698c3cc0fcb75384450e8e77a78615cf0ca833aee0917a057639d511cf4d105d4fbc6a4eb13f123bb5471845e1ee6817c3f3"
+          },
+          "decoded": {
+            "timestamp": 1762453632,
+            "timestampIso": "2025-11-06T18:27:12+00:00",
+            "sequence": 1389646,
+            "metadataType": -5,
+            "metadataTypeName": "ENDING_TIMESTAMP",
+            "payloadHex": "31383030303134343030",
+            "payloadUtf8": "1800014400"
+          }
+        },
+        {
+          "raw": {
+            "message": "329d0c6afe761900c9ffffff66636433613736663132396161396635343336643061636236373062653736376338666536386332623137323663323830303831373661356538623862363939",
+            "publicKey": "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            "signature": "a75c38a26dfdf84b6d2b5a2ece1386a14dee06bac167e428131aafcebb929b5faa2908adc290de069c9ce8bf2a055fbd7b8c46b3aac78a36cb538f93fc321eb6"
+          },
+          "decoded": {
+            "timestamp": 1779211570,
+            "timestampIso": "2026-05-19T17:26:10+00:00",
+            "sequence": 1668862,
+            "metadataType": -55,
+            "metadataTypeName": "SOURCE_HASH",
+            "payloadHex": "66636433613736663132396161396635343336643061636236373062653736376338666536386332623137323663323830303831373661356538623862363939",
+            "payloadUtf8": "fcd3a76f129aa9f5436d0acb670be767c8fe68c2b1726c28008176a5e8b8b699"
+          }
+        }
+      ]
+    },
+    "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79": {
+      "decodedSummary": {
+        "SOURCE_NUMERATOR_UNIT_CODE": "XAG",
+        "SOURCE_NUMERATOR_UNIT_NAME": "Silver",
+        "ATTESTATION_PERIOD": "60000",
+        "ATTESTATION_SCALING": "1000",
+        "RELAY_SERVER": "https://oracles.generalprotocols.com/",
+        "OPERATOR_NAME": "General Protocols",
+        "STARTING_TIMESTAMP": "1680523200",
+        "OPERATOR_WEBSITE": "https://generalprotocols.com/price-oracle-policy/",
+        "SOURCE_NAME": "General Protocols",
+        "SOURCE_WEBSITE": "https://generalprotocols.com/price-source-policy",
+        "SOURCE_DENOMINATOR_UNIT_NAME": "Bitcoin Cash",
+        "SOURCE_DENOMINATOR_UNIT_CODE": "BCH",
+        "OPERATOR_HASH": "12eed4eeaa538698067ebdb67ff7a68d1ecd93d39d895f14eb9113e3e89e8f5c",
+        "ENDING_TIMESTAMP": "1800014400",
+        "SOURCE_HASH": "fcd3a76f129aa9f5436d0acb670be767c8fe68c2b1726c28008176a5e8b8b699"
+      },
+      "rawResponse": {
+        "oracleMetadata": [
+          {
+            "message": "153614640b000000caffffff584147",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "295302cbf5b6757a625654bb61190c73a1197ad07d9a3b89a9c0aad5f1fa38a6f0199e56a0d26b5efdee07c127bd851429b9fdbe12c6cd00b928e4e26b748760"
+          },
+          {
+            "message": "153614640a000000cbffffff53696c766572",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "e28ef3290b9130f1db8ed714534cfda5b67271444b1753b69b233bd07e7cd6e2d169709282be9e4a42f8dcee142cefb9192fc02f3e2ddf43ec9d0ea97fa48c10"
+          },
+          {
+            "message": "1536146407000000f9ffffff3630303030",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "16a58a17c573909869eb480b46866f49b1b4052002a8e3c605d92b3a42b0c39897bed8cfd47d8f7e61af14144791ae20a8713195c2156cfe3cf3643646af345a"
+          },
+          {
+            "message": "1536146406000000faffffff31303030",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "593a6baf94f48c7d2943aca108381fd104f34aa76c29f097a06f37b135aeade37baa1a9224adb63bdc10f8f9d279203253310ec8ee2ceae51da3c605aaf33309"
+          },
+          {
+            "message": "1536146403000000fdffffff68747470733a2f2f6f7261636c65732e67656e6572616c70726f746f636f6c732e636f6d2f",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "90da98fd4015e2ad6ca8b780b2e968bb853c4903eea6dead536505bf8faecaf37a68d46d3699fee56c0936a8c283072b39299253222b8462fd43186d0efdbaf2"
+          },
+          {
+            "message": "1536146401000000ffffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "33eb4445cacd0b69f25692c015c7aa1f76f9b8d9dff4610154afdd9d2bb550d0bde762fae3e744ff7c74e392c3c92f9fa050f4382021d229831651ddfadab6b6"
+          },
+          {
+            "message": "edc62a6449600000fcffffff31363830353233323030",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "c6b60260569d063dfdbb071dd353a32b50a74598f8194c3afacbf1e5dbcd2557ea1e074055b0f012ec22fc7fbe4df67e36d916308f417b92501e529a8a053e66"
+          },
+          {
+            "message": "de283164837b0000feffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d6f7261636c652d706f6c6963792f",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "7bd59e8c715125ce67cb5a6daf21f47c7f325c967a55e4131e7d1ae4e45d409c8f7c15d79096f1b6b3f3be2aa3569b52070d7b8b99c2f14dc3d52a385cae2fe4"
+          },
+          {
+            "message": "de283164857b0000cdffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "9adbc59fae8b76ed07f0ccc619eb5893dccc351929a744113a038f5196e5dd43ba86373ed7de163088beb345dc98cbbfa6ecc9152311be8b0e502f1cfdcfae96"
+          },
+          {
+            "message": "de283164867b0000ccffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d736f757263652d706f6c696379",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "5187b5581e2c8342b9f36f3768f4ea67c1c2aaa16487e0cf68334bbec833699844a4a3af8ab0916904c05c39d8214d836c33b40a114045c118d2b6ee14ccb95b"
+          },
+          {
+            "message": "0389f96416d20300c8ffffff426974636f696e2043617368",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "9a07344e539a7283a96056dae34347102d35017a6c9c45549fee04346c2dcef8963786975fd899a72e93a2da393dcbd3d46347c65f7fef9c10e23249ce870752"
+          },
+          {
+            "message": "0389f96417d20300c7ffffff424348",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "020dfb25f2c3ea947bebd6b9603f0bb7e31b6f2e869f9ea25bc53addd7039daca54e5c04a9c4541b46cd28ddad8ef483f48808160a4275abb01f19a85cdc988e"
+          },
+          {
+            "message": "ab100365bcfa0300f8ffffff31326565643465656161353338363938303637656264623637666637613638643165636439336433396438393566313465623931313365336538396538663563",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "20a98e4aaae20576bce939f68cfa7f48365ab7528489fbec944337c6dbccdcb2e2db7a42edfa45fea9a7f79f56658e7042960770487273742e53a07c4fdbc56c"
+          },
+          {
+            "message": "7de80c6949341500fbffffff31383030303134343030",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "d7f6bdd9a5849f2771b1d828174bd1cf179926188f7d5d7bae740ebd98c1b7186206903963d612e2c574ea29b418d8d8dca0f1bfc746237a8f270fda76a5b5c1"
+          },
+          {
+            "message": "eb9c0c6af4761900c9ffffff66636433613736663132396161396635343336643061636236373062653736376338666536386332623137323663323830303831373661356538623862363939",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "56ad29341e9bd3f4b1578d1b1544558ff04370c08368ef26e5acb3d9cccb933c9205041d8931edfb84ae8a7701bf38374e54c53e3b1490c21b2542e8f8e2c825"
+          }
+        ]
+      },
+      "decodedMessages": [
+        {
+          "raw": {
+            "message": "153614640b000000caffffff584147",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "295302cbf5b6757a625654bb61190c73a1197ad07d9a3b89a9c0aad5f1fa38a6f0199e56a0d26b5efdee07c127bd851429b9fdbe12c6cd00b928e4e26b748760"
+          },
+          "decoded": {
+            "timestamp": 1679046165,
+            "timestampIso": "2023-03-17T09:42:45+00:00",
+            "sequence": 11,
+            "metadataType": -54,
+            "metadataTypeName": "SOURCE_NUMERATOR_UNIT_CODE",
+            "payloadHex": "584147",
+            "payloadUtf8": "XAG"
+          }
+        },
+        {
+          "raw": {
+            "message": "153614640a000000cbffffff53696c766572",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "e28ef3290b9130f1db8ed714534cfda5b67271444b1753b69b233bd07e7cd6e2d169709282be9e4a42f8dcee142cefb9192fc02f3e2ddf43ec9d0ea97fa48c10"
+          },
+          "decoded": {
+            "timestamp": 1679046165,
+            "timestampIso": "2023-03-17T09:42:45+00:00",
+            "sequence": 10,
+            "metadataType": -53,
+            "metadataTypeName": "SOURCE_NUMERATOR_UNIT_NAME",
+            "payloadHex": "53696c766572",
+            "payloadUtf8": "Silver"
+          }
+        },
+        {
+          "raw": {
+            "message": "1536146407000000f9ffffff3630303030",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "16a58a17c573909869eb480b46866f49b1b4052002a8e3c605d92b3a42b0c39897bed8cfd47d8f7e61af14144791ae20a8713195c2156cfe3cf3643646af345a"
+          },
+          "decoded": {
+            "timestamp": 1679046165,
+            "timestampIso": "2023-03-17T09:42:45+00:00",
+            "sequence": 7,
+            "metadataType": -7,
+            "metadataTypeName": "ATTESTATION_PERIOD",
+            "payloadHex": "3630303030",
+            "payloadUtf8": "60000"
+          }
+        },
+        {
+          "raw": {
+            "message": "1536146406000000faffffff31303030",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "593a6baf94f48c7d2943aca108381fd104f34aa76c29f097a06f37b135aeade37baa1a9224adb63bdc10f8f9d279203253310ec8ee2ceae51da3c605aaf33309"
+          },
+          "decoded": {
+            "timestamp": 1679046165,
+            "timestampIso": "2023-03-17T09:42:45+00:00",
+            "sequence": 6,
+            "metadataType": -6,
+            "metadataTypeName": "ATTESTATION_SCALING",
+            "payloadHex": "31303030",
+            "payloadUtf8": "1000"
+          }
+        },
+        {
+          "raw": {
+            "message": "1536146403000000fdffffff68747470733a2f2f6f7261636c65732e67656e6572616c70726f746f636f6c732e636f6d2f",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "90da98fd4015e2ad6ca8b780b2e968bb853c4903eea6dead536505bf8faecaf37a68d46d3699fee56c0936a8c283072b39299253222b8462fd43186d0efdbaf2"
+          },
+          "decoded": {
+            "timestamp": 1679046165,
+            "timestampIso": "2023-03-17T09:42:45+00:00",
+            "sequence": 3,
+            "metadataType": -3,
+            "metadataTypeName": "RELAY_SERVER",
+            "payloadHex": "68747470733a2f2f6f7261636c65732e67656e6572616c70726f746f636f6c732e636f6d2f",
+            "payloadUtf8": "https://oracles.generalprotocols.com/"
+          }
+        },
+        {
+          "raw": {
+            "message": "1536146401000000ffffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "33eb4445cacd0b69f25692c015c7aa1f76f9b8d9dff4610154afdd9d2bb550d0bde762fae3e744ff7c74e392c3c92f9fa050f4382021d229831651ddfadab6b6"
+          },
+          "decoded": {
+            "timestamp": 1679046165,
+            "timestampIso": "2023-03-17T09:42:45+00:00",
+            "sequence": 1,
+            "metadataType": -1,
+            "metadataTypeName": "OPERATOR_NAME",
+            "payloadHex": "47656e6572616c2050726f746f636f6c73",
+            "payloadUtf8": "General Protocols"
+          }
+        },
+        {
+          "raw": {
+            "message": "edc62a6449600000fcffffff31363830353233323030",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "c6b60260569d063dfdbb071dd353a32b50a74598f8194c3afacbf1e5dbcd2557ea1e074055b0f012ec22fc7fbe4df67e36d916308f417b92501e529a8a053e66"
+          },
+          "decoded": {
+            "timestamp": 1680525037,
+            "timestampIso": "2023-04-03T12:30:37+00:00",
+            "sequence": 24649,
+            "metadataType": -4,
+            "metadataTypeName": "STARTING_TIMESTAMP",
+            "payloadHex": "31363830353233323030",
+            "payloadUtf8": "1680523200"
+          }
+        },
+        {
+          "raw": {
+            "message": "de283164837b0000feffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d6f7261636c652d706f6c6963792f",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "7bd59e8c715125ce67cb5a6daf21f47c7f325c967a55e4131e7d1ae4e45d409c8f7c15d79096f1b6b3f3be2aa3569b52070d7b8b99c2f14dc3d52a385cae2fe4"
+          },
+          "decoded": {
+            "timestamp": 1680943326,
+            "timestampIso": "2023-04-08T08:42:06+00:00",
+            "sequence": 31619,
+            "metadataType": -2,
+            "metadataTypeName": "OPERATOR_WEBSITE",
+            "payloadHex": "68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d6f7261636c652d706f6c6963792f",
+            "payloadUtf8": "https://generalprotocols.com/price-oracle-policy/"
+          }
+        },
+        {
+          "raw": {
+            "message": "de283164857b0000cdffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "9adbc59fae8b76ed07f0ccc619eb5893dccc351929a744113a038f5196e5dd43ba86373ed7de163088beb345dc98cbbfa6ecc9152311be8b0e502f1cfdcfae96"
+          },
+          "decoded": {
+            "timestamp": 1680943326,
+            "timestampIso": "2023-04-08T08:42:06+00:00",
+            "sequence": 31621,
+            "metadataType": -51,
+            "metadataTypeName": "SOURCE_NAME",
+            "payloadHex": "47656e6572616c2050726f746f636f6c73",
+            "payloadUtf8": "General Protocols"
+          }
+        },
+        {
+          "raw": {
+            "message": "de283164867b0000ccffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d736f757263652d706f6c696379",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "5187b5581e2c8342b9f36f3768f4ea67c1c2aaa16487e0cf68334bbec833699844a4a3af8ab0916904c05c39d8214d836c33b40a114045c118d2b6ee14ccb95b"
+          },
+          "decoded": {
+            "timestamp": 1680943326,
+            "timestampIso": "2023-04-08T08:42:06+00:00",
+            "sequence": 31622,
+            "metadataType": -52,
+            "metadataTypeName": "SOURCE_WEBSITE",
+            "payloadHex": "68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d736f757263652d706f6c696379",
+            "payloadUtf8": "https://generalprotocols.com/price-source-policy"
+          }
+        },
+        {
+          "raw": {
+            "message": "0389f96416d20300c8ffffff426974636f696e2043617368",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "9a07344e539a7283a96056dae34347102d35017a6c9c45549fee04346c2dcef8963786975fd899a72e93a2da393dcbd3d46347c65f7fef9c10e23249ce870752"
+          },
+          "decoded": {
+            "timestamp": 1694075139,
+            "timestampIso": "2023-09-07T08:25:39+00:00",
+            "sequence": 250390,
+            "metadataType": -56,
+            "metadataTypeName": "SOURCE_DENOMINATOR_UNIT_NAME",
+            "payloadHex": "426974636f696e2043617368",
+            "payloadUtf8": "Bitcoin Cash"
+          }
+        },
+        {
+          "raw": {
+            "message": "0389f96417d20300c7ffffff424348",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "020dfb25f2c3ea947bebd6b9603f0bb7e31b6f2e869f9ea25bc53addd7039daca54e5c04a9c4541b46cd28ddad8ef483f48808160a4275abb01f19a85cdc988e"
+          },
+          "decoded": {
+            "timestamp": 1694075139,
+            "timestampIso": "2023-09-07T08:25:39+00:00",
+            "sequence": 250391,
+            "metadataType": -57,
+            "metadataTypeName": "SOURCE_DENOMINATOR_UNIT_CODE",
+            "payloadHex": "424348",
+            "payloadUtf8": "BCH"
+          }
+        },
+        {
+          "raw": {
+            "message": "ab100365bcfa0300f8ffffff31326565643465656161353338363938303637656264623637666637613638643165636439336433396438393566313465623931313365336538396538663563",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "20a98e4aaae20576bce939f68cfa7f48365ab7528489fbec944337c6dbccdcb2e2db7a42edfa45fea9a7f79f56658e7042960770487273742e53a07c4fdbc56c"
+          },
+          "decoded": {
+            "timestamp": 1694699691,
+            "timestampIso": "2023-09-14T13:54:51+00:00",
+            "sequence": 260796,
+            "metadataType": -8,
+            "metadataTypeName": "OPERATOR_HASH",
+            "payloadHex": "31326565643465656161353338363938303637656264623637666637613638643165636439336433396438393566313465623931313365336538396538663563",
+            "payloadUtf8": "12eed4eeaa538698067ebdb67ff7a68d1ecd93d39d895f14eb9113e3e89e8f5c"
+          }
+        },
+        {
+          "raw": {
+            "message": "7de80c6949341500fbffffff31383030303134343030",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "d7f6bdd9a5849f2771b1d828174bd1cf179926188f7d5d7bae740ebd98c1b7186206903963d612e2c574ea29b418d8d8dca0f1bfc746237a8f270fda76a5b5c1"
+          },
+          "decoded": {
+            "timestamp": 1762453629,
+            "timestampIso": "2025-11-06T18:27:09+00:00",
+            "sequence": 1389641,
+            "metadataType": -5,
+            "metadataTypeName": "ENDING_TIMESTAMP",
+            "payloadHex": "31383030303134343030",
+            "payloadUtf8": "1800014400"
+          }
+        },
+        {
+          "raw": {
+            "message": "eb9c0c6af4761900c9ffffff66636433613736663132396161396635343336643061636236373062653736376338666536386332623137323663323830303831373661356538623862363939",
+            "publicKey": "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            "signature": "56ad29341e9bd3f4b1578d1b1544558ff04370c08368ef26e5acb3d9cccb933c9205041d8931edfb84ae8a7701bf38374e54c53e3b1490c21b2542e8f8e2c825"
+          },
+          "decoded": {
+            "timestamp": 1779211499,
+            "timestampIso": "2026-05-19T17:24:59+00:00",
+            "sequence": 1668852,
+            "metadataType": -55,
+            "metadataTypeName": "SOURCE_HASH",
+            "payloadHex": "66636433613736663132396161396635343336643061636236373062653736376338666536386332623137323663323830303831373661356538623862363939",
+            "payloadUtf8": "fcd3a76f129aa9f5436d0acb670be767c8fe68c2b1726c28008176a5e8b8b699"
+          }
+        }
+      ]
+    },
+    "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e": {
+      "decodedSummary": {
+        "SOURCE_NUMERATOR_UNIT_CODE": "BTC",
+        "SOURCE_NUMERATOR_UNIT_NAME": "Bitcoin",
+        "ATTESTATION_PERIOD": "60000",
+        "ATTESTATION_SCALING": "1000000",
+        "RELAY_SERVER": "https://oracles.generalprotocols.com/",
+        "OPERATOR_NAME": "General Protocols",
+        "STARTING_TIMESTAMP": "1680523200",
+        "OPERATOR_WEBSITE": "https://generalprotocols.com/price-oracle-policy/",
+        "SOURCE_NAME": "General Protocols",
+        "SOURCE_WEBSITE": "https://generalprotocols.com/price-source-policy",
+        "SOURCE_DENOMINATOR_UNIT_NAME": "Bitcoin Cash",
+        "SOURCE_DENOMINATOR_UNIT_CODE": "BCH",
+        "OPERATOR_HASH": "12eed4eeaa538698067ebdb67ff7a68d1ecd93d39d895f14eb9113e3e89e8f5c",
+        "SOURCE_HASH": "fcd3a76f129aa9f5436d0acb670be767c8fe68c2b1726c28008176a5e8b8b699",
+        "ENDING_TIMESTAMP": "1839412800"
+      },
+      "rawResponse": {
+        "oracleMetadata": [
+          {
+            "message": "133614640b000000caffffff425443",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "588757c12d945727629b3a79d5d7df056a4c6f4e18a4096f50f1d561a4a2c2dab1c7a7696daa99f5465ab93baabaf9dc9b04fdbb08e63fadf37284676f60098f"
+          },
+          {
+            "message": "133614640a000000cbffffff426974636f696e",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "6660406c1de437e0d556e5b611bc20ac0e1248c18e176a11c208d4aa48494b52f589f11be9dc3ebb4eaa1f55fb43f1c0eec39f9337d0494215c9cca32da6e649"
+          },
+          {
+            "message": "1336146407000000f9ffffff3630303030",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "fd87cf607f465c8d1b739bf5144f9ec97d7c60da903d329476e1f573d39b9006ac205f67cb24b9cb25f6fc4bfc911bb7a82b54ad4cd40c85d79ef7214b095471"
+          },
+          {
+            "message": "1336146406000000faffffff31303030303030",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "c4c3138082c0cffea9f673e07f1246ccd495e15a8b34ec6a391bf84e082fbb373b26d4728e42dd1a1e987623f5c9f4a914e70031962e23bd1ec3cc8d2efcd186"
+          },
+          {
+            "message": "1336146403000000fdffffff68747470733a2f2f6f7261636c65732e67656e6572616c70726f746f636f6c732e636f6d2f",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "14f462b96b43b69e5dd1d1f50b8432ccb821079a5582c5958f25908c2d6f5152d5b97186c6c3348ea1c23ad2316fc8b3674305eaf03a7330c641e89c1a8f9e10"
+          },
+          {
+            "message": "1336146401000000ffffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "c81c042de78900812705f4318f52666b86430fd23389c006ab9c49d48e120a81299e5cafb9cf12c1005fa2824c6979b261f6e9868a4e169ae1d09af765643788"
+          },
+          {
+            "message": "ebc62a6448600000fcffffff31363830353233323030",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "14b98514a25a1a6a9efb7dd22d2b3112d64b8dd683a546abdad6fc2b39fe1dad8b0a13ddd972e1b325e455268f285807cc75086c96ff3f3f8befa56dfd509791"
+          },
+          {
+            "message": "dd283164837b0000feffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d6f7261636c652d706f6c6963792f",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "9edd172e27945ca696c1567075adb2104877cd465cbc0f45a0a474f71ebf28d2a0424bfbd872d8eb27e69b2be20cbab3abccd02928a3051104123d0c07577f71"
+          },
+          {
+            "message": "dd283164857b0000cdffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "2e148f6d0be9f3ae76447ab8f2fc0f1cc66300021b860bc4661467921a88373c1bbd5c3b8b9cf9d0f2f7700189680168212874ca6927b1191687ee34c83e4f59"
+          },
+          {
+            "message": "dd283164867b0000ccffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d736f757263652d706f6c696379",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "edd69016ae177c05cf7c01d1104774220603c00c5fe1fdb48d80c83f8bced63fa8b4db337cff7b72105f30e1198aeb4de6ba20b90c63440425662aeb416a35d0"
+          },
+          {
+            "message": "1389f96418d20300c8ffffff426974636f696e2043617368",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "aad1294b02fc184260fcaa32307337d2e1db73cf25f9c2e1af3b78ce8fb7f4e00cfa18b000291f04a5da2fb2faffd36702e6bb0e461f709fd01a85a47c09b604"
+          },
+          {
+            "message": "1389f96419d20300c7ffffff424348",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "dd51fae08d8fd5a45ee80b580145e586f3917fca2aa9991fee6681823b37dc7bc31b7877fa51d17f321e93025aa9963e85ee3d03ed0b03f5c10f5e552820fb74"
+          },
+          {
+            "message": "9e100365befa0300f8ffffff31326565643465656161353338363938303637656264623637666637613638643165636439336433396438393566313465623931313365336538396538663563",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "c460a0d036b7fa7c1c3f64c6846fb3f01445b556ca580095cd0606189d50a92d46437ed2d9167948d3ffe62e69ae3672852cfeeb8516ed10d4db6471452421e1"
+          },
+          {
+            "message": "1b9d0c6afa761900c9ffffff66636433613736663132396161396635343336643061636236373062653736376338666536386332623137323663323830303831373661356538623862363939",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "26fd47a172f7da4c4659f91bb0a13e801be71b80786089514d6dfab6195302950304c10c11debdf34df20eb61a013dce29875600fcafb5abebaece787b9d7933"
+          },
+          {
+            "message": "9d9ec76a90941c00fbffffff31383339343132383030",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "92f28273c14a79a1c70c14226910f32fe9d5ed88360d50016d6c048f5822de3d00f87773b140ec14726ede2fba2300023678dfe9132bc7b16cff704a44338568"
+          }
+        ]
+      },
+      "decodedMessages": [
+        {
+          "raw": {
+            "message": "133614640b000000caffffff425443",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "588757c12d945727629b3a79d5d7df056a4c6f4e18a4096f50f1d561a4a2c2dab1c7a7696daa99f5465ab93baabaf9dc9b04fdbb08e63fadf37284676f60098f"
+          },
+          "decoded": {
+            "timestamp": 1679046163,
+            "timestampIso": "2023-03-17T09:42:43+00:00",
+            "sequence": 11,
+            "metadataType": -54,
+            "metadataTypeName": "SOURCE_NUMERATOR_UNIT_CODE",
+            "payloadHex": "425443",
+            "payloadUtf8": "BTC"
+          }
+        },
+        {
+          "raw": {
+            "message": "133614640a000000cbffffff426974636f696e",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "6660406c1de437e0d556e5b611bc20ac0e1248c18e176a11c208d4aa48494b52f589f11be9dc3ebb4eaa1f55fb43f1c0eec39f9337d0494215c9cca32da6e649"
+          },
+          "decoded": {
+            "timestamp": 1679046163,
+            "timestampIso": "2023-03-17T09:42:43+00:00",
+            "sequence": 10,
+            "metadataType": -53,
+            "metadataTypeName": "SOURCE_NUMERATOR_UNIT_NAME",
+            "payloadHex": "426974636f696e",
+            "payloadUtf8": "Bitcoin"
+          }
+        },
+        {
+          "raw": {
+            "message": "1336146407000000f9ffffff3630303030",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "fd87cf607f465c8d1b739bf5144f9ec97d7c60da903d329476e1f573d39b9006ac205f67cb24b9cb25f6fc4bfc911bb7a82b54ad4cd40c85d79ef7214b095471"
+          },
+          "decoded": {
+            "timestamp": 1679046163,
+            "timestampIso": "2023-03-17T09:42:43+00:00",
+            "sequence": 7,
+            "metadataType": -7,
+            "metadataTypeName": "ATTESTATION_PERIOD",
+            "payloadHex": "3630303030",
+            "payloadUtf8": "60000"
+          }
+        },
+        {
+          "raw": {
+            "message": "1336146406000000faffffff31303030303030",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "c4c3138082c0cffea9f673e07f1246ccd495e15a8b34ec6a391bf84e082fbb373b26d4728e42dd1a1e987623f5c9f4a914e70031962e23bd1ec3cc8d2efcd186"
+          },
+          "decoded": {
+            "timestamp": 1679046163,
+            "timestampIso": "2023-03-17T09:42:43+00:00",
+            "sequence": 6,
+            "metadataType": -6,
+            "metadataTypeName": "ATTESTATION_SCALING",
+            "payloadHex": "31303030303030",
+            "payloadUtf8": "1000000"
+          }
+        },
+        {
+          "raw": {
+            "message": "1336146403000000fdffffff68747470733a2f2f6f7261636c65732e67656e6572616c70726f746f636f6c732e636f6d2f",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "14f462b96b43b69e5dd1d1f50b8432ccb821079a5582c5958f25908c2d6f5152d5b97186c6c3348ea1c23ad2316fc8b3674305eaf03a7330c641e89c1a8f9e10"
+          },
+          "decoded": {
+            "timestamp": 1679046163,
+            "timestampIso": "2023-03-17T09:42:43+00:00",
+            "sequence": 3,
+            "metadataType": -3,
+            "metadataTypeName": "RELAY_SERVER",
+            "payloadHex": "68747470733a2f2f6f7261636c65732e67656e6572616c70726f746f636f6c732e636f6d2f",
+            "payloadUtf8": "https://oracles.generalprotocols.com/"
+          }
+        },
+        {
+          "raw": {
+            "message": "1336146401000000ffffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "c81c042de78900812705f4318f52666b86430fd23389c006ab9c49d48e120a81299e5cafb9cf12c1005fa2824c6979b261f6e9868a4e169ae1d09af765643788"
+          },
+          "decoded": {
+            "timestamp": 1679046163,
+            "timestampIso": "2023-03-17T09:42:43+00:00",
+            "sequence": 1,
+            "metadataType": -1,
+            "metadataTypeName": "OPERATOR_NAME",
+            "payloadHex": "47656e6572616c2050726f746f636f6c73",
+            "payloadUtf8": "General Protocols"
+          }
+        },
+        {
+          "raw": {
+            "message": "ebc62a6448600000fcffffff31363830353233323030",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "14b98514a25a1a6a9efb7dd22d2b3112d64b8dd683a546abdad6fc2b39fe1dad8b0a13ddd972e1b325e455268f285807cc75086c96ff3f3f8befa56dfd509791"
+          },
+          "decoded": {
+            "timestamp": 1680525035,
+            "timestampIso": "2023-04-03T12:30:35+00:00",
+            "sequence": 24648,
+            "metadataType": -4,
+            "metadataTypeName": "STARTING_TIMESTAMP",
+            "payloadHex": "31363830353233323030",
+            "payloadUtf8": "1680523200"
+          }
+        },
+        {
+          "raw": {
+            "message": "dd283164837b0000feffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d6f7261636c652d706f6c6963792f",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "9edd172e27945ca696c1567075adb2104877cd465cbc0f45a0a474f71ebf28d2a0424bfbd872d8eb27e69b2be20cbab3abccd02928a3051104123d0c07577f71"
+          },
+          "decoded": {
+            "timestamp": 1680943325,
+            "timestampIso": "2023-04-08T08:42:05+00:00",
+            "sequence": 31619,
+            "metadataType": -2,
+            "metadataTypeName": "OPERATOR_WEBSITE",
+            "payloadHex": "68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d6f7261636c652d706f6c6963792f",
+            "payloadUtf8": "https://generalprotocols.com/price-oracle-policy/"
+          }
+        },
+        {
+          "raw": {
+            "message": "dd283164857b0000cdffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "2e148f6d0be9f3ae76447ab8f2fc0f1cc66300021b860bc4661467921a88373c1bbd5c3b8b9cf9d0f2f7700189680168212874ca6927b1191687ee34c83e4f59"
+          },
+          "decoded": {
+            "timestamp": 1680943325,
+            "timestampIso": "2023-04-08T08:42:05+00:00",
+            "sequence": 31621,
+            "metadataType": -51,
+            "metadataTypeName": "SOURCE_NAME",
+            "payloadHex": "47656e6572616c2050726f746f636f6c73",
+            "payloadUtf8": "General Protocols"
+          }
+        },
+        {
+          "raw": {
+            "message": "dd283164867b0000ccffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d736f757263652d706f6c696379",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "edd69016ae177c05cf7c01d1104774220603c00c5fe1fdb48d80c83f8bced63fa8b4db337cff7b72105f30e1198aeb4de6ba20b90c63440425662aeb416a35d0"
+          },
+          "decoded": {
+            "timestamp": 1680943325,
+            "timestampIso": "2023-04-08T08:42:05+00:00",
+            "sequence": 31622,
+            "metadataType": -52,
+            "metadataTypeName": "SOURCE_WEBSITE",
+            "payloadHex": "68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d736f757263652d706f6c696379",
+            "payloadUtf8": "https://generalprotocols.com/price-source-policy"
+          }
+        },
+        {
+          "raw": {
+            "message": "1389f96418d20300c8ffffff426974636f696e2043617368",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "aad1294b02fc184260fcaa32307337d2e1db73cf25f9c2e1af3b78ce8fb7f4e00cfa18b000291f04a5da2fb2faffd36702e6bb0e461f709fd01a85a47c09b604"
+          },
+          "decoded": {
+            "timestamp": 1694075155,
+            "timestampIso": "2023-09-07T08:25:55+00:00",
+            "sequence": 250392,
+            "metadataType": -56,
+            "metadataTypeName": "SOURCE_DENOMINATOR_UNIT_NAME",
+            "payloadHex": "426974636f696e2043617368",
+            "payloadUtf8": "Bitcoin Cash"
+          }
+        },
+        {
+          "raw": {
+            "message": "1389f96419d20300c7ffffff424348",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "dd51fae08d8fd5a45ee80b580145e586f3917fca2aa9991fee6681823b37dc7bc31b7877fa51d17f321e93025aa9963e85ee3d03ed0b03f5c10f5e552820fb74"
+          },
+          "decoded": {
+            "timestamp": 1694075155,
+            "timestampIso": "2023-09-07T08:25:55+00:00",
+            "sequence": 250393,
+            "metadataType": -57,
+            "metadataTypeName": "SOURCE_DENOMINATOR_UNIT_CODE",
+            "payloadHex": "424348",
+            "payloadUtf8": "BCH"
+          }
+        },
+        {
+          "raw": {
+            "message": "9e100365befa0300f8ffffff31326565643465656161353338363938303637656264623637666637613638643165636439336433396438393566313465623931313365336538396538663563",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "c460a0d036b7fa7c1c3f64c6846fb3f01445b556ca580095cd0606189d50a92d46437ed2d9167948d3ffe62e69ae3672852cfeeb8516ed10d4db6471452421e1"
+          },
+          "decoded": {
+            "timestamp": 1694699678,
+            "timestampIso": "2023-09-14T13:54:38+00:00",
+            "sequence": 260798,
+            "metadataType": -8,
+            "metadataTypeName": "OPERATOR_HASH",
+            "payloadHex": "31326565643465656161353338363938303637656264623637666637613638643165636439336433396438393566313465623931313365336538396538663563",
+            "payloadUtf8": "12eed4eeaa538698067ebdb67ff7a68d1ecd93d39d895f14eb9113e3e89e8f5c"
+          }
+        },
+        {
+          "raw": {
+            "message": "1b9d0c6afa761900c9ffffff66636433613736663132396161396635343336643061636236373062653736376338666536386332623137323663323830303831373661356538623862363939",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "26fd47a172f7da4c4659f91bb0a13e801be71b80786089514d6dfab6195302950304c10c11debdf34df20eb61a013dce29875600fcafb5abebaece787b9d7933"
+          },
+          "decoded": {
+            "timestamp": 1779211547,
+            "timestampIso": "2026-05-19T17:25:47+00:00",
+            "sequence": 1668858,
+            "metadataType": -55,
+            "metadataTypeName": "SOURCE_HASH",
+            "payloadHex": "66636433613736663132396161396635343336643061636236373062653736376338666536386332623137323663323830303831373661356538623862363939",
+            "payloadUtf8": "fcd3a76f129aa9f5436d0acb670be767c8fe68c2b1726c28008176a5e8b8b699"
+          }
+        },
+        {
+          "raw": {
+            "message": "9d9ec76a90941c00fbffffff31383339343132383030",
+            "publicKey": "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            "signature": "92f28273c14a79a1c70c14226910f32fe9d5ed88360d50016d6c048f5822de3d00f87773b140ec14726ede2fba2300023678dfe9132bc7b16cff704a44338568"
+          },
+          "decoded": {
+            "timestamp": 1791467165,
+            "timestampIso": "2026-10-08T13:46:05+00:00",
+            "sequence": 1873040,
+            "metadataType": -5,
+            "metadataTypeName": "ENDING_TIMESTAMP",
+            "payloadHex": "31383339343132383030",
+            "payloadUtf8": "1839412800"
+          }
+        }
+      ]
+    },
+    "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d": {
+      "decodedSummary": {
+        "SOURCE_NUMERATOR_UNIT_CODE": "ETH",
+        "SOURCE_NUMERATOR_UNIT_NAME": "Ethereum",
+        "ATTESTATION_PERIOD": "60000",
+        "ATTESTATION_SCALING": "100000",
+        "RELAY_SERVER": "https://oracles.generalprotocols.com/",
+        "OPERATOR_NAME": "General Protocols",
+        "STARTING_TIMESTAMP": "1680523200",
+        "OPERATOR_WEBSITE": "https://generalprotocols.com/price-oracle-policy/",
+        "SOURCE_NAME": "General Protocols",
+        "SOURCE_WEBSITE": "https://generalprotocols.com/price-source-policy",
+        "SOURCE_DENOMINATOR_UNIT_NAME": "Bitcoin Cash",
+        "SOURCE_DENOMINATOR_UNIT_CODE": "BCH",
+        "OPERATOR_HASH": "12eed4eeaa538698067ebdb67ff7a68d1ecd93d39d895f14eb9113e3e89e8f5c",
+        "ENDING_TIMESTAMP": "1800014400",
+        "SOURCE_HASH": "fcd3a76f129aa9f5436d0acb670be767c8fe68c2b1726c28008176a5e8b8b699"
+      },
+      "rawResponse": {
+        "oracleMetadata": [
+          {
+            "message": "073614640b000000caffffff455448",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "9d742e32b5608ada62b7aabe1f8a2cae1bdd76fa6190573adb3efdabf9dbd78b841d25dfb826f469923adb2daae19b3d6e8f91ad4b068ebc31618d6a761b270c"
+          },
+          {
+            "message": "073614640a000000cbffffff457468657265756d",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "9cd9c96e50272a6f970474ead3ad4943e2ac7f771d362e65483f88861528bd8a73db1e2726a26e599216234820bf679f4e51d604665a7fb77bff45f07c83943b"
+          },
+          {
+            "message": "0736146407000000f9ffffff3630303030",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "458e37ae112f1e343953b3a5519d9bc8d5e47745fd74989f43c64e038acaacab44b1f1f830a9d9bd0551093577bd49decd10dd8872c5f11e68fb73dd54c2c487"
+          },
+          {
+            "message": "0736146406000000faffffff313030303030",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "706b9acaf07703a0659c90db6b9c0091ea4aaab9e380423a7555431476f37758f090342ebedb9093d6c3c10d338e775f511d04226d4a5f56a332a559469f9872"
+          },
+          {
+            "message": "0736146403000000fdffffff68747470733a2f2f6f7261636c65732e67656e6572616c70726f746f636f6c732e636f6d2f",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "1f3c37723a4f494ddacbc95e7d7e2bbfa3976257104ff50038a36d799f0c6455e23dbbe0b8fb3839878aa97e4c03a4e58bbb22cc5362df6b0fec5b509f103c0d"
+          },
+          {
+            "message": "0736146401000000ffffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "cb1c248da252b9c21a544a2a2b7ef5b025e55fe935eb6460861012f2d72544782aa36e37b112096fb0ec3fb1cf67d550d2e3840dce9a962283de07157c80e7c7"
+          },
+          {
+            "message": "dac62a6448600000fcffffff31363830353233323030",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "0b6ce74dfac440ea5ce88ce6ba8964440bdcbba104e60df2e0d3173be5968c52c5b82509450381e015ceb6fd9dc0b2143a1e8ab1e36812aaac51e13feaa354c6"
+          },
+          {
+            "message": "e6283164837b0000feffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d6f7261636c652d706f6c6963792f",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "c18249273fa5ab7b3ac54fa370e7fe18d546339cf15b1353d26134d5eade84a61fdea999ba5a614d36291eb68825a4fdbcb035b9066057140a7c6cad3aa18c64"
+          },
+          {
+            "message": "e6283164857b0000cdffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "9aa5fbb19150ae0ef22069c03c00a409725d98f2452cbe3d404a35038aa882a7e6ab66b62bf1bcc632007c053089caf581be932508019a00f1f2c1cd89c25ec5"
+          },
+          {
+            "message": "e6283164867b0000ccffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d736f757263652d706f6c696379",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "07db49b061aa2fc890658b843846332d4f377504f86c960dbb3ee5e955092deb9725281a331802b6865f2304d0f489a78c377d83a94b0a2407da86b36748df00"
+          },
+          {
+            "message": "fc88f9641ad20300c8ffffff426974636f696e2043617368",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "61aaf05f7bb54ca540732e5f920aeff43d443fda9a1a42b5002a6ead30c7b96c87be8759d67918567bc518155ceb0c6e75b3117330e56d682520917fd54de013"
+          },
+          {
+            "message": "fc88f9641bd20300c7ffffff424348",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "cfdafeb8d46ebc224c76f7d8a274a1100c5f7fed5eefd16e7fe80fe231618da757a557468cdacb5e4877d1e60f3fc7f183f5108acbfe2aab3e59093e9424a914"
+          },
+          {
+            "message": "a7100365bffa0300f8ffffff31326565643465656161353338363938303637656264623637666637613638643165636439336433396438393566313465623931313365336538396538663563",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "ae11a5955034f35d93b38b57e3573b2727407bda88dad6788d4dada01dda97e107f89857fca10c08a8b1840ecdf40638abf08f9c7ae6e36ef737e088bb67e45d"
+          },
+          {
+            "message": "80e80c6952341500fbffffff31383030303134343030",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "3f29f51932b6aaef556d761424627761df5864025dcd153a8fb46fa65b975a1512f0f6242959d887edd9f3f56c878e520c08132c0047bceda57ae5a1914247dd"
+          },
+          {
+            "message": "1b9d0c6a03771900c9ffffff66636433613736663132396161396635343336643061636236373062653736376338666536386332623137323663323830303831373661356538623862363939",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "fbc21c0935cc5ed9211fad5a0be934066b639525e82f434c96e9a7110962e627ba22712bf3ac74a7b70b47786faaf2302f41eb500fe281a41672b7e48eca3bf3"
+          }
+        ]
+      },
+      "decodedMessages": [
+        {
+          "raw": {
+            "message": "073614640b000000caffffff455448",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "9d742e32b5608ada62b7aabe1f8a2cae1bdd76fa6190573adb3efdabf9dbd78b841d25dfb826f469923adb2daae19b3d6e8f91ad4b068ebc31618d6a761b270c"
+          },
+          "decoded": {
+            "timestamp": 1679046151,
+            "timestampIso": "2023-03-17T09:42:31+00:00",
+            "sequence": 11,
+            "metadataType": -54,
+            "metadataTypeName": "SOURCE_NUMERATOR_UNIT_CODE",
+            "payloadHex": "455448",
+            "payloadUtf8": "ETH"
+          }
+        },
+        {
+          "raw": {
+            "message": "073614640a000000cbffffff457468657265756d",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "9cd9c96e50272a6f970474ead3ad4943e2ac7f771d362e65483f88861528bd8a73db1e2726a26e599216234820bf679f4e51d604665a7fb77bff45f07c83943b"
+          },
+          "decoded": {
+            "timestamp": 1679046151,
+            "timestampIso": "2023-03-17T09:42:31+00:00",
+            "sequence": 10,
+            "metadataType": -53,
+            "metadataTypeName": "SOURCE_NUMERATOR_UNIT_NAME",
+            "payloadHex": "457468657265756d",
+            "payloadUtf8": "Ethereum"
+          }
+        },
+        {
+          "raw": {
+            "message": "0736146407000000f9ffffff3630303030",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "458e37ae112f1e343953b3a5519d9bc8d5e47745fd74989f43c64e038acaacab44b1f1f830a9d9bd0551093577bd49decd10dd8872c5f11e68fb73dd54c2c487"
+          },
+          "decoded": {
+            "timestamp": 1679046151,
+            "timestampIso": "2023-03-17T09:42:31+00:00",
+            "sequence": 7,
+            "metadataType": -7,
+            "metadataTypeName": "ATTESTATION_PERIOD",
+            "payloadHex": "3630303030",
+            "payloadUtf8": "60000"
+          }
+        },
+        {
+          "raw": {
+            "message": "0736146406000000faffffff313030303030",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "706b9acaf07703a0659c90db6b9c0091ea4aaab9e380423a7555431476f37758f090342ebedb9093d6c3c10d338e775f511d04226d4a5f56a332a559469f9872"
+          },
+          "decoded": {
+            "timestamp": 1679046151,
+            "timestampIso": "2023-03-17T09:42:31+00:00",
+            "sequence": 6,
+            "metadataType": -6,
+            "metadataTypeName": "ATTESTATION_SCALING",
+            "payloadHex": "313030303030",
+            "payloadUtf8": "100000"
+          }
+        },
+        {
+          "raw": {
+            "message": "0736146403000000fdffffff68747470733a2f2f6f7261636c65732e67656e6572616c70726f746f636f6c732e636f6d2f",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "1f3c37723a4f494ddacbc95e7d7e2bbfa3976257104ff50038a36d799f0c6455e23dbbe0b8fb3839878aa97e4c03a4e58bbb22cc5362df6b0fec5b509f103c0d"
+          },
+          "decoded": {
+            "timestamp": 1679046151,
+            "timestampIso": "2023-03-17T09:42:31+00:00",
+            "sequence": 3,
+            "metadataType": -3,
+            "metadataTypeName": "RELAY_SERVER",
+            "payloadHex": "68747470733a2f2f6f7261636c65732e67656e6572616c70726f746f636f6c732e636f6d2f",
+            "payloadUtf8": "https://oracles.generalprotocols.com/"
+          }
+        },
+        {
+          "raw": {
+            "message": "0736146401000000ffffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "cb1c248da252b9c21a544a2a2b7ef5b025e55fe935eb6460861012f2d72544782aa36e37b112096fb0ec3fb1cf67d550d2e3840dce9a962283de07157c80e7c7"
+          },
+          "decoded": {
+            "timestamp": 1679046151,
+            "timestampIso": "2023-03-17T09:42:31+00:00",
+            "sequence": 1,
+            "metadataType": -1,
+            "metadataTypeName": "OPERATOR_NAME",
+            "payloadHex": "47656e6572616c2050726f746f636f6c73",
+            "payloadUtf8": "General Protocols"
+          }
+        },
+        {
+          "raw": {
+            "message": "dac62a6448600000fcffffff31363830353233323030",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "0b6ce74dfac440ea5ce88ce6ba8964440bdcbba104e60df2e0d3173be5968c52c5b82509450381e015ceb6fd9dc0b2143a1e8ab1e36812aaac51e13feaa354c6"
+          },
+          "decoded": {
+            "timestamp": 1680525018,
+            "timestampIso": "2023-04-03T12:30:18+00:00",
+            "sequence": 24648,
+            "metadataType": -4,
+            "metadataTypeName": "STARTING_TIMESTAMP",
+            "payloadHex": "31363830353233323030",
+            "payloadUtf8": "1680523200"
+          }
+        },
+        {
+          "raw": {
+            "message": "e6283164837b0000feffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d6f7261636c652d706f6c6963792f",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "c18249273fa5ab7b3ac54fa370e7fe18d546339cf15b1353d26134d5eade84a61fdea999ba5a614d36291eb68825a4fdbcb035b9066057140a7c6cad3aa18c64"
+          },
+          "decoded": {
+            "timestamp": 1680943334,
+            "timestampIso": "2023-04-08T08:42:14+00:00",
+            "sequence": 31619,
+            "metadataType": -2,
+            "metadataTypeName": "OPERATOR_WEBSITE",
+            "payloadHex": "68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d6f7261636c652d706f6c6963792f",
+            "payloadUtf8": "https://generalprotocols.com/price-oracle-policy/"
+          }
+        },
+        {
+          "raw": {
+            "message": "e6283164857b0000cdffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "9aa5fbb19150ae0ef22069c03c00a409725d98f2452cbe3d404a35038aa882a7e6ab66b62bf1bcc632007c053089caf581be932508019a00f1f2c1cd89c25ec5"
+          },
+          "decoded": {
+            "timestamp": 1680943334,
+            "timestampIso": "2023-04-08T08:42:14+00:00",
+            "sequence": 31621,
+            "metadataType": -51,
+            "metadataTypeName": "SOURCE_NAME",
+            "payloadHex": "47656e6572616c2050726f746f636f6c73",
+            "payloadUtf8": "General Protocols"
+          }
+        },
+        {
+          "raw": {
+            "message": "e6283164867b0000ccffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d736f757263652d706f6c696379",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "07db49b061aa2fc890658b843846332d4f377504f86c960dbb3ee5e955092deb9725281a331802b6865f2304d0f489a78c377d83a94b0a2407da86b36748df00"
+          },
+          "decoded": {
+            "timestamp": 1680943334,
+            "timestampIso": "2023-04-08T08:42:14+00:00",
+            "sequence": 31622,
+            "metadataType": -52,
+            "metadataTypeName": "SOURCE_WEBSITE",
+            "payloadHex": "68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d736f757263652d706f6c696379",
+            "payloadUtf8": "https://generalprotocols.com/price-source-policy"
+          }
+        },
+        {
+          "raw": {
+            "message": "fc88f9641ad20300c8ffffff426974636f696e2043617368",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "61aaf05f7bb54ca540732e5f920aeff43d443fda9a1a42b5002a6ead30c7b96c87be8759d67918567bc518155ceb0c6e75b3117330e56d682520917fd54de013"
+          },
+          "decoded": {
+            "timestamp": 1694075132,
+            "timestampIso": "2023-09-07T08:25:32+00:00",
+            "sequence": 250394,
+            "metadataType": -56,
+            "metadataTypeName": "SOURCE_DENOMINATOR_UNIT_NAME",
+            "payloadHex": "426974636f696e2043617368",
+            "payloadUtf8": "Bitcoin Cash"
+          }
+        },
+        {
+          "raw": {
+            "message": "fc88f9641bd20300c7ffffff424348",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "cfdafeb8d46ebc224c76f7d8a274a1100c5f7fed5eefd16e7fe80fe231618da757a557468cdacb5e4877d1e60f3fc7f183f5108acbfe2aab3e59093e9424a914"
+          },
+          "decoded": {
+            "timestamp": 1694075132,
+            "timestampIso": "2023-09-07T08:25:32+00:00",
+            "sequence": 250395,
+            "metadataType": -57,
+            "metadataTypeName": "SOURCE_DENOMINATOR_UNIT_CODE",
+            "payloadHex": "424348",
+            "payloadUtf8": "BCH"
+          }
+        },
+        {
+          "raw": {
+            "message": "a7100365bffa0300f8ffffff31326565643465656161353338363938303637656264623637666637613638643165636439336433396438393566313465623931313365336538396538663563",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "ae11a5955034f35d93b38b57e3573b2727407bda88dad6788d4dada01dda97e107f89857fca10c08a8b1840ecdf40638abf08f9c7ae6e36ef737e088bb67e45d"
+          },
+          "decoded": {
+            "timestamp": 1694699687,
+            "timestampIso": "2023-09-14T13:54:47+00:00",
+            "sequence": 260799,
+            "metadataType": -8,
+            "metadataTypeName": "OPERATOR_HASH",
+            "payloadHex": "31326565643465656161353338363938303637656264623637666637613638643165636439336433396438393566313465623931313365336538396538663563",
+            "payloadUtf8": "12eed4eeaa538698067ebdb67ff7a68d1ecd93d39d895f14eb9113e3e89e8f5c"
+          }
+        },
+        {
+          "raw": {
+            "message": "80e80c6952341500fbffffff31383030303134343030",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "3f29f51932b6aaef556d761424627761df5864025dcd153a8fb46fa65b975a1512f0f6242959d887edd9f3f56c878e520c08132c0047bceda57ae5a1914247dd"
+          },
+          "decoded": {
+            "timestamp": 1762453632,
+            "timestampIso": "2025-11-06T18:27:12+00:00",
+            "sequence": 1389650,
+            "metadataType": -5,
+            "metadataTypeName": "ENDING_TIMESTAMP",
+            "payloadHex": "31383030303134343030",
+            "payloadUtf8": "1800014400"
+          }
+        },
+        {
+          "raw": {
+            "message": "1b9d0c6a03771900c9ffffff66636433613736663132396161396635343336643061636236373062653736376338666536386332623137323663323830303831373661356538623862363939",
+            "publicKey": "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            "signature": "fbc21c0935cc5ed9211fad5a0be934066b639525e82f434c96e9a7110962e627ba22712bf3ac74a7b70b47786faaf2302f41eb500fe281a41672b7e48eca3bf3"
+          },
+          "decoded": {
+            "timestamp": 1779211547,
+            "timestampIso": "2026-05-19T17:25:47+00:00",
+            "sequence": 1668867,
+            "metadataType": -55,
+            "metadataTypeName": "SOURCE_HASH",
+            "payloadHex": "66636433613736663132396161396635343336643061636236373062653736376338666536386332623137323663323830303831373661356538623862363939",
+            "payloadUtf8": "fcd3a76f129aa9f5436d0acb670be767c8fe68c2b1726c28008176a5e8b8b699"
+          }
+        }
+      ]
+    },
+    "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1": {
+      "decodedSummary": {
+        "SOURCE_NUMERATOR_UNIT_CODE": "INR",
+        "SOURCE_NUMERATOR_UNIT_NAME": "Indian Rupee",
+        "ATTESTATION_PERIOD": "60000",
+        "ATTESTATION_SCALING": "1",
+        "RELAY_SERVER": "https://oracles.generalprotocols.com/",
+        "OPERATOR_NAME": "General Protocols",
+        "STARTING_TIMESTAMP": "1680523200",
+        "OPERATOR_WEBSITE": "https://generalprotocols.com/price-oracle-policy/",
+        "SOURCE_NAME": "General Protocols",
+        "SOURCE_WEBSITE": "https://generalprotocols.com/price-source-policy",
+        "SOURCE_DENOMINATOR_UNIT_NAME": "Bitcoin Cash",
+        "SOURCE_DENOMINATOR_UNIT_CODE": "BCH",
+        "OPERATOR_HASH": "12eed4eeaa538698067ebdb67ff7a68d1ecd93d39d895f14eb9113e3e89e8f5c",
+        "ENDING_TIMESTAMP": "1800014400",
+        "SOURCE_HASH": "fcd3a76f129aa9f5436d0acb670be767c8fe68c2b1726c28008176a5e8b8b699"
+      },
+      "rawResponse": {
+        "oracleMetadata": [
+          {
+            "message": "163614640b000000caffffff494e52",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "4a755beca6ffc38b8f768937cb0550a37b776b1676e90b17822499e5aacf989b0c9a6da357b40ea91341a7ae46b4a1f39b4f3741bdc8efe00ccdc75768bdbb57"
+          },
+          {
+            "message": "163614640a000000cbffffff496e6469616e205275706565",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "2b982dac5ea0dd50cbdea55676102d4a23b5dbb874486340b915469fb72914ae77ef888551b3b418600d5805aaa395797283f83e19a41b3c41564e6d91b7a24c"
+          },
+          {
+            "message": "1636146407000000f9ffffff3630303030",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "398cbad8bd8a48ba7b12562ee946c2274bea44f0522d7fc1316c02b2349ad41b3dbe55200e6780773214d0efbe3cd953cc72513a6011969f74c056e6da7b329c"
+          },
+          {
+            "message": "1636146406000000faffffff31",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "b82cc8fd5e9cdfe892778f3c5c0ecaf7198f120d52758f42e62109819b25b84a19dddd0d339feaad5c674e18802eeca1ebc2a07e798ac2ff8bb67d6619189dc9"
+          },
+          {
+            "message": "1636146403000000fdffffff68747470733a2f2f6f7261636c65732e67656e6572616c70726f746f636f6c732e636f6d2f",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "a5043e347291846bbbba0a1588c31598a38f56205f2b872ff47f73e293e3ebdc97fefdf73b0b9efab589cbc5929ff84e8224300e985d469077b086a0fa62ee86"
+          },
+          {
+            "message": "1536146401000000ffffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "74d90bb95a742986f9044f40d7fa492d97f9bf33a0ec6c30c540c518d1b91be74ba8b90470636a02d82c8791877570582616582469a71e7c4087d7538ded2862"
+          },
+          {
+            "message": "edc62a6448600000fcffffff31363830353233323030",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "537ef370b823fd333bdfb7dfb63e3a75435f2990e33ce01df8142dc2ec4ed686630396e30b4ff288ce4575148fc4d25f8bff5896c90194dd3318c570c17a2fa7"
+          },
+          {
+            "message": "e4283164827b0000feffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d6f7261636c652d706f6c6963792f",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "969fda9892d32c70e76295e86272595f536abaac8754af64b4c9ee1ee8036c8d1ca5aabbcd1db88a5d8c31701ae7b7989d0949c68f33dd4cea8b1b4cd4fbb577"
+          },
+          {
+            "message": "e4283164847b0000cdffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "7588b67139240a6f0a4f6a7b38440a17ade8f38d65a6471cc87ea6908126ceddf6de62b9d0a6dbf74cca688d76a93e1472949f13161abfa51f5b965efd0d54a6"
+          },
+          {
+            "message": "e4283164857b0000ccffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d736f757263652d706f6c696379",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "8d383e5cf6115ad84e31bfdd70bebc81dabd3b2ebfb89d8ee93da5ecba760ee04cd5a26ec5aa2dc449ab0633009342847856572e68e906a51cd0984f2aa4aa39"
+          },
+          {
+            "message": "0589f9641ad20300c8ffffff426974636f696e2043617368",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "437b8a9c2d748b4eb89988a20f0409850dd6d1b9b434d51cd5d590e3ac18aaa184282b9d104aaf59f9c9a27c020ee59b900a08bdf03f36a370be8f8e496f9620"
+          },
+          {
+            "message": "0589f9641bd20300c7ffffff424348",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "53b9ad2565aa9592da3cd22276a56d259f754362d4a64602063430a9d1009778adf6cbc5b2517441b3cd6e72c479d97c2b89cdca8f0a96b69742a10ce03b6d4a"
+          },
+          {
+            "message": "ab100365bffa0300f8ffffff31326565643465656161353338363938303637656264623637666637613638643165636439336433396438393566313465623931313365336538396538663563",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "a38d11c670b8c90d51836e4d4fa7b62a459d3512002e9f21c030e6604a853e0276b1a90a4a7ead6d68c8801493b3da86a6debd15652a2f7b8f51eee831e34c74"
+          },
+          {
+            "message": "80e80c694f341500fbffffff31383030303134343030",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "c918666f32a0d2f78f48bdcfc1d62fbd5377c6408ce9e3ddf7b2e96f5e60bffbfb984a6faeb1e05657b165ce5b1a504dc57c5223d0a3ac35b1ec32b8167c6dbc"
+          },
+          {
+            "message": "329d0c6afb761900c9ffffff66636433613736663132396161396635343336643061636236373062653736376338666536386332623137323663323830303831373661356538623862363939",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "fa1a4109a9a21f765fece1eb3098072e490ced058fdd29417ccff29d6335940e810a1df3d9caaa72ce9fd85e9d881fbb6b719ffcde2929dca100ce47066a26d1"
+          }
+        ]
+      },
+      "decodedMessages": [
+        {
+          "raw": {
+            "message": "163614640b000000caffffff494e52",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "4a755beca6ffc38b8f768937cb0550a37b776b1676e90b17822499e5aacf989b0c9a6da357b40ea91341a7ae46b4a1f39b4f3741bdc8efe00ccdc75768bdbb57"
+          },
+          "decoded": {
+            "timestamp": 1679046166,
+            "timestampIso": "2023-03-17T09:42:46+00:00",
+            "sequence": 11,
+            "metadataType": -54,
+            "metadataTypeName": "SOURCE_NUMERATOR_UNIT_CODE",
+            "payloadHex": "494e52",
+            "payloadUtf8": "INR"
+          }
+        },
+        {
+          "raw": {
+            "message": "163614640a000000cbffffff496e6469616e205275706565",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "2b982dac5ea0dd50cbdea55676102d4a23b5dbb874486340b915469fb72914ae77ef888551b3b418600d5805aaa395797283f83e19a41b3c41564e6d91b7a24c"
+          },
+          "decoded": {
+            "timestamp": 1679046166,
+            "timestampIso": "2023-03-17T09:42:46+00:00",
+            "sequence": 10,
+            "metadataType": -53,
+            "metadataTypeName": "SOURCE_NUMERATOR_UNIT_NAME",
+            "payloadHex": "496e6469616e205275706565",
+            "payloadUtf8": "Indian Rupee"
+          }
+        },
+        {
+          "raw": {
+            "message": "1636146407000000f9ffffff3630303030",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "398cbad8bd8a48ba7b12562ee946c2274bea44f0522d7fc1316c02b2349ad41b3dbe55200e6780773214d0efbe3cd953cc72513a6011969f74c056e6da7b329c"
+          },
+          "decoded": {
+            "timestamp": 1679046166,
+            "timestampIso": "2023-03-17T09:42:46+00:00",
+            "sequence": 7,
+            "metadataType": -7,
+            "metadataTypeName": "ATTESTATION_PERIOD",
+            "payloadHex": "3630303030",
+            "payloadUtf8": "60000"
+          }
+        },
+        {
+          "raw": {
+            "message": "1636146406000000faffffff31",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "b82cc8fd5e9cdfe892778f3c5c0ecaf7198f120d52758f42e62109819b25b84a19dddd0d339feaad5c674e18802eeca1ebc2a07e798ac2ff8bb67d6619189dc9"
+          },
+          "decoded": {
+            "timestamp": 1679046166,
+            "timestampIso": "2023-03-17T09:42:46+00:00",
+            "sequence": 6,
+            "metadataType": -6,
+            "metadataTypeName": "ATTESTATION_SCALING",
+            "payloadHex": "31",
+            "payloadUtf8": "1"
+          }
+        },
+        {
+          "raw": {
+            "message": "1636146403000000fdffffff68747470733a2f2f6f7261636c65732e67656e6572616c70726f746f636f6c732e636f6d2f",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "a5043e347291846bbbba0a1588c31598a38f56205f2b872ff47f73e293e3ebdc97fefdf73b0b9efab589cbc5929ff84e8224300e985d469077b086a0fa62ee86"
+          },
+          "decoded": {
+            "timestamp": 1679046166,
+            "timestampIso": "2023-03-17T09:42:46+00:00",
+            "sequence": 3,
+            "metadataType": -3,
+            "metadataTypeName": "RELAY_SERVER",
+            "payloadHex": "68747470733a2f2f6f7261636c65732e67656e6572616c70726f746f636f6c732e636f6d2f",
+            "payloadUtf8": "https://oracles.generalprotocols.com/"
+          }
+        },
+        {
+          "raw": {
+            "message": "1536146401000000ffffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "74d90bb95a742986f9044f40d7fa492d97f9bf33a0ec6c30c540c518d1b91be74ba8b90470636a02d82c8791877570582616582469a71e7c4087d7538ded2862"
+          },
+          "decoded": {
+            "timestamp": 1679046165,
+            "timestampIso": "2023-03-17T09:42:45+00:00",
+            "sequence": 1,
+            "metadataType": -1,
+            "metadataTypeName": "OPERATOR_NAME",
+            "payloadHex": "47656e6572616c2050726f746f636f6c73",
+            "payloadUtf8": "General Protocols"
+          }
+        },
+        {
+          "raw": {
+            "message": "edc62a6448600000fcffffff31363830353233323030",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "537ef370b823fd333bdfb7dfb63e3a75435f2990e33ce01df8142dc2ec4ed686630396e30b4ff288ce4575148fc4d25f8bff5896c90194dd3318c570c17a2fa7"
+          },
+          "decoded": {
+            "timestamp": 1680525037,
+            "timestampIso": "2023-04-03T12:30:37+00:00",
+            "sequence": 24648,
+            "metadataType": -4,
+            "metadataTypeName": "STARTING_TIMESTAMP",
+            "payloadHex": "31363830353233323030",
+            "payloadUtf8": "1680523200"
+          }
+        },
+        {
+          "raw": {
+            "message": "e4283164827b0000feffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d6f7261636c652d706f6c6963792f",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "969fda9892d32c70e76295e86272595f536abaac8754af64b4c9ee1ee8036c8d1ca5aabbcd1db88a5d8c31701ae7b7989d0949c68f33dd4cea8b1b4cd4fbb577"
+          },
+          "decoded": {
+            "timestamp": 1680943332,
+            "timestampIso": "2023-04-08T08:42:12+00:00",
+            "sequence": 31618,
+            "metadataType": -2,
+            "metadataTypeName": "OPERATOR_WEBSITE",
+            "payloadHex": "68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d6f7261636c652d706f6c6963792f",
+            "payloadUtf8": "https://generalprotocols.com/price-oracle-policy/"
+          }
+        },
+        {
+          "raw": {
+            "message": "e4283164847b0000cdffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "7588b67139240a6f0a4f6a7b38440a17ade8f38d65a6471cc87ea6908126ceddf6de62b9d0a6dbf74cca688d76a93e1472949f13161abfa51f5b965efd0d54a6"
+          },
+          "decoded": {
+            "timestamp": 1680943332,
+            "timestampIso": "2023-04-08T08:42:12+00:00",
+            "sequence": 31620,
+            "metadataType": -51,
+            "metadataTypeName": "SOURCE_NAME",
+            "payloadHex": "47656e6572616c2050726f746f636f6c73",
+            "payloadUtf8": "General Protocols"
+          }
+        },
+        {
+          "raw": {
+            "message": "e4283164857b0000ccffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d736f757263652d706f6c696379",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "8d383e5cf6115ad84e31bfdd70bebc81dabd3b2ebfb89d8ee93da5ecba760ee04cd5a26ec5aa2dc449ab0633009342847856572e68e906a51cd0984f2aa4aa39"
+          },
+          "decoded": {
+            "timestamp": 1680943332,
+            "timestampIso": "2023-04-08T08:42:12+00:00",
+            "sequence": 31621,
+            "metadataType": -52,
+            "metadataTypeName": "SOURCE_WEBSITE",
+            "payloadHex": "68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d736f757263652d706f6c696379",
+            "payloadUtf8": "https://generalprotocols.com/price-source-policy"
+          }
+        },
+        {
+          "raw": {
+            "message": "0589f9641ad20300c8ffffff426974636f696e2043617368",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "437b8a9c2d748b4eb89988a20f0409850dd6d1b9b434d51cd5d590e3ac18aaa184282b9d104aaf59f9c9a27c020ee59b900a08bdf03f36a370be8f8e496f9620"
+          },
+          "decoded": {
+            "timestamp": 1694075141,
+            "timestampIso": "2023-09-07T08:25:41+00:00",
+            "sequence": 250394,
+            "metadataType": -56,
+            "metadataTypeName": "SOURCE_DENOMINATOR_UNIT_NAME",
+            "payloadHex": "426974636f696e2043617368",
+            "payloadUtf8": "Bitcoin Cash"
+          }
+        },
+        {
+          "raw": {
+            "message": "0589f9641bd20300c7ffffff424348",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "53b9ad2565aa9592da3cd22276a56d259f754362d4a64602063430a9d1009778adf6cbc5b2517441b3cd6e72c479d97c2b89cdca8f0a96b69742a10ce03b6d4a"
+          },
+          "decoded": {
+            "timestamp": 1694075141,
+            "timestampIso": "2023-09-07T08:25:41+00:00",
+            "sequence": 250395,
+            "metadataType": -57,
+            "metadataTypeName": "SOURCE_DENOMINATOR_UNIT_CODE",
+            "payloadHex": "424348",
+            "payloadUtf8": "BCH"
+          }
+        },
+        {
+          "raw": {
+            "message": "ab100365bffa0300f8ffffff31326565643465656161353338363938303637656264623637666637613638643165636439336433396438393566313465623931313365336538396538663563",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "a38d11c670b8c90d51836e4d4fa7b62a459d3512002e9f21c030e6604a853e0276b1a90a4a7ead6d68c8801493b3da86a6debd15652a2f7b8f51eee831e34c74"
+          },
+          "decoded": {
+            "timestamp": 1694699691,
+            "timestampIso": "2023-09-14T13:54:51+00:00",
+            "sequence": 260799,
+            "metadataType": -8,
+            "metadataTypeName": "OPERATOR_HASH",
+            "payloadHex": "31326565643465656161353338363938303637656264623637666637613638643165636439336433396438393566313465623931313365336538396538663563",
+            "payloadUtf8": "12eed4eeaa538698067ebdb67ff7a68d1ecd93d39d895f14eb9113e3e89e8f5c"
+          }
+        },
+        {
+          "raw": {
+            "message": "80e80c694f341500fbffffff31383030303134343030",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "c918666f32a0d2f78f48bdcfc1d62fbd5377c6408ce9e3ddf7b2e96f5e60bffbfb984a6faeb1e05657b165ce5b1a504dc57c5223d0a3ac35b1ec32b8167c6dbc"
+          },
+          "decoded": {
+            "timestamp": 1762453632,
+            "timestampIso": "2025-11-06T18:27:12+00:00",
+            "sequence": 1389647,
+            "metadataType": -5,
+            "metadataTypeName": "ENDING_TIMESTAMP",
+            "payloadHex": "31383030303134343030",
+            "payloadUtf8": "1800014400"
+          }
+        },
+        {
+          "raw": {
+            "message": "329d0c6afb761900c9ffffff66636433613736663132396161396635343336643061636236373062653736376338666536386332623137323663323830303831373661356538623862363939",
+            "publicKey": "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            "signature": "fa1a4109a9a21f765fece1eb3098072e490ced058fdd29417ccff29d6335940e810a1df3d9caaa72ce9fd85e9d881fbb6b719ffcde2929dca100ce47066a26d1"
+          },
+          "decoded": {
+            "timestamp": 1779211570,
+            "timestampIso": "2026-05-19T17:26:10+00:00",
+            "sequence": 1668859,
+            "metadataType": -55,
+            "metadataTypeName": "SOURCE_HASH",
+            "payloadHex": "66636433613736663132396161396635343336643061636236373062653736376338666536386332623137323663323830303831373661356538623862363939",
+            "payloadUtf8": "fcd3a76f129aa9f5436d0acb670be767c8fe68c2b1726c28008176a5e8b8b699"
+          }
+        }
+      ]
+    },
+    "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90": {
+      "decodedSummary": {
+        "OPERATOR_NAME": "General Protocols",
+        "OPERATOR_WEBSITE": "https://generalprotocols.com/price-oracle-policy/",
+        "RELAY_SERVER": "https://oracles.generalprotocols.com/",
+        "STARTING_TIMESTAMP": "1680523200",
+        "ATTESTATION_SCALING": "1",
+        "ATTESTATION_PERIOD": "60000",
+        "OPERATOR_HASH": "12eed4eeaa538698067ebdb67ff7a68d1ecd93d39d895f14eb9113e3e89e8f5c",
+        "SOURCE_NAME": "General Protocols",
+        "SOURCE_WEBSITE": "https://generalprotocols.com/price-source-policy",
+        "SOURCE_NUMERATOR_UNIT_NAME": "Philippine Peso",
+        "SOURCE_NUMERATOR_UNIT_CODE": "PHP",
+        "SOURCE_DENOMINATOR_UNIT_NAME": "Bitcoin Cash",
+        "SOURCE_DENOMINATOR_UNIT_CODE": "BCH",
+        "ENDING_TIMESTAMP": "1800014400",
+        "SOURCE_HASH": "fcd3a76f129aa9f5436d0acb670be767c8fe68c2b1726c28008176a5e8b8b699"
+      },
+      "rawResponse": {
+        "oracleMetadata": [
+          {
+            "message": "845b506801000000ffffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "0295aa63f5be3f509b7819ea34b90eb5fde61e608991df4d522fa3ec0342d52d04edaaa95baf3b8352c4a793e1ae46aa62abf8b857beaaf09288bc78f5f02005"
+          },
+          {
+            "message": "845b506802000000feffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d6f7261636c652d706f6c6963792f",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "4c59234dc574a38fadd2370d97adad7686ef5547b329e819950c5d200e5f12820b48e5adcbc0719c5aac47cc18bf5c4fcc4e8db9ca7373dc1def167ea045a570"
+          },
+          {
+            "message": "855b506803000000fdffffff68747470733a2f2f6f7261636c65732e67656e6572616c70726f746f636f6c732e636f6d2f",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "acdb31b8993a18af1b8b60afb5114376f16e0c9a43741b8f05c1c9c96012902bb146c0558eac3b17c6d37b23847e7eb850917e46fd7f67e17ef1ebcff95e1224"
+          },
+          {
+            "message": "855b506804000000fcffffff31363830353233323030",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "5ba0d156b1ce1c373e8132e00db00c550077cf5a9c0ce03e9408dd2b08201b7f64fc195e638b1d020e93f10a87e9d611913d261acd3572816a8e74a056965520"
+          },
+          {
+            "message": "855b506806000000faffffff31",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "195f536c3629526eed82d9e389b20f7c910651f58b7bc032536280404436c94f93ddc5df671ef39584a4e5046ceef462c1258eb29cf91b5897450f28f748fd76"
+          },
+          {
+            "message": "855b506807000000f9ffffff3630303030",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "3cabd28386512caf95a2a80543daa41eb57c16fc50c961d9b296135ca2489279f67c8b92f5cc54e4c33e0a8d9c1c872c5fae364159e3f0331fd757dfc64871c0"
+          },
+          {
+            "message": "855b506808000000f8ffffff31326565643465656161353338363938303637656264623637666637613638643165636439336433396438393566313465623931313365336538396538663563",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "1dd88e39940c22153c37bb16cfabb4ecfb951e179025168d3ab19794fd558da9ed215dd33173e198e1603f1b4b7b361c082a5fc69ed4c8b7b32c80f912df5cca"
+          },
+          {
+            "message": "855b506809000000cdffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "5371a6d0c142b58f13d5d1dd023bbc3707254b7cfc5f87449162a7fd3060a95c01b9a1b247390482932faa377e79ae1fe9c30aa029928394e73d11b6b670da27"
+          },
+          {
+            "message": "855b50680a000000ccffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d736f757263652d706f6c696379",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "735de1288109fa1ff7e368be26bbe02373d365514d5a1f2fbae2a9db22f43df02374132c69042ddb16143569c82df80aea2e6cdd76d51239af5907cd0523d2b4"
+          },
+          {
+            "message": "855b50680b000000cbffffff5068696c697070696e65205065736f",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "438a03aa65f0505fe4554930e534b42cdd47e8def6631c6a5f61b8d2d036ee0498f0fef32c4a25bb89f03bbd261b87b43265f34542544aaeaaad94cb6ea634c6"
+          },
+          {
+            "message": "855b50680c000000caffffff504850",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "f0fb568a11142b01346e5f83f871316a09fc6a8356bd4020412064f96790670703ab4098c6679d79b50728c1207859f75784de7db9f609aaaaf9a33c4ad6e223"
+          },
+          {
+            "message": "855b50680e000000c8ffffff426974636f696e2043617368",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "aff57990006aecbee1c5a09d77b5861fd3a7d41dc880091f97a5364960e564c84309287a06314451c4993811a9dee42bd9719795a8c7726f9dd6346aba5f674e"
+          },
+          {
+            "message": "855b50680f000000c7ffffff424348",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "6ccb18f42c214eb8531d61622991d9f0afbaeb70c83d858efe52197e3a32202e866cee043d08bf02fd799600dd9e622186ec4a2ecf4f9d884aa43f25b3744ea7"
+          },
+          {
+            "message": "34e80c6947240300fbffffff31383030303134343030",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "3768e5d4c1169e835e8391e20fff9d4da8015d0b30492731f10ad30aacfbc8863039400d1bf369deec6d756b7f9016b3047a3cece5ff9d92909626bfd89ba023"
+          },
+          {
+            "message": "e99c0c6aed660700c9ffffff66636433613736663132396161396635343336643061636236373062653736376338666536386332623137323663323830303831373661356538623862363939",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "02dbe850ebdf3ff4dc0b5953031ff6284aaaeff830f178b796afd5a5383ba81d6c5cc2d711aebc172065bcd62e014342ce0c1c5ffb904503345ebc2966a0d808"
+          }
+        ]
+      },
+      "decodedMessages": [
+        {
+          "raw": {
+            "message": "845b506801000000ffffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "0295aa63f5be3f509b7819ea34b90eb5fde61e608991df4d522fa3ec0342d52d04edaaa95baf3b8352c4a793e1ae46aa62abf8b857beaaf09288bc78f5f02005"
+          },
+          "decoded": {
+            "timestamp": 1750096772,
+            "timestampIso": "2025-06-16T17:59:32+00:00",
+            "sequence": 1,
+            "metadataType": -1,
+            "metadataTypeName": "OPERATOR_NAME",
+            "payloadHex": "47656e6572616c2050726f746f636f6c73",
+            "payloadUtf8": "General Protocols"
+          }
+        },
+        {
+          "raw": {
+            "message": "845b506802000000feffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d6f7261636c652d706f6c6963792f",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "4c59234dc574a38fadd2370d97adad7686ef5547b329e819950c5d200e5f12820b48e5adcbc0719c5aac47cc18bf5c4fcc4e8db9ca7373dc1def167ea045a570"
+          },
+          "decoded": {
+            "timestamp": 1750096772,
+            "timestampIso": "2025-06-16T17:59:32+00:00",
+            "sequence": 2,
+            "metadataType": -2,
+            "metadataTypeName": "OPERATOR_WEBSITE",
+            "payloadHex": "68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d6f7261636c652d706f6c6963792f",
+            "payloadUtf8": "https://generalprotocols.com/price-oracle-policy/"
+          }
+        },
+        {
+          "raw": {
+            "message": "855b506803000000fdffffff68747470733a2f2f6f7261636c65732e67656e6572616c70726f746f636f6c732e636f6d2f",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "acdb31b8993a18af1b8b60afb5114376f16e0c9a43741b8f05c1c9c96012902bb146c0558eac3b17c6d37b23847e7eb850917e46fd7f67e17ef1ebcff95e1224"
+          },
+          "decoded": {
+            "timestamp": 1750096773,
+            "timestampIso": "2025-06-16T17:59:33+00:00",
+            "sequence": 3,
+            "metadataType": -3,
+            "metadataTypeName": "RELAY_SERVER",
+            "payloadHex": "68747470733a2f2f6f7261636c65732e67656e6572616c70726f746f636f6c732e636f6d2f",
+            "payloadUtf8": "https://oracles.generalprotocols.com/"
+          }
+        },
+        {
+          "raw": {
+            "message": "855b506804000000fcffffff31363830353233323030",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "5ba0d156b1ce1c373e8132e00db00c550077cf5a9c0ce03e9408dd2b08201b7f64fc195e638b1d020e93f10a87e9d611913d261acd3572816a8e74a056965520"
+          },
+          "decoded": {
+            "timestamp": 1750096773,
+            "timestampIso": "2025-06-16T17:59:33+00:00",
+            "sequence": 4,
+            "metadataType": -4,
+            "metadataTypeName": "STARTING_TIMESTAMP",
+            "payloadHex": "31363830353233323030",
+            "payloadUtf8": "1680523200"
+          }
+        },
+        {
+          "raw": {
+            "message": "855b506806000000faffffff31",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "195f536c3629526eed82d9e389b20f7c910651f58b7bc032536280404436c94f93ddc5df671ef39584a4e5046ceef462c1258eb29cf91b5897450f28f748fd76"
+          },
+          "decoded": {
+            "timestamp": 1750096773,
+            "timestampIso": "2025-06-16T17:59:33+00:00",
+            "sequence": 6,
+            "metadataType": -6,
+            "metadataTypeName": "ATTESTATION_SCALING",
+            "payloadHex": "31",
+            "payloadUtf8": "1"
+          }
+        },
+        {
+          "raw": {
+            "message": "855b506807000000f9ffffff3630303030",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "3cabd28386512caf95a2a80543daa41eb57c16fc50c961d9b296135ca2489279f67c8b92f5cc54e4c33e0a8d9c1c872c5fae364159e3f0331fd757dfc64871c0"
+          },
+          "decoded": {
+            "timestamp": 1750096773,
+            "timestampIso": "2025-06-16T17:59:33+00:00",
+            "sequence": 7,
+            "metadataType": -7,
+            "metadataTypeName": "ATTESTATION_PERIOD",
+            "payloadHex": "3630303030",
+            "payloadUtf8": "60000"
+          }
+        },
+        {
+          "raw": {
+            "message": "855b506808000000f8ffffff31326565643465656161353338363938303637656264623637666637613638643165636439336433396438393566313465623931313365336538396538663563",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "1dd88e39940c22153c37bb16cfabb4ecfb951e179025168d3ab19794fd558da9ed215dd33173e198e1603f1b4b7b361c082a5fc69ed4c8b7b32c80f912df5cca"
+          },
+          "decoded": {
+            "timestamp": 1750096773,
+            "timestampIso": "2025-06-16T17:59:33+00:00",
+            "sequence": 8,
+            "metadataType": -8,
+            "metadataTypeName": "OPERATOR_HASH",
+            "payloadHex": "31326565643465656161353338363938303637656264623637666637613638643165636439336433396438393566313465623931313365336538396538663563",
+            "payloadUtf8": "12eed4eeaa538698067ebdb67ff7a68d1ecd93d39d895f14eb9113e3e89e8f5c"
+          }
+        },
+        {
+          "raw": {
+            "message": "855b506809000000cdffffff47656e6572616c2050726f746f636f6c73",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "5371a6d0c142b58f13d5d1dd023bbc3707254b7cfc5f87449162a7fd3060a95c01b9a1b247390482932faa377e79ae1fe9c30aa029928394e73d11b6b670da27"
+          },
+          "decoded": {
+            "timestamp": 1750096773,
+            "timestampIso": "2025-06-16T17:59:33+00:00",
+            "sequence": 9,
+            "metadataType": -51,
+            "metadataTypeName": "SOURCE_NAME",
+            "payloadHex": "47656e6572616c2050726f746f636f6c73",
+            "payloadUtf8": "General Protocols"
+          }
+        },
+        {
+          "raw": {
+            "message": "855b50680a000000ccffffff68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d736f757263652d706f6c696379",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "735de1288109fa1ff7e368be26bbe02373d365514d5a1f2fbae2a9db22f43df02374132c69042ddb16143569c82df80aea2e6cdd76d51239af5907cd0523d2b4"
+          },
+          "decoded": {
+            "timestamp": 1750096773,
+            "timestampIso": "2025-06-16T17:59:33+00:00",
+            "sequence": 10,
+            "metadataType": -52,
+            "metadataTypeName": "SOURCE_WEBSITE",
+            "payloadHex": "68747470733a2f2f67656e6572616c70726f746f636f6c732e636f6d2f70726963652d736f757263652d706f6c696379",
+            "payloadUtf8": "https://generalprotocols.com/price-source-policy"
+          }
+        },
+        {
+          "raw": {
+            "message": "855b50680b000000cbffffff5068696c697070696e65205065736f",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "438a03aa65f0505fe4554930e534b42cdd47e8def6631c6a5f61b8d2d036ee0498f0fef32c4a25bb89f03bbd261b87b43265f34542544aaeaaad94cb6ea634c6"
+          },
+          "decoded": {
+            "timestamp": 1750096773,
+            "timestampIso": "2025-06-16T17:59:33+00:00",
+            "sequence": 11,
+            "metadataType": -53,
+            "metadataTypeName": "SOURCE_NUMERATOR_UNIT_NAME",
+            "payloadHex": "5068696c697070696e65205065736f",
+            "payloadUtf8": "Philippine Peso"
+          }
+        },
+        {
+          "raw": {
+            "message": "855b50680c000000caffffff504850",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "f0fb568a11142b01346e5f83f871316a09fc6a8356bd4020412064f96790670703ab4098c6679d79b50728c1207859f75784de7db9f609aaaaf9a33c4ad6e223"
+          },
+          "decoded": {
+            "timestamp": 1750096773,
+            "timestampIso": "2025-06-16T17:59:33+00:00",
+            "sequence": 12,
+            "metadataType": -54,
+            "metadataTypeName": "SOURCE_NUMERATOR_UNIT_CODE",
+            "payloadHex": "504850",
+            "payloadUtf8": "PHP"
+          }
+        },
+        {
+          "raw": {
+            "message": "855b50680e000000c8ffffff426974636f696e2043617368",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "aff57990006aecbee1c5a09d77b5861fd3a7d41dc880091f97a5364960e564c84309287a06314451c4993811a9dee42bd9719795a8c7726f9dd6346aba5f674e"
+          },
+          "decoded": {
+            "timestamp": 1750096773,
+            "timestampIso": "2025-06-16T17:59:33+00:00",
+            "sequence": 14,
+            "metadataType": -56,
+            "metadataTypeName": "SOURCE_DENOMINATOR_UNIT_NAME",
+            "payloadHex": "426974636f696e2043617368",
+            "payloadUtf8": "Bitcoin Cash"
+          }
+        },
+        {
+          "raw": {
+            "message": "855b50680f000000c7ffffff424348",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "6ccb18f42c214eb8531d61622991d9f0afbaeb70c83d858efe52197e3a32202e866cee043d08bf02fd799600dd9e622186ec4a2ecf4f9d884aa43f25b3744ea7"
+          },
+          "decoded": {
+            "timestamp": 1750096773,
+            "timestampIso": "2025-06-16T17:59:33+00:00",
+            "sequence": 15,
+            "metadataType": -57,
+            "metadataTypeName": "SOURCE_DENOMINATOR_UNIT_CODE",
+            "payloadHex": "424348",
+            "payloadUtf8": "BCH"
+          }
+        },
+        {
+          "raw": {
+            "message": "34e80c6947240300fbffffff31383030303134343030",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "3768e5d4c1169e835e8391e20fff9d4da8015d0b30492731f10ad30aacfbc8863039400d1bf369deec6d756b7f9016b3047a3cece5ff9d92909626bfd89ba023"
+          },
+          "decoded": {
+            "timestamp": 1762453556,
+            "timestampIso": "2025-11-06T18:25:56+00:00",
+            "sequence": 205895,
+            "metadataType": -5,
+            "metadataTypeName": "ENDING_TIMESTAMP",
+            "payloadHex": "31383030303134343030",
+            "payloadUtf8": "1800014400"
+          }
+        },
+        {
+          "raw": {
+            "message": "e99c0c6aed660700c9ffffff66636433613736663132396161396635343336643061636236373062653736376338666536386332623137323663323830303831373661356538623862363939",
+            "publicKey": "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            "signature": "02dbe850ebdf3ff4dc0b5953031ff6284aaaeff830f178b796afd5a5383ba81d6c5cc2d711aebc172065bcd62e014342ce0c1c5ffb904503345ebc2966a0d808"
+          },
+          "decoded": {
+            "timestamp": 1779211497,
+            "timestampIso": "2026-05-19T17:24:57+00:00",
+            "sequence": 485101,
+            "metadataType": -55,
+            "metadataTypeName": "SOURCE_HASH",
+            "payloadHex": "66636433613736663132396161396635343336643061636236373062653736376338666536386332623137323663323830303831373661356538623862363939",
+            "payloadUtf8": "fcd3a76f129aa9f5436d0acb670be767c8fe68c2b1726c28008176a5e8b8b699"
+          }
+        }
+      ]
+    }
+  }
+}

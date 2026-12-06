@@ -1,0 +1,429 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import cors from 'cors';
+import express, { type Request, type Response } from 'express';
+import { WebSocketServer, type WebSocket } from 'ws';
+import {
+  DEFAULT_ESTIMATED_MINER_FEE_SATS,
+  ANYHEDGE_DUST_LIMIT,
+  ORACLE_CATALOG,
+  OPTN_HEDGE_FEE_ADDRESS_PLACEHOLDER,
+  buildOptnHedgeFeeOutputs,
+  computeContractEconomyFromCollateral,
+  generatePayoutCurve,
+  getOracleByPublicKey,
+  resolveActiveOptnHedgeRecipients,
+  toAnyHedgeContractFees,
+  type CreateOfferRequest,
+  type FeeConfigSummaryDto,
+  type RegisterFundingRequest,
+  type SimulationRequest,
+  type SimulationResponse,
+  type TakeOfferRequest,
+} from '@optn-hedge/shared';
+import { loadServerConfig, type ServerConfig } from './config.js';
+import { AnyHedgeService } from './services/anyhedgeService.js';
+import { OracleService } from './services/oracleService.js';
+import {
+  OrderbookService,
+  type OrderbookEvent,
+} from './services/orderbookService.js';
+import { SettlementWatcher } from './services/settlementWatcher.js';
+import { StateStore } from './store.js';
+
+export interface OptnHedgeAppContext {
+  app: express.Express;
+  server: http.Server;
+  wss: WebSocketServer;
+  config: ServerConfig;
+  store: StateStore;
+  oracleService: OracleService;
+  anyhedgeService: AnyHedgeService;
+  orderbookService: OrderbookService;
+  settlementWatcher: SettlementWatcher;
+  start: () => Promise<void>;
+  stop: () => Promise<void>;
+}
+
+export async function createOptnHedgeApp(
+  customConfig?: Partial<ServerConfig>,
+): Promise<OptnHedgeAppContext> {
+  const config: ServerConfig = {
+    ...loadServerConfig(),
+    ...customConfig,
+  };
+
+  const store = new StateStore(config.dataDir);
+  await store.init();
+
+  const clients = new Set<WebSocket>();
+  const broadcast = (payload: unknown): void => {
+    const raw = JSON.stringify(payload);
+    for (const ws of clients) {
+      if (ws.readyState === 1) {
+        ws.send(raw);
+      }
+    }
+  };
+
+  const oracleService = new OracleService(config.oracleRelayUrl, (ticks) => {
+    broadcast({ type: 'prices', ticks });
+  });
+  const anyhedgeService = new AnyHedgeService(config.feeConfig);
+  const orderbookService = new OrderbookService({
+    store,
+    oracleService,
+    anyhedgeService,
+    feeConfig: config.feeConfig,
+    onEvent: (event: OrderbookEvent) => broadcast(event),
+  });
+  const settlementWatcher = new SettlementWatcher({
+    store,
+    oracleService,
+    anyhedgeService,
+    onContractUpdated: (contract) =>
+      broadcast({ type: 'contract_updated', contract }),
+  });
+
+  const app = express();
+  app.use(cors());
+  app.use(express.json({ limit: '256kb' }));
+
+  app.get('/api/v1/health', (_req: Request, res: Response) => {
+    res.json({
+      ok: true,
+      service: 'optn-hedge',
+      mode: 'p2p-non-custodial',
+      lpLiability: false,
+      oraclesCached: oracleService.getAllCachedTicks().length,
+      openOffers: orderbookService.listOpenOffers().length,
+      contractsTracked: orderbookService.listContracts().length,
+    });
+  });
+
+  app.get('/api/v1/oracles', async (req: Request, res: Response) => {
+    if (req.query.refresh === '1' && oracleService.getAllCachedTicks().length === 0) {
+      await oracleService.refreshAll();
+    }
+    const ticks = new Map(
+      oracleService.getAllCachedTicks().map((t) => [t.publicKey.toLowerCase(), t]),
+    );
+    res.json({
+      oracles: ORACLE_CATALOG.map((entry) => ({
+        ...entry,
+        latestTick: ticks.get(entry.publicKey.toLowerCase()) ?? null,
+      })),
+    });
+  });
+
+  app.get('/api/v1/fee-config', (_req: Request, res: Response) => {
+    const active = resolveActiveOptnHedgeRecipients(config.feeConfig, false);
+    const pending = config.feeConfig.recipients
+      .filter(
+        (r) =>
+          !r.address ||
+          r.address.trim() === OPTN_HEDGE_FEE_ADDRESS_PLACEHOLDER,
+      )
+      .map((r) => ({ id: r.id, envKey: r.envKey ?? '' }));
+
+    const summary: FeeConfigSummaryDto = {
+      bps: config.feeConfig.bps.toString(),
+      maxUsd: config.feeConfig.maxUsd,
+      maxSatoshis: config.feeConfig.maxSatoshis.toString(),
+      dustLimitSatoshis: ANYHEDGE_DUST_LIMIT.toString(),
+      activeRecipients: active.map((r) => ({ id: r.id, address: r.address })),
+      pendingRecipients: pending,
+    };
+    res.json(summary);
+  });
+
+  app.post('/api/v1/simulate', async (req: Request, res: Response) => {
+    try {
+      const body = req.body as SimulationRequest;
+      const entry = getOracleByPublicKey(body.oraclePublicKey);
+      if (!entry) {
+        res.status(400).json({ error: 'Unsupported oraclePublicKey.' });
+        return;
+      }
+
+      let startPrice = body.startPriceOverride;
+      if (!startPrice) {
+        const tick =
+          oracleService.getCachedTick(entry.publicKey) ??
+          (await oracleService.getOrFetchLatestTick(entry.publicKey));
+        startPrice = tick.priceValue;
+      }
+
+      const economy = computeContractEconomyFromCollateral({
+        startPrice,
+        mode: body.mode,
+        side: body.side,
+        collateralBch: body.collateralBch,
+        lowLiquidationPriceMultiplier: body.lowLiquidationPriceMultiplier,
+        highLiquidationPriceMultiplier: body.highLiquidationPriceMultiplier,
+        minimumNominalUnits: entry.minimumNominalUnits,
+        maximumNominalUnits: entry.maximumNominalUnits,
+      });
+
+      const feeOutputsRaw = buildOptnHedgeFeeOutputs({
+        contractCollateralSatoshis: economy.payoutSats,
+        bchUsdPrice: oracleService.getBchUsdHumanPrice(),
+        rotationSeed: `${entry.publicKey}:${economy.nominalUnits}`,
+        config: config.feeConfig,
+        useEnvOverrides: false,
+      });
+      const feeInputs = toAnyHedgeContractFees(feeOutputsRaw);
+      const devFeeOutputs = feeOutputsRaw.map((o, idx) => ({
+        id: o.id,
+        name: feeInputs[idx].name,
+        description: feeInputs[idx].description,
+        address: o.address,
+        satoshis: o.valueSatoshis.toString(),
+      }));
+      const totalDevFee = feeOutputsRaw.reduce(
+        (sum, o) => sum + o.valueSatoshis,
+        0n,
+      );
+
+      const makerCollateral =
+        body.side === 'short'
+          ? economy.shortInputInSatoshis
+          : economy.longInputInSatoshis;
+      const makerPremiumSatoshis =
+        (makerCollateral * BigInt(Math.round(body.makerPremiumBps ?? 0))) /
+        10_000n;
+
+      const curve = generatePayoutCurve({
+        nominalUnitsXSatsPerBch: economy.nominalUnitsXSatsPerBch,
+        satsForNominalUnitsAtHighLiquidation:
+          economy.satsForNominalUnitsAtHighLiquidation,
+        payoutSats: economy.payoutSats,
+        lowLiquidationPrice: economy.lowLiquidationPrice,
+        highLiquidationPrice: economy.highLiquidationPrice,
+        startPrice: economy.startPrice,
+        attestationScaling: entry.attestationScaling,
+      });
+
+      const response: SimulationResponse = {
+        oraclePublicKey: entry.publicKey,
+        unitCode: entry.unitCode,
+        mode: body.mode,
+        side: body.side,
+        startPrice: Number(economy.startPrice),
+        humanStartPrice: Number(economy.startPrice) / entry.attestationScaling,
+        nominalUnits: economy.nominalUnits,
+        lowLiquidationPrice: Number(economy.lowLiquidationPrice),
+        highLiquidationPrice: Number(economy.highLiquidationPrice),
+        humanLowLiquidationPrice:
+          Number(economy.lowLiquidationPrice) / entry.attestationScaling,
+        humanHighLiquidationPrice:
+          Number(economy.highLiquidationPrice) / entry.attestationScaling,
+        shortLeverage: economy.shortLeverage,
+        longLeverage: economy.longLeverage,
+        shortInputSatoshis: economy.shortInputInSatoshis.toString(),
+        longInputSatoshis: economy.longInputInSatoshis.toString(),
+        totalCollateralSatoshis: economy.payoutSats.toString(),
+        estimatedMinerCostSatoshis: DEFAULT_ESTIMATED_MINER_FEE_SATS.toString(),
+        makerPremiumSatoshis: makerPremiumSatoshis.toString(),
+        totalDevFeeSatoshis: totalDevFee.toString(),
+        devFeeOutputs,
+        payoutCurve: curve,
+      };
+      res.json(response);
+    } catch (error) {
+      res.status(400).json({
+        error: error instanceof Error ? error.message : 'Simulation failed.',
+      });
+    }
+  });
+
+  app.get('/api/v1/offers', (req: Request, res: Response) => {
+    const offers = orderbookService.listOpenOffers({
+      oraclePublicKey:
+        typeof req.query.oraclePublicKey === 'string'
+          ? req.query.oraclePublicKey
+          : undefined,
+      takerSide:
+        req.query.takerSide === 'short' || req.query.takerSide === 'long'
+          ? req.query.takerSide
+          : undefined,
+      mode: typeof req.query.mode === 'string' ? req.query.mode : undefined,
+    });
+    res.json({ offers });
+  });
+
+  app.post('/api/v1/offers', async (req: Request, res: Response) => {
+    try {
+      const result = await orderbookService.createOffer(
+        req.body as CreateOfferRequest,
+      );
+      res.status(201).json(result);
+    } catch (error) {
+      res.status(400).json({
+        error:
+          error instanceof Error ? error.message : 'Failed to create offer.',
+      });
+    }
+  });
+
+  app.delete('/api/v1/offers/:id', async (req: Request, res: Response) => {
+    try {
+      const offerId = String(req.params.id ?? '');
+      const token =
+        (req.headers['x-cancel-token'] as string | undefined) ??
+        (req.body as { cancelToken?: string } | undefined)?.cancelToken ??
+        '';
+      await orderbookService.cancelOffer(offerId, token);
+      res.json({ ok: true, offerId });
+    } catch (error) {
+      res.status(400).json({
+        error:
+          error instanceof Error ? error.message : 'Failed to cancel offer.',
+      });
+    }
+  });
+
+  app.post('/api/v1/offers/:id/take', async (req: Request, res: Response) => {
+    try {
+      const offerId = String(req.params.id ?? '');
+      const contract = await orderbookService.takeOffer(
+        offerId,
+        req.body as TakeOfferRequest,
+      );
+      res.status(201).json({ contract });
+    } catch (error) {
+      res.status(400).json({
+        error: error instanceof Error ? error.message : 'Failed to take offer.',
+      });
+    }
+  });
+
+  app.get('/api/v1/contracts', (_req: Request, res: Response) => {
+    res.json({ contracts: orderbookService.listContracts() });
+  });
+
+  app.get('/api/v1/contracts/:address', (req: Request, res: Response) => {
+    const contract = orderbookService.getContract(String(req.params.address ?? ''));
+    if (!contract) {
+      res.status(404).json({ error: 'Contract not found.' });
+      return;
+    }
+    res.json({ contract });
+  });
+
+  app.post(
+    '/api/v1/contracts/:address/funding',
+    async (req: Request, res: Response) => {
+      try {
+        const contract = await orderbookService.registerFunding(
+          String(req.params.address ?? ''),
+          req.body as RegisterFundingRequest,
+        );
+        res.json({ contract });
+      } catch (error) {
+        res.status(400).json({
+          error:
+            error instanceof Error
+              ? error.message
+              : 'Failed to register funding.',
+        });
+      }
+    },
+  );
+
+  app.post(
+    '/api/v1/contracts/:address/check-settlement',
+    async (req: Request, res: Response) => {
+      try {
+        const contract = await settlementWatcher.checkContract(
+          String(req.params.address ?? ''),
+        );
+        res.json({ contract });
+      } catch (error) {
+        res.status(400).json({
+          error:
+            error instanceof Error
+              ? error.message
+              : 'Settlement check failed.',
+        });
+      }
+    },
+  );
+
+  if (fs.existsSync(config.docsArchiveDir)) {
+    app.use('/docs/archive', express.static(config.docsArchiveDir));
+  }
+
+  if (config.serveWebDist && fs.existsSync(config.webDistDir)) {
+    app.use(express.static(config.webDistDir));
+    app.get('/{*splat}', (_req: Request, res: Response) => {
+      res.sendFile(path.join(config.webDistDir, 'index.html'));
+    });
+  }
+
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ server, path: '/ws' });
+  wss.on('connection', (ws) => {
+    clients.add(ws);
+    ws.send(
+      JSON.stringify({
+        type: 'hello',
+        ticks: oracleService.getAllCachedTicks(),
+      }),
+    );
+    ws.on('close', () => clients.delete(ws));
+  });
+
+  const start = async (): Promise<void> => {
+    oracleService.startPolling(config.oraclePollMs);
+    settlementWatcher.start(config.settlementPollMs);
+    await new Promise<void>((resolve) => {
+      server.listen(config.port, config.host, resolve);
+    });
+  };
+
+  const stop = async (): Promise<void> => {
+    oracleService.stopPolling();
+    settlementWatcher.stop();
+    for (const ws of clients) {
+      ws.close();
+    }
+    await new Promise<void>((resolve, reject) => {
+      server.close((err) => (err ? reject(err) : resolve()));
+    });
+  };
+
+  return {
+    app,
+    server,
+    wss,
+    config,
+    store,
+    oracleService,
+    anyhedgeService,
+    orderbookService,
+    settlementWatcher,
+    start,
+    stop,
+  };
+}
+
+const isEntryPoint =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) ===
+    path.resolve(new URL(import.meta.url).pathname);
+
+if (isEntryPoint) {
+  createOptnHedgeApp()
+    .then(async (ctx) => {
+      await ctx.start();
+      console.log(
+        `OPTN Hedge server listening on http://${ctx.config.host}:${ctx.config.port}`,
+      );
+    })
+    .catch((err) => {
+      console.error('Failed to start OPTN Hedge server:', err);
+      process.exit(1);
+    });
+}

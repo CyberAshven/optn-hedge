@@ -1,0 +1,38 @@
+{
+  "name": "optn-hedge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OPTN Hedge (OPTN Labs) — Non-custodial P2P AnyHedge v0.12 DeFi website, orderbook, and self-hosted settlement watcher for Bitcoin Cash",
+  "license": "MIT",
+  "type": "module",
+  "workspaces": [
+    "packages/shared",
+    "apps/server",
+    "apps/web"
+  ],
+  "scripts": {
+    "dev:server": "npm --workspace @optn-hedge/shared run build && tsx watch apps/server/src/index.ts",
+    "dev:web": "npm --workspace @optn-hedge/web run dev",
+    "build": "npm --workspace @optn-hedge/shared run build && npm --workspace @optn-hedge/server run build && npm --workspace @optn-hedge/web run build",
+    "typecheck": "npm --workspace @optn-hedge/shared run typecheck && npm --workspace @optn-hedge/server run typecheck && npm --workspace @optn-hedge/web run typecheck",
+    "test": "vitest run",
+    "start": "node apps/server/dist/index.js"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "vitest": "3.2.7"
+  },
+  "overrides": {
+    "cashscript": {
+      "@bitauth/libauth": "2.0.0-alpha.8"
+    },
+    "@cashscript/utils": {
+      "@bitauth/libauth": "2.0.0-alpha.8"
+    },
+    "cashc": {
+      "@bitauth/libauth": "2.0.0-alpha.8"
+    }
+  }
+}
