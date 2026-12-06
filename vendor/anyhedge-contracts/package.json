@@ -19,12 +19,5 @@
   "dependencies": {
     "cashc": "^0.9.2",
     "cashscript": "^0.9.2"
-  },
-  "devDependencies": {
-    "@generalprotocols/cspell-dictionary": "git+https://github.com/GeneralProtocols/cspell-dictionary.git",
-    "@generalprotocols/eslint-config": "git+https://github.com/GeneralProtocols/eslint-config.git",
-    "cspell": "4.1.2",
-    "eslint": "^7.5.0",
-    "eslint-plugin-import": "^2.20.2"
   }
 }

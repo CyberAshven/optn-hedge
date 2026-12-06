@@ -5,7 +5,7 @@ Non-custodial peer-to-peer **AnyHedge v0.12** website, contract simulator, P2P o
 ## Highlights
 
 - **Pure P2P Counterparty Model (Zero LP Liability):** Peers post and match Hedge (1x Short), Leveraged Long, and Leveraged Short offers directly against each other. OPTN Labs takes **zero counterparty balance-sheet risk**.
-- **Real AnyHedge v0.12 Compilation:** Backend compiles mainnet P2SH32 contracts directly via MIT-licensed `@generalprotocols/anyhedge@2.0.2` (`@generalprotocols/anyhedge-contracts@0.12.1`) and verifies Schnorr-signed price feeds from `@generalprotocols/price-oracle@4.0.0`.
+- **Real AnyHedge v0.12 Compilation:** Backend compiles mainnet P2SH32 contracts directly from the fully vendored sources in [`vendor/`](./vendor) (`@generalprotocols/anyhedge@2.1.0`, `@generalprotocols/anyhedge-contracts@0.12.1`, `@generalprotocols/price-oracle@4.0.0`) and verifies Schnorr-signed price feeds. No General Protocols GitHub or npm package is fetched at install, build, or runtime.
 - **GP Settlement Service Fee:** Each contract pays the exact fee returned by General Protocols' `AnyHedgeManager.estimateServiceFee()` (the same duration- and risk-priced schedule BCH Bull used), attached on-chain via `anyHedgeManager.addContractFee()` and honoring AnyHedge's `1,332 sat` dust limit. Only the destination address is OPTN's:
   - Recipient addresses are supplied via environment variables (`OPTN_HEDGE_FEE_RECIPIENT_*`) or `packages/shared/src/optnFeeConfig.ts`; they are intentionally not published in this README.
 - **Self-Hosted Website, API & Settlement Watcher:** Serves the React/Vite frontend, live WebSocket P2P orderbook, 9-oracle feed cache, and automated liquidation/maturation checker on your own server.

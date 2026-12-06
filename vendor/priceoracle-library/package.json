@@ -58,25 +58,6 @@
     "debug": "^4.3.3",
     "json-arraybuffer-reviver": "^2.0.0"
   },
-  "devDependencies": {
-    "@generalprotocols/cspell-dictionary": "git+https://github.com/GeneralProtocols/cspell-dictionary.git",
-    "@generalprotocols/eslint-config": "git+https://github.com/GeneralProtocols/eslint-config.git",
-    "@types/debug": "^4.1.7",
-    "@types/jest": "^29.2.0",
-    "@typescript-eslint/eslint-plugin": "^4.33.0",
-    "cspell": "^5.17.0",
-    "del-cli": "^3.0.1",
-    "docdash": "^2.0.2",
-    "eslint": "^7.32.0",
-    "eslint-plugin-import": "^2.25.4",
-    "jest": "^29.2.2",
-    "jest-junit": "^12.3.0",
-    "jsdoc": "^4.0.4",
-    "replace": "^1.2.1",
-    "rollup": "^2.53.0",
-    "rollup-plugin-dts": "^3.0.2",
-    "typescript": "^4.2.4"
-  },
   "optionalDependencies": {
     "zeromq": "^6.0.4"
   }

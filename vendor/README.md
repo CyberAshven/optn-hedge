@@ -22,6 +22,8 @@ Each subdirectory is a snapshot of the upstream repository's tracked files at th
 - `@generalprotocols/anyhedge-contracts` → `vendor/anyhedge-contracts`
 - `@generalprotocols/price-oracle` → `vendor/priceoracle-library`
 
+The vendored `package.json` files have their `devDependencies` removed (lint/test/docs tooling only). npm installs the devDependencies of `file:`-linked packages, so leaving them in caused `package-lock.json` to pull `@generalprotocols/eslint-config` and `@generalprotocols/cspell-dictionary` from GitHub. With them removed, a clean install resolves only the committed local copies for every General Protocols package.
+
 ## Security
 
 All seven repositories were scanned with `supply-chain-guard` at the pinned commits above before being vendored; all scans returned 0 hits and 0 review items. No upstream install or build scripts are run automatically (installs use `--ignore-scripts`).
