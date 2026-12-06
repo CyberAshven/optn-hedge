@@ -1,6 +1,6 @@
 # OPTN Hedge (OPTN Labs)
 
-Non-custodial peer-to-peer **AnyHedge v0.12** website, contract simulator, P2P orderbook, and self-hosted settlement watcher for **Bitcoin Cash (BCH)** — built clean-room under MIT license to preserve AnyHedge trading for the community as BCH Bull retires new contract creation on December 14, 2026.
+Non-custodial, peer-to-peer derivatives for **Bitcoin Cash**. Open hedged positions, leveraged longs, and leveraged shorts directly against other traders — with a self-hosted website, interactive contract simulator, live orderbook, and automated on-chain settlement.
 
 ## Highlights
 
