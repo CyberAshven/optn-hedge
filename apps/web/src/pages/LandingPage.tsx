@@ -1,8 +1,5 @@
 import { ArrowRight, FileCheck2, Lock, Scale, Shield } from 'lucide-react';
-import type {
-  FeeConfigSummaryDto,
-  OracleRelayStatusDto,
-} from '@optn-hedge/shared';
+import type { OracleRelayStatusDto } from '@optn-hedge/shared';
 import type { OracleWithTick } from '../api';
 import type { PageTab } from '../components/Navbar';
 
@@ -11,7 +8,6 @@ interface LandingPageProps {
   oracleStatus: OracleRelayStatusDto | null;
   openOffersCount: number;
   contractsCount: number;
-  feeConfig: FeeConfigSummaryDto | null;
   onNavigate: (tab: PageTab) => void;
 }
 
@@ -20,7 +16,6 @@ export function LandingPage({
   oracleStatus,
   openOffersCount,
   contractsCount,
-  feeConfig,
   onNavigate,
 }: LandingPageProps) {
   const oracleSourceBadge =
@@ -92,14 +87,6 @@ export function LandingPage({
               <div className="k">Contracts Compiled</div>
               <div className="v mono">{contractsCount}</div>
             </div>
-          </div>
-
-          <div className="alert alert-info" style={{ marginTop: 14 }}>
-            <strong>OPTN Settlement Service Fee:</strong> Duration-based fee
-            schedule computed locally on-chain and paid to{' '}
-            {feeConfig?.activeRecipients.map((r) => r.id).join(' & ') ||
-              'the OPTN settlement service'}
-            .
           </div>
         </div>
       </section>

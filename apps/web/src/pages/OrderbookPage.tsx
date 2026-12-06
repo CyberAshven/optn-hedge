@@ -91,7 +91,7 @@ export function OrderbookPage({
           <h2 style={{ margin: 0 }}>Live P2P Orderbook</h2>
           <p style={{ color: 'var(--text-muted)', margin: '4px 0 0' }}>
             Every match compiles an AnyHedge v0.12 P2SH32 smart contract directly
-            between Maker &amp; Taker with OPTN Labs multi-output dev fees.
+            between Maker &amp; Taker.
           </p>
         </div>
 
@@ -148,7 +148,7 @@ export function OrderbookPage({
                   <th>Liq Bounds</th>
                   <th>Duration</th>
                   <th>Premium</th>
-                  <th>OPTN Fee</th>
+                  <th>Settlement Fee</th>
                   <th>Action</th>
                 </tr>
               </thead>

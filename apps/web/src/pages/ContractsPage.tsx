@@ -247,10 +247,9 @@ export function ContractsPage({
                   }}
                 >
                   Once both peers collaboratively fund{' '}
-                  <span className="mono">{selected.contractAddress}</span> (plus
-                  the OPTN Dev Fee outputs above), submit the funding TXID so
-                  OPTN&apos;s self-hosted watcher tracks liquidation and
-                  maturation.
+                  <span className="mono">{selected.contractAddress}</span>,
+                  submit the funding TXID so OPTN&apos;s self-hosted watcher
+                  tracks liquidation and maturation.
                 </p>
 
                 <div className="grid-2">

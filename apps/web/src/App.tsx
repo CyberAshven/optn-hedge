@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type {
   EnrichedP2POffer,
-  FeeConfigSummaryDto,
   MatchedContract,
   OraclePriceTick,
   OracleRelayStatusDto,
@@ -33,7 +32,6 @@ export function App() {
   const [selectedContractAddr, setSelectedContractAddr] = useState<
     string | null
   >(null);
-  const [feeConfig, setFeeConfig] = useState<FeeConfigSummaryDto | null>(null);
   const [walletOpen, setWalletOpen] = useState(false);
 
   const [identity, setIdentity] = useState<UserIdentity | null>(() => {
@@ -66,11 +64,10 @@ export function App() {
   };
 
   const refreshAll = useCallback(async () => {
-    const [oraclesRes, offersRes, contractsRes, feeRes] = await Promise.all([
+    const [oraclesRes, offersRes, contractsRes] = await Promise.all([
       api.getOracles(true).catch(() => null),
       api.getOffers().catch(() => null),
       api.getContracts().catch(() => null),
-      api.getFeeConfig().catch(() => null),
     ]);
     if (oraclesRes) {
       setOracles(oraclesRes.oracles);
@@ -80,7 +77,6 @@ export function App() {
     }
     if (offersRes) setOffers(offersRes.offers);
     if (contractsRes) setContracts(contractsRes.contracts);
-    if (feeRes) setFeeConfig(feeRes);
   }, []);
 
   useEffect(() => {
@@ -198,7 +194,6 @@ export function App() {
             oracleStatus={oracleStatus}
             openOffersCount={offers.length}
             contractsCount={contracts.length}
-            feeConfig={feeConfig}
             onNavigate={setActiveTab}
           />
         )}
@@ -206,7 +201,6 @@ export function App() {
           <TradePage
             oracles={oracles}
             offers={offers}
-            feeConfig={feeConfig}
             identity={identity}
             onOpenWallet={() => setWalletOpen(true)}
             onOfferCreated={handleOfferCreated}
@@ -234,11 +228,7 @@ export function App() {
           />
         )}
         {activeTab === 'docs' && (
-          <DocsPage
-            oracles={oracles}
-            oracleStatus={oracleStatus}
-            feeConfig={feeConfig}
-          />
+          <DocsPage oracles={oracles} oracleStatus={oracleStatus} />
         )}
       </main>
 

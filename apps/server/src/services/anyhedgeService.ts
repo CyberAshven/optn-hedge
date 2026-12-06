@@ -98,9 +98,8 @@ export class AnyHedgeService {
     );
 
     const devFeeOutputs: FeeOutputDto[] = feeOutputsRaw.map((out, idx) => ({
-      id: out.id,
-      name:
-        contractData.fees[idx]?.name ?? `OPTN Settlement Service Fee (${out.id})`,
+      id: `settlement-fee-${idx + 1}`,
+      name: contractData.fees[idx]?.name ?? 'OPTN Settlement Service Fee',
       description:
         contractData.fees[idx]?.description ??
         'OPTN Hedge duration-based settlement service fee for automated monitoring and on-chain execution.',

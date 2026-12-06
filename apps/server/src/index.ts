@@ -8,7 +8,6 @@ import {
   DEFAULT_ESTIMATED_MINER_FEE_SATS,
   ANYHEDGE_DUST_LIMIT,
   ORACLE_CATALOG,
-  OPTN_HEDGE_FEE_ADDRESS_PLACEHOLDER,
   buildOptnHedgeFeeOutputs,
   computeContractEconomyFromCollateral,
   generatePayoutCurve,
@@ -131,21 +130,14 @@ export async function createOptnHedgeApp(
 
   app.get('/api/v1/fee-config', (_req: Request, res: Response) => {
     const active = resolveActiveOptnHedgeRecipients(config.feeConfig, false);
-    const pending = config.feeConfig.recipients
-      .filter(
-        (r) =>
-          !r.address ||
-          r.address.trim() === OPTN_HEDGE_FEE_ADDRESS_PLACEHOLDER,
-      )
-      .map((r) => ({ id: r.id, envKey: r.envKey ?? '' }));
 
     const summary: FeeConfigSummaryDto = {
       bps: config.feeConfig.bps.toString(),
+      feeMultiplier: config.feeConfig.feeMultiplier ?? 1,
       maxUsd: config.feeConfig.maxUsd,
       maxSatoshis: config.feeConfig.maxSatoshis.toString(),
       dustLimitSatoshis: ANYHEDGE_DUST_LIMIT.toString(),
-      activeRecipients: active.map((r) => ({ id: r.id, address: r.address })),
-      pendingRecipients: pending,
+      feeEnabled: active.length > 0,
     };
     res.json(summary);
   });
@@ -191,7 +183,7 @@ export async function createOptnHedgeApp(
       });
       const feeInputs = toAnyHedgeContractFees(feeOutputsRaw);
       const devFeeOutputs = feeOutputsRaw.map((o, idx) => ({
-        id: o.id,
+        id: `settlement-fee-${idx + 1}`,
         name: feeInputs[idx].name,
         description: feeInputs[idx].description,
         address: o.address,

@@ -61,11 +61,11 @@ export interface FeeOutputDto {
 
 export interface FeeConfigSummaryDto {
   bps: string;
+  feeMultiplier: number;
   maxUsd: number;
   maxSatoshis: string;
   dustLimitSatoshis: string;
-  activeRecipients: Array<{ id: string; address: string }>;
-  pendingRecipients: Array<{ id: string; envKey: string }>;
+  feeEnabled: boolean;
 }
 
 export interface PayoutCurvePoint {

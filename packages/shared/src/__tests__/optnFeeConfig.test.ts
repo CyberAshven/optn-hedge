@@ -113,12 +113,8 @@ describe('OPTN Hedge local settlement fee engine', () => {
     expect(outputs[1].valueSatoshis).toBe(55_000n);
 
     const anyhedgeFees = toAnyHedgeContractFees(outputs);
-    expect(anyhedgeFees[0].name).toBe(
-      'OPTN Settlement Service Fee (CyberAshven)',
-    );
-    expect(anyhedgeFees[1].name).toBe(
-      'OPTN Settlement Service Fee (Lightswarm)',
-    );
+    expect(anyhedgeFees[0].name).toBe('OPTN Settlement Service Fee');
+    expect(anyhedgeFees[1].name).toBe('OPTN Settlement Service Fee');
   });
 
   it('splits across all 3 recipients with remainder preservation once SayoshiNakamario is set', () => {

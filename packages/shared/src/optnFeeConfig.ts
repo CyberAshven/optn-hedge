@@ -370,7 +370,7 @@ export function toAnyHedgeContractFees(
   outputs: ReadonlyArray<OptnHedgeFeeOutput>,
 ): AnyHedgeContractFeeInput[] {
   return outputs.map((output) => ({
-    name: `OPTN Settlement Service Fee (${output.id})`,
+    name: 'OPTN Settlement Service Fee',
     description:
       'OPTN Hedge duration-based settlement service fee for automated monitoring and on-chain execution.',
     address: output.address,

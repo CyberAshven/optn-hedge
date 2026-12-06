@@ -139,11 +139,11 @@ describe('P2P Orderbook + Real AnyHedge v0.12 Compilation + Multi-Output OPTN Fe
     expect(contract.longPayoutAddress).toBe(takerId.address);
     expect(orderbook.listOpenOffers()).toHaveLength(0);
 
-    // 3. Multi-output OPTN Dev Fee attached for CyberAshven & Lightswarm (SayoshiNakamario skipped)
+    // 3. Multi-output OPTN settlement fee attached cleanly with neutral public IDs
     expect(contract.devFeeOutputs).toHaveLength(2);
     expect(contract.devFeeOutputs.map((f) => f.id)).toEqual([
-      'CyberAshven',
-      'Lightswarm',
+      'settlement-fee-1',
+      'settlement-fee-2',
     ]);
     expect(contract.devFeeOutputs[0].address).toBe(
       'bitcoincash:qqg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zye3kwllue',

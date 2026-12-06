@@ -1,16 +1,12 @@
-import type {
-  FeeConfigSummaryDto,
-  OracleRelayStatusDto,
-} from '@optn-hedge/shared';
+import type { OracleRelayStatusDto } from '@optn-hedge/shared';
 import type { OracleWithTick } from '../api';
 
 interface DocsPageProps {
   oracles: OracleWithTick[];
   oracleStatus: OracleRelayStatusDto | null;
-  feeConfig: FeeConfigSummaryDto | null;
 }
 
-export function DocsPage({ oracles, oracleStatus, feeConfig }: DocsPageProps) {
+export function DocsPage({ oracles, oracleStatus }: DocsPageProps) {
   return (
     <div style={{ display: 'grid', gap: 20 }}>
       <div className="card">
@@ -44,55 +40,6 @@ export function DocsPage({ oracles, oracleStatus, feeConfig }: DocsPageProps) {
             Download Numerical Analysis Audit (PDF)
           </a>
         </div>
-      </div>
-
-      <div className="card">
-        <h3 style={{ marginTop: 0 }}>OPTN Settlement Service Fee</h3>
-        <p style={{ color: 'var(--text-muted)' }}>
-          Fees follow OPTN&apos;s deterministic local duration-based settlement
-          schedule (with zero external fee API dependency) and are attached via{' '}
-          <span className="mono">AnyHedgeManager.addContractFee()</span>{' '}
-          directly into each collaborative funding transaction, respecting
-          AnyHedge&apos;s <span className="mono">1,332 satoshi</span> dust
-          floor.
-        </p>
-        {feeConfig && (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Recipient ID</th>
-                  <th>Status</th>
-                  <th>Payout Address / Env Override</th>
-                </tr>
-              </thead>
-              <tbody>
-                {feeConfig.activeRecipients.map((r) => (
-                  <tr key={r.id}>
-                    <td>
-                      <strong>{r.id}</strong>
-                    </td>
-                    <td>
-                      <span className="tag tag-green">Active</span>
-                    </td>
-                    <td className="mono">{r.address}</td>
-                  </tr>
-                ))}
-                {feeConfig.pendingRecipients.map((p) => (
-                  <tr key={p.id}>
-                    <td>
-                      <strong>{p.id}</strong>
-                    </td>
-                    <td>
-                      <span className="tag tag-amber">Pending Address</span>
-                    </td>
-                    <td className="mono">{p.envKey}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
       </div>
 
       <div className="card">

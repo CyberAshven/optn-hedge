@@ -131,7 +131,7 @@ export class OrderbookService {
     });
     const feeInputs = toAnyHedgeContractFees(feeOutputsRaw);
     const devFeeOutputs = feeOutputsRaw.map((o, idx) => ({
-      id: o.id,
+      id: `settlement-fee-${idx + 1}`,
       name: feeInputs[idx].name,
       description: feeInputs[idx].description,
       address: o.address,

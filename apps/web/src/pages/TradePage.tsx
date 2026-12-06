@@ -7,7 +7,6 @@ import {
   type ContractMode,
   type ContractSide,
   type EnrichedP2POffer,
-  type FeeConfigSummaryDto,
   type MatchedContract,
   type SimulationResponse,
 } from '@optn-hedge/shared';
@@ -19,7 +18,6 @@ import { PayoutChart } from '../components/PayoutChart';
 interface TradePageProps {
   oracles: OracleWithTick[];
   offers: EnrichedP2POffer[];
-  feeConfig: FeeConfigSummaryDto | null;
   identity: UserIdentity | null;
   onOpenWallet: () => void;
   onOfferCreated: (offer: EnrichedP2POffer, cancelToken: string) => void;
@@ -39,7 +37,6 @@ const DURATION_PRESETS = [
 export function TradePage({
   oracles,
   offers,
-  feeConfig,
   identity,
   onOpenWallet,
   onOfferCreated,
@@ -395,7 +392,6 @@ export function TradePage({
               <FeeBreakdown
                 outputs={sim.devFeeOutputs}
                 totalSats={sim.totalDevFeeSatoshis}
-                feeConfig={feeConfig}
               />
             </div>
           ) : (
