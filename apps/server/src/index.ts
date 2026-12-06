@@ -67,9 +67,19 @@ export async function createOptnHedgeApp(
     }
   };
 
-  const oracleService = new OracleService(config.oracleRelayUrl, (ticks) => {
-    broadcast({ type: 'prices', ticks });
-  });
+  const oracleService = new OracleService(
+    {
+      primaryUrl: config.primaryOracleRelayUrl,
+      fallbackUrl: config.fallbackOracleRelayUrl,
+    },
+    (ticks) => {
+      broadcast({
+        type: 'prices',
+        ticks,
+        oracleStatus: oracleService.getRelayStatus(),
+      });
+    },
+  );
   const anyhedgeService = new AnyHedgeService(config.feeConfig);
   const orderbookService = new OrderbookService({
     store,
@@ -97,6 +107,7 @@ export async function createOptnHedgeApp(
       mode: 'p2p-non-custodial',
       lpLiability: false,
       oraclesCached: oracleService.getAllCachedTicks().length,
+      oracleStatus: oracleService.getRelayStatus(),
       openOffers: orderbookService.listOpenOffers().length,
       contractsTracked: orderbookService.listContracts().length,
     });
@@ -110,6 +121,7 @@ export async function createOptnHedgeApp(
       oracleService.getAllCachedTicks().map((t) => [t.publicKey.toLowerCase(), t]),
     );
     res.json({
+      oracleStatus: oracleService.getRelayStatus(),
       oracles: ORACLE_CATALOG.map((entry) => ({
         ...entry,
         latestTick: ticks.get(entry.publicKey.toLowerCase()) ?? null,
@@ -168,6 +180,10 @@ export async function createOptnHedgeApp(
 
       const feeOutputsRaw = buildOptnHedgeFeeOutputs({
         contractCollateralSatoshis: economy.payoutSats,
+        nominalUnits: economy.nominalUnits,
+        startPrice: economy.startPrice,
+        longInputInSatoshis: economy.longInputInSatoshis,
+        durationInSeconds: body.durationInSeconds,
         bchUsdPrice: oracleService.getBchUsdHumanPrice(),
         rotationSeed: `${entry.publicKey}:${economy.nominalUnits}`,
         config: config.feeConfig,

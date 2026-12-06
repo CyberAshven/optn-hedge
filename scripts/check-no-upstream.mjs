@@ -42,4 +42,4 @@ if (problems.length > 0) {
   process.exit(1);
 }
 
-console.log('Vendor isolation check passed: all General Protocols code resolves inside vendor/.');
+console.log('Vendor isolation check passed: all protocol dependencies resolve locally inside vendor/.');

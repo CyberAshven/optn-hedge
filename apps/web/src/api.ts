@@ -5,6 +5,7 @@ import type {
   MatchedContract,
   OracleCatalogEntry,
   OraclePriceTick,
+  OracleRelayStatusDto,
   RegisterFundingRequest,
   SimulationRequest,
   SimulationResponse,
@@ -37,9 +38,10 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getOracles: (refresh = false) =>
-    jsonFetch<{ oracles: OracleWithTick[] }>(
-      `/api/v1/oracles${refresh ? '?refresh=1' : ''}`,
-    ),
+    jsonFetch<{
+      oracles: OracleWithTick[];
+      oracleStatus?: OracleRelayStatusDto;
+    }>(`/api/v1/oracles${refresh ? '?refresh=1' : ''}`),
   getFeeConfig: () => jsonFetch<FeeConfigSummaryDto>('/api/v1/fee-config'),
   simulate: (body: SimulationRequest) =>
     jsonFetch<SimulationResponse>('/api/v1/simulate', {

@@ -4,6 +4,7 @@ import type {
   FeeConfigSummaryDto,
   MatchedContract,
   OraclePriceTick,
+  OracleRelayStatusDto,
 } from '@optn-hedge/shared';
 import { api, type OracleWithTick } from './api';
 import {
@@ -24,6 +25,9 @@ const STORAGE_CANCEL_TOKENS_KEY = 'optn_hedge_cancel_tokens_v1';
 export function App() {
   const [activeTab, setActiveTab] = useState<PageTab>('home');
   const [oracles, setOracles] = useState<OracleWithTick[]>([]);
+  const [oracleStatus, setOracleStatus] = useState<OracleRelayStatusDto | null>(
+    null,
+  );
   const [offers, setOffers] = useState<EnrichedP2POffer[]>([]);
   const [contracts, setContracts] = useState<MatchedContract[]>([]);
   const [selectedContractAddr, setSelectedContractAddr] = useState<
@@ -68,7 +72,12 @@ export function App() {
       api.getContracts().catch(() => null),
       api.getFeeConfig().catch(() => null),
     ]);
-    if (oraclesRes) setOracles(oraclesRes.oracles);
+    if (oraclesRes) {
+      setOracles(oraclesRes.oracles);
+      if (oraclesRes.oracleStatus) {
+        setOracleStatus(oraclesRes.oracleStatus);
+      }
+    }
     if (offersRes) setOffers(offersRes.offers);
     if (contractsRes) setContracts(contractsRes.contracts);
     if (feeRes) setFeeConfig(feeRes);
@@ -87,6 +96,7 @@ export function App() {
         const msg = JSON.parse(evt.data as string) as {
           type: string;
           ticks?: OraclePriceTick[];
+          oracleStatus?: OracleRelayStatusDto;
           offer?: EnrichedP2POffer;
           offerId?: string;
           contract?: MatchedContract;
@@ -95,6 +105,9 @@ export function App() {
           (msg.type === 'hello' || msg.type === 'prices') &&
           Array.isArray(msg.ticks)
         ) {
+          if (msg.oracleStatus) {
+            setOracleStatus(msg.oracleStatus);
+          }
           const tickMap = new Map(
             msg.ticks.map((t) => [t.publicKey.toLowerCase(), t]),
           );
@@ -173,6 +186,7 @@ export function App() {
         activeTab={activeTab}
         onNavigate={setActiveTab}
         oracles={oracles}
+        oracleStatus={oracleStatus}
         identity={identity}
         onOpenWallet={() => setWalletOpen(true)}
       />
@@ -181,6 +195,7 @@ export function App() {
         {activeTab === 'home' && (
           <LandingPage
             oracles={oracles}
+            oracleStatus={oracleStatus}
             openOffersCount={offers.length}
             contractsCount={contracts.length}
             feeConfig={feeConfig}
@@ -219,7 +234,11 @@ export function App() {
           />
         )}
         {activeTab === 'docs' && (
-          <DocsPage oracles={oracles} feeConfig={feeConfig} />
+          <DocsPage
+            oracles={oracles}
+            oracleStatus={oracleStatus}
+            feeConfig={feeConfig}
+          />
         )}
       </main>
 

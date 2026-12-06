@@ -97,11 +97,7 @@ describe('P2P Orderbook + Real AnyHedge v0.12 Compilation + Multi-Output OPTN Fe
       fetchedAtMs: Date.now(),
     });
 
-    const anyhedgeService = new AnyHedgeService(
-      TEST_FEE_CONFIG,
-      undefined,
-      async () => 100_000n,
-    );
+    const anyhedgeService = new AnyHedgeService(TEST_FEE_CONFIG);
     const orderbook = new OrderbookService({
       store,
       oracleService,

@@ -1,4 +1,5 @@
 import { Wallet, ShieldCheck } from 'lucide-react';
+import type { OracleRelayStatusDto } from '@optn-hedge/shared';
 import type { OracleWithTick } from '../api';
 
 export type PageTab = 'home' | 'trade' | 'orderbook' | 'contracts' | 'docs';
@@ -14,6 +15,7 @@ interface NavbarProps {
   activeTab: PageTab;
   onNavigate: (tab: PageTab) => void;
   oracles: OracleWithTick[];
+  oracleStatus: OracleRelayStatusDto | null;
   identity: UserIdentity | null;
   onOpenWallet: () => void;
 }
@@ -22,11 +24,18 @@ export function Navbar({
   activeTab,
   onNavigate,
   oracles,
+  oracleStatus,
   identity,
   onOpenWallet,
 }: NavbarProps) {
   const usdOracle = oracles.find((o) => o.unitCode === 'USD');
   const usdPrice = usdOracle?.latestTick?.humanPrice;
+  const sourceLabel =
+    oracleStatus?.activeSource === 'primary'
+      ? 'OPTN Oracle (Primary)'
+      : oracleStatus?.activeSource === 'fallback'
+        ? 'Oracle Relay (Fallback)'
+        : 'Live BCH/USD Price Oracle';
 
   const tabs: Array<{ id: PageTab; label: string }> = [
     { id: 'home', label: 'Home' },
@@ -67,7 +76,7 @@ export function Navbar({
         </nav>
 
         <div className="nav-right">
-          <span className="pill mono" title="Live General Protocols USD Oracle">
+          <span className="pill mono" title={sourceLabel}>
             <span className="dot-live" />
             {usdPrice !== undefined ? `BCH $${usdPrice.toFixed(2)}` : 'Oracle Live'}
           </span>

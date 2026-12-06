@@ -1,10 +1,14 @@
 import { ArrowRight, FileCheck2, Lock, Scale, Shield } from 'lucide-react';
-import type { FeeConfigSummaryDto } from '@optn-hedge/shared';
+import type {
+  FeeConfigSummaryDto,
+  OracleRelayStatusDto,
+} from '@optn-hedge/shared';
 import type { OracleWithTick } from '../api';
 import type { PageTab } from '../components/Navbar';
 
 interface LandingPageProps {
   oracles: OracleWithTick[];
+  oracleStatus: OracleRelayStatusDto | null;
   openOffersCount: number;
   contractsCount: number;
   feeConfig: FeeConfigSummaryDto | null;
@@ -13,11 +17,19 @@ interface LandingPageProps {
 
 export function LandingPage({
   oracles,
+  oracleStatus,
   openOffersCount,
   contractsCount,
   feeConfig,
   onNavigate,
 }: LandingPageProps) {
+  const oracleSourceBadge =
+    oracleStatus?.activeSource === 'primary'
+      ? 'Primary (OPTN Oracle)'
+      : oracleStatus?.activeSource === 'fallback'
+        ? 'Fallback Relay'
+        : 'Syncing';
+
   return (
     <div>
       <section className="hero">
@@ -29,11 +41,10 @@ export function LandingPage({
             Non-Custodial P2P Hedging &amp; Leverage on Bitcoin Cash.
           </h1>
           <p>
-            BCH Bull retires new contract creation on December 14, 2026.{' '}
-            <strong>OPTN Hedge</strong> keeps Layer-1 AnyHedge v0.12 contracts
-            alive for the Bitcoin Cash community with a pure peer-to-peer
-            orderbook, zero liquidity-provider counterparty liability, and a
-            self-hosted settlement watcher.
+            <strong>OPTN Hedge</strong> brings Layer-1 AnyHedge v0.12 contracts
+            to Bitcoin Cash with a pure peer-to-peer orderbook, zero
+            liquidity-provider counterparty liability, redundant price oracle
+            infrastructure, and a self-hosted settlement watcher.
           </p>
           <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
             <button
@@ -84,10 +95,8 @@ export function LandingPage({
           </div>
 
           <div className="alert alert-info" style={{ marginTop: 14 }}>
-            <strong>GP Settlement Service Fee:</strong>{' '}
-            General Protocols&apos; exact{' '}
-            <span className="mono">estimateServiceFee</span> amount, attached
-            on-chain and paid to{' '}
+            <strong>OPTN Settlement Service Fee:</strong> Duration-based fee
+            schedule computed locally on-chain and paid to{' '}
             {feeConfig?.activeRecipients.map((r) => r.id).join(' & ') ||
               'the OPTN settlement service'}
             .
@@ -96,10 +105,21 @@ export function LandingPage({
       </section>
 
       <section style={{ marginTop: 10 }}>
-        <h2 style={{ marginBottom: 4 }}>Live Bitcoin Cash Price Oracles</h2>
-        <p style={{ color: 'var(--text-muted)', marginTop: 0 }}>
-          9 active feeds attested every 60 seconds via{' '}
-          <span className="mono">oracles.generalprotocols.com</span>.
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 12,
+            flexWrap: 'wrap',
+          }}
+        >
+          <h2 style={{ marginBottom: 4 }}>Live Bitcoin Cash Price Oracles</h2>
+          <span className="tag tag-green mono">Source: {oracleSourceBadge}</span>
+        </div>
+        <p style={{ color: 'var(--text-muted)', marginTop: 4 }}>
+          9 active feeds attested every 60 seconds with automatic Primary →
+          Fallback oracle redundancy.
         </p>
         <div className="ticker-grid">
           {oracles.map((oracle) => (

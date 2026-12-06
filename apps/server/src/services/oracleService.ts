@@ -5,6 +5,7 @@ import {
   getOracleByPublicKey,
   type OracleCatalogEntry,
   type OraclePriceTick,
+  type OracleRelayStatusDto,
 } from '@optn-hedge/shared';
 
 export interface ParsedPriceMessage {
@@ -16,7 +17,7 @@ export interface ParsedPriceMessage {
 
 /**
  * Decode a 16-byte PriceOracle binary price message according to the
- * General Protocols PriceOracle Specification:
+ * PriceOracle Specification:
  *   0..3   uint32 LE  messageTimestamp
  *   4..7   uint32 LE  messageSequence
  *   8..11  int32  LE  priceSequence (> 0 for price messages)
@@ -53,18 +54,68 @@ interface RelayOracleMessagesResponse {
   oracleMessages?: RelayOracleMessageDto[];
 }
 
+export interface OracleRelayOptions {
+  /** Self-hosted OPTN Price Oracle URL tried first when configured. */
+  primaryUrl?: string | null;
+  /** Automatic fallback relay URL used whenever primary is unset or unreachable. */
+  fallbackUrl?: string | null;
+  /** Per-request timeout in milliseconds (default 5000ms). */
+  timeoutMs?: number;
+}
+
+function normalizeUrl(url: string | null | undefined): string | null {
+  const trimmed = url?.trim();
+  if (!trimmed) return null;
+  return trimmed.replace(/\/+$/, '');
+}
+
 export class OracleService {
-  private readonly relayUrl: string;
+  private readonly primaryUrl: string | null;
+  private readonly fallbackUrl: string | null;
+  private readonly timeoutMs: number;
   private readonly cache = new Map<string, OraclePriceTick>();
   private pollTimer: NodeJS.Timeout | null = null;
   private onUpdate?: (ticks: OraclePriceTick[]) => void;
 
+  private activeSource: 'primary' | 'fallback' | 'none' = 'none';
+  private primaryHealthy = false;
+  private fallbackHealthy = false;
+  private lastFailoverAt: number | null = null;
+  private lastError: string | null = null;
+
   constructor(
-    relayUrl = DEFAULT_ORACLE_RELAY_URL,
+    relayConfig: string | OracleRelayOptions = {
+      primaryUrl: null,
+      fallbackUrl: DEFAULT_ORACLE_RELAY_URL,
+    },
     onUpdate?: (ticks: OraclePriceTick[]) => void,
   ) {
-    this.relayUrl = relayUrl.replace(/\/+$/, '');
+    if (typeof relayConfig === 'string') {
+      this.primaryUrl = null;
+      this.fallbackUrl = normalizeUrl(relayConfig);
+      this.timeoutMs = 5_000;
+    } else {
+      this.primaryUrl = normalizeUrl(relayConfig.primaryUrl);
+      this.fallbackUrl = normalizeUrl(
+        relayConfig.fallbackUrl !== undefined
+          ? relayConfig.fallbackUrl
+          : DEFAULT_ORACLE_RELAY_URL,
+      );
+      this.timeoutMs = relayConfig.timeoutMs ?? 5_000;
+    }
     this.onUpdate = onUpdate;
+  }
+
+  getRelayStatus(): OracleRelayStatusDto {
+    return {
+      primaryUrl: this.primaryUrl,
+      fallbackUrl: this.fallbackUrl,
+      activeSource: this.activeSource,
+      primaryHealthy: this.primaryHealthy,
+      fallbackHealthy: this.fallbackHealthy,
+      lastFailoverAt: this.lastFailoverAt,
+      lastError: this.lastError,
+    };
   }
 
   seedTick(tick: OraclePriceTick): void {
@@ -84,25 +135,85 @@ export class OracleService {
     return tick ? tick.humanPrice : null;
   }
 
-  async fetchOracleMessages(
+  private async fetchFromRelay(
+    baseUrl: string,
     publicKey: string,
-    count = 2,
+    count: number,
   ): Promise<RelayOracleMessageDto[]> {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8_000);
+    const timeout = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
-      const url = `${this.relayUrl}/api/v1/oracleMessages?publicKey=${encodeURIComponent(
+      const url = `${baseUrl}/api/v1/oracleMessages?publicKey=${encodeURIComponent(
         publicKey,
       )}&count=${count}`;
       const res = await fetch(url, { signal: controller.signal });
       if (!res.ok) {
-        throw new Error(`Oracle relay HTTP ${res.status} for ${publicKey}`);
+        throw new Error(`Oracle relay HTTP ${res.status} (${baseUrl})`);
       }
       const data = (await res.json()) as RelayOracleMessagesResponse;
       return data.oracleMessages ?? [];
     } finally {
       clearTimeout(timeout);
     }
+  }
+
+  async fetchOracleMessages(
+    publicKey: string,
+    count = 2,
+  ): Promise<RelayOracleMessageDto[]> {
+    let primaryErr: string | null = null;
+
+    if (this.primaryUrl) {
+      try {
+        const messages = await this.fetchFromRelay(
+          this.primaryUrl,
+          publicKey,
+          count,
+        );
+        if (messages.length > 0) {
+          this.primaryHealthy = true;
+          this.activeSource = 'primary';
+          this.lastError = null;
+          return messages;
+        }
+        primaryErr = `Primary oracle returned 0 messages for ${publicKey}`;
+      } catch (error) {
+        primaryErr = error instanceof Error ? error.message : String(error);
+      }
+      this.primaryHealthy = false;
+    }
+
+    if (this.fallbackUrl) {
+      try {
+        const messages = await this.fetchFromRelay(
+          this.fallbackUrl,
+          publicKey,
+          count,
+        );
+        this.fallbackHealthy = true;
+        this.activeSource = 'fallback';
+        if (primaryErr) {
+          this.lastFailoverAt = Date.now();
+          this.lastError = primaryErr;
+        } else {
+          this.lastError = null;
+        }
+        return messages;
+      } catch (error) {
+        this.fallbackHealthy = false;
+        const fallbackErr =
+          error instanceof Error ? error.message : String(error);
+        this.lastError = primaryErr
+          ? `Primary failed (${primaryErr}); fallback failed (${fallbackErr})`
+          : fallbackErr;
+        this.activeSource = 'none';
+        throw new Error(this.lastError);
+      }
+    }
+
+    this.activeSource = 'none';
+    this.lastError = primaryErr ?? 'No oracle relay URL configured.';
+    throw new Error(this.lastError);
   }
 
   async fetchLatestTick(

@@ -3,10 +3,11 @@ import { binToHex, cashAddressToLockingBytecode } from '@bitauth/libauth';
 export const OPTN_HEDGE_FEE_ADDRESS_PLACEHOLDER =
   'DELETE_THIS_SECTION_PUT_ADDRESS_HERE';
 
-/** AnyHedge v0.12 enforces DUST_LIMIT = 1332 satoshis inside addContractFee(). */
+/** Covenant settlement dust floor (satoshis) enforced inside addContractFee(). */
 export const ANYHEDGE_DUST_LIMIT = 1332n;
 
 const MAX_OPTN_HEDGE_FEE_BPS = 1000n;
+const SATS_PER_BCH = 100_000_000;
 
 export type OptnHedgeFeeRecipient = {
   id: string;
@@ -15,9 +16,14 @@ export type OptnHedgeFeeRecipient = {
 };
 
 export type OptnHedgeFeeConfig = {
+  /** Optional flat bps override. When 0n (default), the local duration-based settlement schedule is used. */
   bps: bigint;
+  /** Optional USD cap (0 = uncapped). */
   maxUsd: number;
+  /** Optional satoshi cap (0n = uncapped). */
   maxSatoshis: bigint;
+  /** Multiplier applied to the local duration-based settlement schedule (default 1.0). */
+  feeMultiplier?: number;
   recipients: ReadonlyArray<OptnHedgeFeeRecipient>;
 };
 
@@ -39,15 +45,15 @@ export type AnyHedgeContractFeeInput = {
 };
 
 /**
- * Fee configuration for the OPTN settlement service. The primary fee is
- * General Protocols' exact Settlement Service Fee, estimated through
- * AnyHedgeManager.estimateServiceFee(); the bps value is only a last-resort
- * fallback if the GP estimate endpoint is unreachable. No USD cap is applied.
+ * Default OPTN Hedge settlement fee configuration.
+ * Uses the local duration-based fee schedule with no USD cap and splits
+ * fees across active multi-output recipients configured via environment variables.
  */
 export const OPTN_HEDGE_FEE_CONFIG: OptnHedgeFeeConfig = {
-  bps: 25n,
+  bps: 0n,
   maxUsd: 0,
   maxSatoshis: 0n,
+  feeMultiplier: 1,
   recipients: [
     {
       id: 'CyberAshven',
@@ -60,7 +66,6 @@ export const OPTN_HEDGE_FEE_CONFIG: OptnHedgeFeeConfig = {
       envKey: 'OPTN_HEDGE_FEE_RECIPIENT_LIGHTSWARM',
     },
     {
-      // SayoshiNakamario: delete this section and put your bitcoincash: address here later.
       id: 'SayoshiNakamario',
       address: OPTN_HEDGE_FEE_ADDRESS_PLACEHOLDER,
       envKey: 'OPTN_HEDGE_FEE_RECIPIENT_SAYOSHINAKAMARIO',
@@ -117,6 +122,17 @@ export function resolveOptnHedgeFeeConfig(
     maxSatoshis = BigInt(rawMaxSats.trim());
   }
 
+  let feeMultiplier = baseConfig.feeMultiplier ?? 1;
+  const rawMult =
+    readEnv('VITE_OPTN_HEDGE_FEE_MULTIPLIER') ||
+    readEnv('OPTN_HEDGE_FEE_MULTIPLIER');
+  if (rawMult) {
+    const parsedMult = Number(rawMult.trim());
+    if (Number.isFinite(parsedMult) && parsedMult >= 0 && parsedMult <= 10) {
+      feeMultiplier = parsedMult;
+    }
+  }
+
   const recipients = baseConfig.recipients.map((recipient) => {
     const overrideAddress = recipient.envKey
       ? readEnv(`VITE_${recipient.envKey}`) || readEnv(recipient.envKey)
@@ -130,6 +146,7 @@ export function resolveOptnHedgeFeeConfig(
     bps,
     maxUsd,
     maxSatoshis,
+    feeMultiplier,
     recipients,
   };
 }
@@ -171,12 +188,62 @@ export function resolveActiveOptnHedgeRecipients(
   return active;
 }
 
+/**
+ * 100% local deterministic duration-based settlement service fee schedule
+ * (zero external HTTP calls). Matches the duration curve (~0.04% at 2h,
+ * ~0.11% at 1d, ~0.18% at 3d, ~0.26% at 7d, ~0.36% at 14d, ~0.50% at 30d,
+ * ~0.68% at 60d, ~0.81% at 90d, ~1.11% at 180d on a 1x/2x hedge).
+ */
+export function estimateSettlementFeeSatoshis(args: {
+  nominalUnits: number;
+  startPrice: bigint | number;
+  longInputInSatoshis: bigint;
+  durationInSeconds: number;
+  feeMultiplier?: number;
+}): bigint {
+  const startPriceBig =
+    typeof args.startPrice === 'bigint'
+      ? args.startPrice
+      : BigInt(Math.max(0, Math.round(args.startPrice)));
+
+  const multiplier = args.feeMultiplier ?? 1;
+  if (
+    !Number.isFinite(args.nominalUnits) ||
+    args.nominalUnits <= 0 ||
+    startPriceBig <= 0n ||
+    !Number.isFinite(args.durationInSeconds) ||
+    args.durationInSeconds <= 0 ||
+    !Number.isFinite(multiplier) ||
+    multiplier <= 0
+  ) {
+    return 0n;
+  }
+
+  const nominalUnitsXSats = BigInt(Math.round(args.nominalUnits * SATS_PER_BCH));
+  const nominalSats = nominalUnitsXSats / startPriceBig;
+  const durationDays = Math.max(args.durationInSeconds / 86_400, 1 / 24);
+  const rawFee =
+    (0.000505 * Number(nominalSats) +
+      0.000595 * Number(args.longInputInSatoshis)) *
+    Math.pow(durationDays, 0.445) *
+    multiplier;
+
+  if (!Number.isFinite(rawFee) || rawFee <= 0) return 0n;
+  const rounded = BigInt(Math.round(rawFee));
+  return rounded < ANYHEDGE_DUST_LIMIT ? 0n : rounded;
+}
+
 export function calculateOptnHedgeFeeTotalSatoshis(args: {
   contractCollateralSatoshis: bigint;
   bps: bigint;
   maxUsd: number;
   maxSatoshis: bigint;
   bchUsdPrice?: number | null;
+  nominalUnits?: number;
+  startPrice?: bigint | number;
+  longInputInSatoshis?: bigint;
+  durationInSeconds?: number;
+  feeMultiplier?: number;
 }): bigint {
   const {
     contractCollateralSatoshis,
@@ -186,9 +253,26 @@ export function calculateOptnHedgeFeeTotalSatoshis(args: {
     bchUsdPrice,
   } = args;
 
-  if (bps <= 0n || contractCollateralSatoshis <= 0n) return 0n;
-
-  let total = (contractCollateralSatoshis * bps) / 10_000n;
+  let total = 0n;
+  if (bps > 0n) {
+    if (contractCollateralSatoshis <= 0n) return 0n;
+    total = (contractCollateralSatoshis * bps) / 10_000n;
+  } else if (
+    args.nominalUnits !== undefined &&
+    args.startPrice !== undefined &&
+    args.longInputInSatoshis !== undefined &&
+    args.durationInSeconds !== undefined
+  ) {
+    total = estimateSettlementFeeSatoshis({
+      nominalUnits: args.nominalUnits,
+      startPrice: args.startPrice,
+      longInputInSatoshis: args.longInputInSatoshis,
+      durationInSeconds: args.durationInSeconds,
+      feeMultiplier: args.feeMultiplier,
+    });
+  } else {
+    return 0n;
+  }
 
   if (
     maxUsd > 0 &&
@@ -228,10 +312,11 @@ export function buildOptnHedgeFeeOutputs(args: {
   rotationSeed?: string;
   config?: OptnHedgeFeeConfig;
   useEnvOverrides?: boolean;
-  /**
-   * Exact fee total in satoshis (e.g. General Protocols' Settlement Service Fee).
-   * When supplied this wins over the local bps calculation.
-   */
+  nominalUnits?: number;
+  startPrice?: bigint | number;
+  longInputInSatoshis?: bigint;
+  durationInSeconds?: number;
+  /** Optional explicit total in satoshis overriding both duration schedule and bps. */
   totalSatoshis?: bigint;
 }): OptnHedgeFeeOutput[] {
   const useEnvOverrides = args.useEnvOverrides ?? args.config === undefined;
@@ -242,13 +327,20 @@ export function buildOptnHedgeFeeOutputs(args: {
   const active = resolveActiveOptnHedgeRecipients(resolved, false);
   if (active.length === 0) return [];
 
-  const totalSatoshis = args.totalSatoshis ?? calculateOptnHedgeFeeTotalSatoshis({
-    contractCollateralSatoshis: args.contractCollateralSatoshis,
-    bps: resolved.bps,
-    maxUsd: resolved.maxUsd,
-    maxSatoshis: resolved.maxSatoshis,
-    bchUsdPrice: args.bchUsdPrice,
-  });
+  const totalSatoshis =
+    args.totalSatoshis ??
+    calculateOptnHedgeFeeTotalSatoshis({
+      contractCollateralSatoshis: args.contractCollateralSatoshis,
+      bps: resolved.bps,
+      maxUsd: resolved.maxUsd,
+      maxSatoshis: resolved.maxSatoshis,
+      bchUsdPrice: args.bchUsdPrice,
+      nominalUnits: args.nominalUnits,
+      startPrice: args.startPrice,
+      longInputInSatoshis: args.longInputInSatoshis,
+      durationInSeconds: args.durationInSeconds,
+      feeMultiplier: resolved.feeMultiplier,
+    });
 
   if (totalSatoshis < ANYHEDGE_DUST_LIMIT) return [];
 
@@ -278,9 +370,9 @@ export function toAnyHedgeContractFees(
   outputs: ReadonlyArray<OptnHedgeFeeOutput>,
 ): AnyHedgeContractFeeInput[] {
   return outputs.map((output) => ({
-    name: `Settlement Service Fee (${output.id})`,
+    name: `OPTN Settlement Service Fee (${output.id})`,
     description:
-      'General Protocols Settlement Service Fee schedule, paid to the OPTN settlement service.',
+      'OPTN Hedge duration-based settlement service fee for automated monitoring and on-chain execution.',
     address: output.address,
     satoshis: output.valueSatoshis,
   }));

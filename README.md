@@ -1,24 +1,26 @@
 # OPTN Hedge (OPTN Labs)
 
-Non-custodial, peer-to-peer derivatives for **Bitcoin Cash**. Open hedged positions, leveraged longs, and leveraged shorts directly against other traders — with a self-hosted website, interactive contract simulator, live orderbook, and automated on-chain settlement.
+Non-custodial, peer-to-peer derivatives for **Bitcoin Cash**. Open hedged positions, leveraged longs, and leveraged shorts directly against other traders — with a self-hosted web app, interactive contract simulator, live P2P orderbook, self-hosted price oracle service, and automated on-chain settlement watcher.
 
 ## Highlights
 
 - **Pure P2P Counterparty Model (Zero LP Liability):** Peers post and match Hedge (1x Short), Leveraged Long, and Leveraged Short offers directly against each other. OPTN Labs takes **zero counterparty balance-sheet risk**.
-- **Self-Hosted Website, API & Settlement Watcher:** Serves the React/Vite frontend, live WebSocket P2P orderbook, 9-oracle feed cache, and automated liquidation/maturation checker on your own server.
-- **Archived Protocol Docs & Snapshots:** Includes the official [AnyHedge Whitepaper PDF](./docs/archive/AnyHedge_Whitepaper.pdf), [AnyHedge Numerical Analysis Audit PDF](./docs/archive/AnyHedge_Numerical_Analysis_Audit.pdf), and live oracle/premium snapshots under `docs/archive/live-snapshots/`.
+- **100% Self-Contained Repository:** All AnyHedge v0.12 contracts, SDKs, PriceOracle libraries, whitepaper, and audit PDFs are vendored inside `vendor/` and `docs/archive/` so OPTN Hedge builds and runs with zero dependency on external repositories.
+- **100% Local Settlement Fee Schedule:** Duration-based settlement fees (`~0.04%` at 2h up to `~1.11%` at 180d, configurable via `.env`) are computed locally with zero external fee-estimation API calls and split across configured payout recipients on-chain.
+- **Primary → Fallback Price Oracle Redundancy:** Includes a self-hosted Price Oracle service (`apps/oracle`) supporting both persistent relay mirroring and independent Schnorr price signing. `apps/server` automatically tries `PRIMARY_ORACLE_RELAY_URL` first, fails over to `FALLBACK_ORACLE_RELAY_URL` if primary is unset or unreachable, and recovers automatically when primary returns.
 
 ## Repository Structure
 
 ```text
 optn-hedge/
-├── packages/shared/          # Shared TypeScript math, 9-oracle catalog, fee splitter
+├── packages/shared/          # Shared TypeScript contract math, 9-oracle catalog, local fee schedule & splitter
 ├── apps/server/              # Express 5 + WebSocket P2P orderbook, AnyHedge v0.12 compiler, settlement watcher
-├── apps/web/                 # Clean-room React/Vite website + interactive Hedge/Long/Short dApp
-├── docs/archive/             # Whitepaper PDF, Numerical Analysis Audit PDF, live oracle/premium JSON snapshots
-├── REVENUE_AND_ARCHITECTURE.md
-├── MANIFEST.md
+├── apps/oracle/              # Self-hosted OPTN Price Oracle (relay mirror + independent Schnorr signer)
+├── apps/web/                 # React/Vite website + interactive Hedge/Long/Short dApp
+├── vendor/                   # Vendored AnyHedge v0.12 contracts, SDKs, PriceOracle library, client & specs
+├── docs/archive/             # AnyHedge Whitepaper PDF, Numerical Analysis Audit PDF, archived snapshots
 ├── Dockerfile.server
+├── Dockerfile.oracle
 ├── Dockerfile.web
 ├── nginx.conf
 └── docker-compose.yml
@@ -28,30 +30,43 @@ optn-hedge/
 
 ```bash
 npm install --ignore-scripts
-npm run check:vendor   # fails if any General Protocols dep tries to leave vendor/
+npm run check:vendor   # verifies all vendored dependencies resolve locally
 npm run build
 npm test
 npm run typecheck
 ```
 
-`prebuild`/`pretest` run the same check automatically: the repo fetches nothing from upstream, and all General Protocols code resolves to the committed copies in `vendor/`.
+`prebuild` and `pretest` run `check:vendor` automatically so nothing drifts to external Git URLs.
 
-Start backend & frontend in separate terminals:
+Start services in separate terminals:
 
 ```bash
 npm run dev:server   # API + WebSocket + Settlement Watcher on :8080
 npm run dev:web      # Vite UI on :5173 (proxies /api, /ws, /docs/archive to :8080)
+npm run dev:oracle   # Optional self-hosted Price Oracle on :7080
 ```
 
-## One-Command Server Deployment (Docker Compose)
+## Server Deployment (Docker Compose)
+
+### 1. Standard deployment (uses fallback oracle relay until OPTN hosts its own)
 
 ```bash
 cp .env.example .env
-# Edit .env when SayoshiNakamario's BCH address is ready
+# Set OPTN_HEDGE_FEE_RECIPIENT_* payout addresses in .env
 docker compose up -d --build
 ```
 
-For single-process Node hosting without Nginx, build all workspaces and set `SERVE_WEB_DIST=true`:
+### 2. Full self-hosted deployment with OPTN Price Oracle + automatic fallback
+
+Set `PRIMARY_ORACLE_RELAY_URL=http://oracle:7080` in `.env` (and optionally `OPTN_ORACLE_PRIVATE_KEY_WIF` to sign OPTN's own BCH/USD feed), then run:
+
+```bash
+docker compose --profile oracle up -d --build
+```
+
+If `oracle` ever goes down, `server` automatically fails over to `FALLBACK_ORACLE_RELAY_URL` and automatically switches back once `oracle` recovers.
+
+### Single-process Node hosting (without Nginx)
 
 ```bash
 npm run build

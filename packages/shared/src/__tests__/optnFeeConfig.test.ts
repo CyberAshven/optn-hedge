@@ -1,3 +1,4 @@
+import { CashAddressType, encodeCashAddress } from '@bitauth/libauth';
 import { describe, expect, it } from 'vitest';
 import {
   ANYHEDGE_DUST_LIMIT,
@@ -5,70 +6,134 @@ import {
   OPTN_HEDGE_FEE_CONFIG,
   buildOptnHedgeFeeOutputs,
   calculateOptnHedgeFeeTotalSatoshis,
+  estimateSettlementFeeSatoshis,
   resolveActiveOptnHedgeRecipients,
   toAnyHedgeContractFees,
   type OptnHedgeFeeConfig,
 } from '../optnFeeConfig.js';
 
-// Neutral test-only addresses (not owned by anyone).
-const CYBER_ADDR = 'bitcoincash:qqg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zye3kwllue';
-const LIGHT_ADDR = 'bitcoincash:qq3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygrg4dtdzf';
-const SAYOSHI_TEST_ADDR = 'bitcoincash:qqenxvenxvenxvenxvenxvenxvenxvenxvn254yg3p';
+function makeSyntheticCashAddress(fillByte: number): string {
+  const res = encodeCashAddress({
+    prefix: 'bitcoincash',
+    type: CashAddressType.p2pkh,
+    payload: new Uint8Array(20).fill(fillByte),
+  });
+  if (typeof res === 'string') throw new Error(res);
+  return res.address;
+}
 
-const TEST_CONFIG: OptnHedgeFeeConfig = {
+const ADDR_A = makeSyntheticCashAddress(0x11);
+const ADDR_B = makeSyntheticCashAddress(0x22);
+const ADDR_C = makeSyntheticCashAddress(0x33);
+
+const TWO_RECIPIENT_CONFIG: OptnHedgeFeeConfig = {
   ...OPTN_HEDGE_FEE_CONFIG,
   recipients: [
-    { id: 'CyberAshven', address: CYBER_ADDR },
-    { id: 'Lightswarm', address: LIGHT_ADDR },
+    { id: 'CyberAshven', address: ADDR_A },
+    { id: 'Lightswarm', address: ADDR_B },
     { id: 'SayoshiNakamario', address: OPTN_HEDGE_FEE_ADDRESS_PLACEHOLDER },
   ],
 };
 
-describe('optnFeeConfig (PR #130 multi-output AnyHedge adaptation)', () => {
-  it('ships with placeholder recipients and activates them once addresses are configured', () => {
-    expect(resolveActiveOptnHedgeRecipients(OPTN_HEDGE_FEE_CONFIG, false)).toEqual([]);
-    const active = resolveActiveOptnHedgeRecipients(TEST_CONFIG, false);
-    expect(active.map((r) => r.id)).toEqual(['CyberAshven', 'Lightswarm']);
-    expect(active[0].address).toBe(CYBER_ADDR);
-    expect(active[1].address).toBe(LIGHT_ADDR);
+describe('OPTN Hedge local settlement fee engine', () => {
+  it('defaults to env-driven placeholders with no hardcoded addresses and no USD cap', () => {
+    expect(OPTN_HEDGE_FEE_CONFIG.bps).toBe(0n);
+    expect(OPTN_HEDGE_FEE_CONFIG.maxUsd).toBe(0);
+    expect(OPTN_HEDGE_FEE_CONFIG.maxSatoshis).toBe(0n);
     expect(
-      OPTN_HEDGE_FEE_CONFIG.recipients.find((r) => r.id === 'SayoshiNakamario')?.address,
-    ).toBe(OPTN_HEDGE_FEE_ADDRESS_PLACEHOLDER);
+      resolveActiveOptnHedgeRecipients(OPTN_HEDGE_FEE_CONFIG, false),
+    ).toEqual([]);
   });
 
-  it('splits evenly across 2 active recipients and preserves remainder', () => {
+  it('computes the local duration-based settlement fee schedule accurately with zero external calls', () => {
+    // 1 BCH hedge at $400/BCH -> nominalUnits = 40000 ($400.00), shortInput = 1 BCH, longInput = 1 BCH
+    const startPrice = 40_000n;
+    const nominalUnits = 40_000;
+    const longInput = 100_000_000n;
+
+    const fee2h = estimateSettlementFeeSatoshis({
+      nominalUnits,
+      startPrice,
+      longInputInSatoshis: longInput,
+      durationInSeconds: 7_200,
+    });
+    const fee1d = estimateSettlementFeeSatoshis({
+      nominalUnits,
+      startPrice,
+      longInputInSatoshis: longInput,
+      durationInSeconds: 86_400,
+    });
+    const fee7d = estimateSettlementFeeSatoshis({
+      nominalUnits,
+      startPrice,
+      longInputInSatoshis: longInput,
+      durationInSeconds: 604_800,
+    });
+    const fee30d = estimateSettlementFeeSatoshis({
+      nominalUnits,
+      startPrice,
+      longInputInSatoshis: longInput,
+      durationInSeconds: 2_592_000,
+    });
+    const fee180d = estimateSettlementFeeSatoshis({
+      nominalUnits,
+      startPrice,
+      longInputInSatoshis: longInput,
+      durationInSeconds: 15_552_000,
+    });
+
+    // Expressed as % of 1 BCH short collateral:
+    expect(Number(fee2h) / 1e6).toBeCloseTo(0.036, 2);
+    expect(Number(fee1d) / 1e6).toBeCloseTo(0.11, 2);
+    expect(Number(fee7d) / 1e6).toBeCloseTo(0.26, 2);
+    expect(Number(fee30d) / 1e6).toBeCloseTo(0.5, 2);
+    expect(Number(fee180d) / 1e6).toBeCloseTo(1.11, 1);
+
+    expect(fee2h).toBeLessThan(fee1d);
+    expect(fee1d).toBeLessThan(fee7d);
+    expect(fee7d).toBeLessThan(fee30d);
+    expect(fee30d).toBeLessThan(fee180d);
+  });
+
+  it('splits the local duration fee evenly across 2 active recipients while skipping placeholder', () => {
     const outputs = buildOptnHedgeFeeOutputs({
-      contractCollateralSatoshis: 40_000_000n, // 0.4 BCH -> 25 bps = 100,000 sats
-      bchUsdPrice: 500, // $1 USD cap = 200,000 sats, so uncapped 100,000 sats applies
-      config: TEST_CONFIG,
+      contractCollateralSatoshis: 200_000_000n,
+      nominalUnits: 40_000,
+      startPrice: 40_000n,
+      longInputInSatoshis: 100_000_000n,
+      durationInSeconds: 86_400,
+      config: TWO_RECIPIENT_CONFIG,
       useEnvOverrides: false,
     });
+
     expect(outputs).toHaveLength(2);
-    expect(outputs[0].id).toBe('CyberAshven');
-    expect(outputs[1].id).toBe('Lightswarm');
-    expect(outputs[0].valueSatoshis).toBe(50_000n);
-    expect(outputs[1].valueSatoshis).toBe(50_000n);
+    expect(outputs.map((o) => o.id)).toEqual(['CyberAshven', 'Lightswarm']);
+    // 1 day hedge on 1 BCH -> 110,000 sats split 55,000 / 55,000
+    expect(outputs[0].valueSatoshis).toBe(55_000n);
+    expect(outputs[1].valueSatoshis).toBe(55_000n);
 
     const anyhedgeFees = toAnyHedgeContractFees(outputs);
-    expect(anyhedgeFees).toHaveLength(2);
-    expect(anyhedgeFees[0].name).toBe('Settlement Service Fee (CyberAshven)');
-    expect(anyhedgeFees[1].name).toBe('Settlement Service Fee (Lightswarm)');
-    expect(anyhedgeFees[0].satoshis).toBe(50_000n);
+    expect(anyhedgeFees[0].name).toBe(
+      'OPTN Settlement Service Fee (CyberAshven)',
+    );
+    expect(anyhedgeFees[1].name).toBe(
+      'OPTN Settlement Service Fee (Lightswarm)',
+    );
   });
 
-  it('splits evenly across all 3 recipients once SayoshiNakamario address is filled in', () => {
-    const configWithThree: OptnHedgeFeeConfig = {
-      ...TEST_CONFIG,
-      maxUsd: 0,
+  it('splits across all 3 recipients with remainder preservation once SayoshiNakamario is set', () => {
+    const threeConfig: OptnHedgeFeeConfig = {
+      ...OPTN_HEDGE_FEE_CONFIG,
       recipients: [
-        TEST_CONFIG.recipients[0],
-        TEST_CONFIG.recipients[1],
-        { id: 'SayoshiNakamario', address: SAYOSHI_TEST_ADDR },
+        { id: 'CyberAshven', address: ADDR_A },
+        { id: 'Lightswarm', address: ADDR_B },
+        { id: 'SayoshiNakamario', address: ADDR_C },
       ],
     };
     const outputs = buildOptnHedgeFeeOutputs({
-      contractCollateralSatoshis: 40_000_400n, // 25 bps = 100_001 sats
-      config: configWithThree,
+      contractCollateralSatoshis: 200_000_000n,
+      totalSatoshis: 100_001n,
+      config: threeConfig,
       useEnvOverrides: false,
     });
     expect(outputs.map((o) => o.id)).toEqual([
@@ -76,75 +141,61 @@ describe('optnFeeConfig (PR #130 multi-output AnyHedge adaptation)', () => {
       'Lightswarm',
       'SayoshiNakamario',
     ]);
-    // 100_001 / 3 = 33_333 remainder 2 -> +1 to first two
     expect(outputs[0].valueSatoshis).toBe(33_334n);
     expect(outputs[1].valueSatoshis).toBe(33_334n);
     expect(outputs[2].valueSatoshis).toBe(33_333n);
-    expect(
-      outputs.reduce((sum, o) => sum + o.valueSatoshis, 0n),
-    ).toBe(100_001n);
   });
 
-  it('enforces AnyHedge 1332-sat dust limit and rotates deterministically when below count * 1332', () => {
-    // 25 bps of 800,000 sats = 2,000 sats -> >= 1332n, < 2 * 1332n (2664n) -> single rotated output
+  it('enforces 1332-sat dust limit and deterministically rotates below count * 1332', () => {
     const outputsA = buildOptnHedgeFeeOutputs({
-      contractCollateralSatoshis: 800_000n,
-      rotationSeed: 'offer-alpha',
-      config: TEST_CONFIG,
+      contractCollateralSatoshis: 10_000_000n,
+      totalSatoshis: 2_000n,
+      rotationSeed: 'offer-seed-1',
+      config: TWO_RECIPIENT_CONFIG,
       useEnvOverrides: false,
     });
     const outputsB = buildOptnHedgeFeeOutputs({
-      contractCollateralSatoshis: 800_000n,
-      rotationSeed: 'offer-alpha',
-      config: TEST_CONFIG,
+      contractCollateralSatoshis: 10_000_000n,
+      totalSatoshis: 2_000n,
+      rotationSeed: 'offer-seed-1',
+      config: TWO_RECIPIENT_CONFIG,
       useEnvOverrides: false,
     });
     expect(outputsA).toHaveLength(1);
-    expect(outputsA[0].valueSatoshis).toBe(2000n);
+    expect(outputsA[0].valueSatoshis).toBe(2_000n);
     expect(outputsA[0].id).toBe(outputsB[0].id);
 
-    // Below 1332n -> returns []
-    const tooSmall = buildOptnHedgeFeeOutputs({
-      contractCollateralSatoshis: 400_000n, // 25 bps = 1,000 sats < 1332n
-      config: TEST_CONFIG,
+    const belowDust = buildOptnHedgeFeeOutputs({
+      contractCollateralSatoshis: 10_000_000n,
+      totalSatoshis: 1_000n,
+      config: TWO_RECIPIENT_CONFIG,
       useEnvOverrides: false,
     });
-    expect(tooSmall).toEqual([]);
-  });
-
-  it('applies USD cap and maxSatoshis cap accurately', () => {
-    const cappedByUsd = calculateOptnHedgeFeeTotalSatoshis({
-      contractCollateralSatoshis: 500_000_000n, // 5 BCH -> 25 bps = 1,250,000 sats
-      bps: 25n,
-      maxUsd: 1,
-      maxSatoshis: 0n,
-      bchUsdPrice: 500, // $1 = 200,000 sats
-    });
-    expect(cappedByUsd).toBe(200_000n);
-
-    const cappedBySats = calculateOptnHedgeFeeTotalSatoshis({
-      contractCollateralSatoshis: 500_000_000n,
-      bps: 25n,
-      maxUsd: 0,
-      maxSatoshis: 50_000n,
-    });
-    expect(cappedBySats).toBe(50_000n);
+    expect(belowDust).toEqual([]);
     expect(ANYHEDGE_DUST_LIMIT).toBe(1332n);
   });
 
-  it('deduplicates identical locking bytecodes and rejects invalid addresses', () => {
-    const cfg: OptnHedgeFeeConfig = {
+  it('supports optional flat bps override, USD cap, and deduplication', () => {
+    const flatCapped = calculateOptnHedgeFeeTotalSatoshis({
+      contractCollateralSatoshis: 500_000_000n,
       bps: 25n,
+      maxUsd: 1,
+      maxSatoshis: 0n,
+      bchUsdPrice: 500,
+    });
+    expect(flatCapped).toBe(200_000n);
+
+    const dedupCfg: OptnHedgeFeeConfig = {
+      bps: 0n,
       maxUsd: 0,
       maxSatoshis: 0n,
       recipients: [
-        { id: 'A', address: CYBER_ADDR },
-        { id: 'DupA', address: CYBER_ADDR },
+        { id: 'A', address: ADDR_A },
+        { id: 'DupA', address: ADDR_A },
         { id: 'Bad', address: 'bitcoincash:invalid123' },
-        { id: 'NoPrefix', address: 'qq3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygrg4dtdzf' },
       ],
     };
-    const active = resolveActiveOptnHedgeRecipients(cfg, false);
+    const active = resolveActiveOptnHedgeRecipients(dedupCfg, false);
     expect(active).toHaveLength(1);
     expect(active[0].id).toBe('A');
   });

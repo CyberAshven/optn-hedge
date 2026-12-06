@@ -25,7 +25,7 @@ export function FeeBreakdown({
         }}
       >
         <strong style={{ fontSize: '0.9rem' }}>
-          GP Settlement Service Fee
+          OPTN Settlement Service Fee
         </strong>
         <span className="mono tag tag-green">
           {(totalNum / 1e8).toFixed(8)} BCH ({totalNum.toLocaleString()} sats)

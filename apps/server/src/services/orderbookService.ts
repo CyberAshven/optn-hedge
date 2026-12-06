@@ -120,6 +120,10 @@ export class OrderbookService {
 
     const feeOutputsRaw = buildOptnHedgeFeeOutputs({
       contractCollateralSatoshis: economy.payoutSats,
+      nominalUnits: economy.nominalUnits,
+      startPrice: economy.startPrice,
+      longInputInSatoshis: economy.longInputInSatoshis,
+      durationInSeconds: offer.durationInSeconds,
       bchUsdPrice: this.oracleService.getBchUsdHumanPrice(),
       rotationSeed: offer.id,
       config: this.feeConfig,

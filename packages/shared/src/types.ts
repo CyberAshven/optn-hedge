@@ -23,6 +23,16 @@ export interface OracleCatalogEntry {
   endingTimestamp: number;
 }
 
+export interface OracleRelayStatusDto {
+  primaryUrl: string | null;
+  fallbackUrl: string | null;
+  activeSource: 'primary' | 'fallback' | 'none';
+  primaryHealthy: boolean;
+  fallbackHealthy: boolean;
+  lastFailoverAt: number | null;
+  lastError: string | null;
+}
+
 export interface OraclePriceTick {
   publicKey: string;
   unitCode: string;

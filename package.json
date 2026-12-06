@@ -2,23 +2,26 @@
   "name": "optn-hedge",
   "version": "0.1.0",
   "private": true,
-  "description": "OPTN Hedge (OPTN Labs) \u2014 Non-custodial P2P AnyHedge v0.12 DeFi website, orderbook, and self-hosted settlement watcher for Bitcoin Cash",
+  "description": "OPTN Hedge (OPTN Labs) — Non-custodial P2P derivatives website, orderbook, self-hosted price oracle, and automated settlement watcher for Bitcoin Cash",
   "license": "MIT",
   "type": "module",
   "workspaces": [
     "packages/shared",
     "apps/server",
+    "apps/oracle",
     "apps/web"
   ],
   "scripts": {
     "dev:server": "npm --workspace @optn-hedge/shared run build && tsx watch apps/server/src/index.ts",
+    "dev:oracle": "npm --workspace @optn-hedge/shared run build && tsx watch apps/oracle/src/index.ts",
     "dev:web": "npm --workspace @optn-hedge/web run dev",
-    "build": "npm --workspace @optn-hedge/shared run build && npm --workspace @optn-hedge/server run build && npm --workspace @optn-hedge/web run build",
+    "build": "npm --workspace @optn-hedge/shared run build && npm --workspace @optn-hedge/server run build && npm --workspace @optn-hedge/oracle run build && npm --workspace @optn-hedge/web run build",
     "prebuild": "node scripts/check-no-upstream.mjs",
-    "typecheck": "npm --workspace @optn-hedge/shared run typecheck && npm --workspace @optn-hedge/server run typecheck && npm --workspace @optn-hedge/web run typecheck",
+    "typecheck": "npm --workspace @optn-hedge/shared run typecheck && npm --workspace @optn-hedge/server run typecheck && npm --workspace @optn-hedge/oracle run typecheck && npm --workspace @optn-hedge/web run typecheck",
     "test": "vitest run",
     "pretest": "node scripts/check-no-upstream.mjs",
     "start": "node apps/server/dist/index.js",
+    "start:oracle": "node apps/oracle/dist/index.js",
     "check:vendor": "node scripts/check-no-upstream.mjs"
   },
   "devDependencies": {

@@ -3,8 +3,7 @@ import type { OracleCatalogEntry } from './types.js';
 export const DEFAULT_ORACLE_RELAY_URL = 'https://oracles.generalprotocols.com';
 
 /**
- * Live General Protocols PriceOracle catalog captured from
- * liquidityServiceInformation + oracleMetadata (PriceOracle Spec v1).
+ * Supported Bitcoin Cash PriceOracle feed catalog (PriceOracle Spec v1).
  */
 export const ORACLE_CATALOG: ReadonlyArray<OracleCatalogEntry> = [
   {

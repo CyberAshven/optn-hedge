@@ -1,7 +1,0 @@
-{
-  "name": "hedgycash-front",
-  "integrations": {
-    "capacitor": {}
-  },
-  "type": "react"
-}
