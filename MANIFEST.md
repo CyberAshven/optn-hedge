@@ -7,7 +7,9 @@
 
 ---
 
-## 1. Upstream Open-Source Git Mirrors (`/home/cyberpunk/work/optn-hedge-upstream-repos/`)
+## 1. Vendored Upstream Open-Source Repositories (`vendor/`)
+
+All seven repos below are vendored in-repo under `vendor/<name>/` (see [vendor/README.md](./vendor/README.md)) and are also mirrored locally at `/home/cyberpunk/work/optn-hedge-upstream-repos/`.
 
 | Local Folder | Upstream URL | Branch | Checked-Out Commit SHA | Commit Date | License | `supply-chain-guard` Result |
 |---|---|---|---|---|---|---|

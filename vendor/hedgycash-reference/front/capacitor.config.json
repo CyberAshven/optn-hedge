@@ -1,0 +1,13 @@
+{
+  "appId": "com.pitico.hedgycash",
+  "appName": "hedgycash-front",
+  "bundledWebRuntime": false,
+  "npmClient": "npm",
+  "webDir": "build",
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 0
+    }
+  },
+  "cordova": {}
+}

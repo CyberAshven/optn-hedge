@@ -1,0 +1,100 @@
+{
+  "contractName": "AnyHedge_v0_12",
+  "constructorInputs": [
+    {
+      "name": "shortMutualRedeemPublicKey",
+      "type": "pubkey"
+    },
+    {
+      "name": "longMutualRedeemPublicKey",
+      "type": "pubkey"
+    },
+    {
+      "name": "enableMutualRedemption",
+      "type": "int"
+    },
+    {
+      "name": "shortLockScript",
+      "type": "bytes"
+    },
+    {
+      "name": "longLockScript",
+      "type": "bytes"
+    },
+    {
+      "name": "oraclePublicKey",
+      "type": "pubkey"
+    },
+    {
+      "name": "nominalUnitsXSatsPerBch",
+      "type": "int"
+    },
+    {
+      "name": "satsForNominalUnitsAtHighLiquidation",
+      "type": "int"
+    },
+    {
+      "name": "payoutSats",
+      "type": "int"
+    },
+    {
+      "name": "lowLiquidationPrice",
+      "type": "int"
+    },
+    {
+      "name": "highLiquidationPrice",
+      "type": "int"
+    },
+    {
+      "name": "startTimestamp",
+      "type": "int"
+    },
+    {
+      "name": "maturityTimestamp",
+      "type": "int"
+    }
+  ],
+  "abi": [
+    {
+      "name": "mutualRedeem",
+      "inputs": [
+        {
+          "name": "shortMutualRedeemSignature",
+          "type": "sig"
+        },
+        {
+          "name": "longMutualRedeemSignature",
+          "type": "sig"
+        }
+      ]
+    },
+    {
+      "name": "payout",
+      "inputs": [
+        {
+          "name": "settlementMessage",
+          "type": "bytes"
+        },
+        {
+          "name": "settlementSignature",
+          "type": "datasig"
+        },
+        {
+          "name": "previousMessage",
+          "type": "bytes"
+        },
+        {
+          "name": "previousSignature",
+          "type": "datasig"
+        }
+      ]
+    }
+  ],
+  "bytecode": "OP_13 OP_PICK OP_0 OP_NUMEQUAL OP_IF OP_ROT OP_VERIFY OP_13 OP_ROLL OP_SWAP OP_CHECKSIGVERIFY OP_12 OP_ROLL OP_SWAP OP_CHECKSIGVERIFY OP_2DROP OP_2DROP OP_2DROP OP_2DROP OP_2DROP OP_DROP OP_1 OP_ELSE OP_13 OP_ROLL OP_1 OP_NUMEQUALVERIFY OP_TXINPUTCOUNT OP_1 OP_NUMEQUALVERIFY OP_16 OP_ROLL OP_16 OP_PICK OP_7 OP_PICK OP_CHECKDATASIGVERIFY OP_14 OP_ROLL OP_14 OP_PICK OP_7 OP_ROLL OP_CHECKDATASIGVERIFY OP_13 OP_PICK OP_8 OP_SPLIT OP_NIP OP_4 OP_SPLIT OP_DROP OP_BIN2NUM OP_DUP OP_0 OP_GREATERTHAN OP_VERIFY OP_13 OP_PICK OP_8 OP_SPLIT OP_NIP OP_4 OP_SPLIT OP_DROP OP_BIN2NUM OP_1SUB OP_NUMEQUALVERIFY OP_13 OP_ROLL OP_4 OP_SPLIT OP_DROP OP_BIN2NUM OP_12 OP_PICK OP_LESSTHAN OP_VERIFY OP_12 OP_PICK OP_12 OP_SPLIT OP_NIP OP_BIN2NUM OP_DUP OP_0 OP_GREATERTHAN OP_VERIFY OP_10 OP_PICK OP_MIN OP_9 OP_PICK OP_MAX OP_13 OP_ROLL OP_4 OP_SPLIT OP_DROP OP_BIN2NUM OP_DUP OP_13 OP_ROLL OP_GREATERTHANOREQUAL OP_VERIFY OP_12 OP_ROLL OP_GREATERTHANOREQUAL OP_OVER OP_11 OP_ROLL OP_1ADD OP_12 OP_ROLL OP_WITHIN OP_NOT OP_BOOLOR OP_VERIFY 3405 OP_DUP OP_8 OP_ROLL OP_3 OP_ROLL OP_DIV OP_8 OP_ROLL OP_SUB OP_MAX OP_SWAP OP_7 OP_ROLL OP_2 OP_PICK OP_SUB OP_MAX OP_TXOUTPUTCOUNT OP_2 OP_NUMEQUALVERIFY OP_0 OP_OUTPUTVALUE OP_ROT OP_NUMEQUALVERIFY OP_0 OP_OUTPUTBYTECODE OP_5 OP_ROLL OP_EQUALVERIFY OP_1 OP_OUTPUTVALUE OP_NUMEQUALVERIFY OP_1 OP_OUTPUTBYTECODE OP_4 OP_ROLL OP_EQUAL OP_NIP OP_NIP OP_NIP OP_ENDIF",
+  "source": "<Omitted for compactness>",
+  "compiler": {
+    "name": "cashc",
+    "version": "0.9.2"
+  },
+  "updatedAt": "2023-11-04T10:48:19.896Z"
+}

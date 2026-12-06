@@ -1,0 +1,52 @@
+{
+  "name": "@generalprotocols/oracle-client",
+  "version": "0.0.1",
+  "description": "Client to interact with GeneralProtocols Oracle HTTP API",
+  "main": "dist/index.js",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    }
+  },
+  "types": "./dist/index.d.ts",
+  "type": "module",
+  "scripts": {
+    "build": "tsc && npm run build:types",
+    "build:types": "tsc --emitDeclarationOnly --outFile dist/types-bundled.d.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "test:e2e": "vitest run ./tests/e2e",
+    "test:e2e:watch": "vitest --watch ./tests/e2e",
+    "test:e2e:coverage": "vitest run --coverage ./tests/e2e",
+    "test:unit": "vitest run ./tests/unit",
+    "test:unit:watch": "vitest --watch ./tests/unit",
+    "test:unit:coverage": "vitest run --coverage ./tests/unit",
+    "lint": "eslint .",
+    "lint:fix": "eslint --fix .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "madge": "npx madge --circular ./src/index.ts"
+  },
+  "author": "GeneralProtocols",
+  "license": "MIT",
+  "homepage": "https://github.com/GeneralProtocols/priceoracle/client",
+  "files": [
+    "dist"
+  ],
+  "devDependencies": {
+    "@eslint/js": "^9.25.1",
+    "@vitest/coverage-v8": "^3.1.2",
+    "prettier": "^3.5.3",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.31.1",
+    "vitest": "^3.1.2"
+  },
+  "dependencies": {
+    "@bitauth/libauth": "^3.0.0",
+    "zod": "^4.1.12"
+  }
+}

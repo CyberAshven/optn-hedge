@@ -1,0 +1,16 @@
+#!/bin/sh
+
+# Verify that the code is properly linted.
+npm run lint
+
+# Verify that the code is properly spell-checked
+npm run spellcheck
+
+# Verify that the code passes the testing setup.
+npm run test
+
+# Verify that the code passes the E2E testing setup.
+npm run test:e2e
+
+# Verify that the code transpiles into JS without errors.
+npm run build

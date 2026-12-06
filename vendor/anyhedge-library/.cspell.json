@@ -1,0 +1,11 @@
+{
+	"version": "0.2",
+	"import": ["node_modules/@generalprotocols/cspell-dictionary/cspell.json"],
+	"patterns": [
+		{
+			"name": "cash-address-format",
+			"pattern": "/:[qpzry9x8gf2tvdw0s3jn54khce6mua7l]+/g"
+		}
+	],
+	"ignoreRegExpList": ["cash-address-format"]
+}

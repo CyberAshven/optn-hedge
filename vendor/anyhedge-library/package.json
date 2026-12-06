@@ -1,0 +1,83 @@
+{
+  "name": "@generalprotocols/anyhedge",
+  "version": "2.1.0",
+  "description": "Library for creation, validation and management of AnyHedge contracts on the Bitcoin Cash blockchain.",
+  "type": "module",
+  "exports": {
+    ".": "./build/lib/index.js",
+    "./build/lib/util/anyhedge-util.js": "./build/lib/util/anyhedge-util.js",
+    "./build/lib/util/bitcoincash-util.js": "./build/lib/util/bitcoincash-util.js",
+    "./build/lib/util/funding-util.js": "./build/lib/util/funding-util.js",
+    "./build/lib/util/javascript-util.js": "./build/lib/util/javascript-util.js",
+    "./build/lib/util/mutual-redemption-util.js": "./build/lib/util/mutual-redemption-util.js",
+    "./build/lib/util/constraints-validation-util.js": "./build/lib/util/constraints-validation-util.js"
+  },
+  "types": "./build/lib/index.d.ts",
+  "sideEffects": false,
+  "scripts": {
+    "build": "npm run clean && tsc",
+    "clean": "del ./build",
+    "cycles": "madge --image build/deps-$(date +\"%FT%H%M\").svg build/lib/index.js",
+    "docs": "typedoc --hideGenerator --categorizeByGroup",
+    "jest": "NODE_OPTIONS='--experimental-vm-modules --no-warnings' jest",
+    "lint": "eslint . --ext .ts",
+    "syntax": "tsc --noEmit",
+    "test": "npm run build && npm run test:cycles && npm run test:unit",
+    "test:e2e": "npm run build && JEST_JUNIT_OUTPUT_NAME=e2e-tests.xml npm run jest -- --selectProjects e2e",
+    "test:coverage": "npm run build && JEST_JUNIT_OUTPUT_NAME=unit-tests.xml npm run jest -- --selectProjects unit --coverage",
+    "test:cycles": "madge --circular build/lib/index.js",
+    "test:unit": "npm run jest -- --selectProjects unit",
+    "test:failfast": "npm run build && npm run jest -- --selectProjects unit --bail",
+    "test:watch": "npm run jest -- --selectProjects unit --watch",
+    "watch": "npm run build -- --watch"
+  },
+  "files": [
+    "build/lib"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GeneralProtocols/anyhedge/library.git"
+  },
+  "author": "GeneralProtocols",
+  "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/GeneralProtocols/anyhedge/library/issues"
+  },
+  "homepage": "https://github.com/GeneralProtocols/anyhedge/library#readme",
+  "keywords": [
+    "bitcoin cash",
+    "smart contract",
+    "anyhedge"
+  ],
+  "dependencies": {
+    "@bitauth/libauth": "2.0.0-alpha.8",
+    "@generalprotocols/anyhedge-contracts": "file:../anyhedge-contracts",
+    "@generalprotocols/price-oracle": "file:../priceoracle-library",
+    "@types/shallow-equals": "^1.0.0",
+    "cashscript": "0.9.2",
+    "debug": "^4.3.2",
+    "electrum-cash": "^2.0.10",
+    "long": "^5.2.0",
+    "shallow-equals": "^1.0.0"
+  },
+  "devDependencies": {
+    "@generalprotocols/cspell-dictionary": "^1.0.0",
+    "@generalprotocols/eslint-config": "^1.0.0",
+    "@types/debug": "^4.1.7",
+    "@types/jest": "^29.5.14",
+    "@types/long": "^4.0.1",
+    "@types/node-fetch": "^2.5.12",
+    "@typescript-eslint/eslint-plugin": "^5.25.0",
+    "cspell": "^5.21.0",
+    "del-cli": "^4.0.1",
+    "eslint": "^8.4.1",
+    "eslint-plugin-import": "^2.24.2",
+    "jest": "^29.7.0",
+    "jest-fetch-mock": "^3.0.3",
+    "jest-junit": "^16.0.0",
+    "madge": "^5.0.1",
+    "typedoc": "^0.25.12",
+    "typedoc-plugin-coverage": "^3.1.0",
+    "typescript": "^4.7.0-beta"
+  }
+}

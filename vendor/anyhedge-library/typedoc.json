@@ -1,0 +1,29 @@
+{
+	"entryPoints": [ "lib/index.ts" ],
+	"out": "public/",
+	"plugin": [ "typedoc-plugin-coverage" ],
+	"visibilityFilters":
+	{
+		"protected": false,
+		"private": false,
+		"inherited": false,
+		"external": false
+	},
+	"groupOrder": [ "Classes" ],
+	"exclude":
+	[
+	],
+	"navigation":
+	{
+		"includeCategories": true,
+		"includeGroups": true
+	},
+	"navigationLinks":
+	{
+		"Whitepaper": "https://github.com/GeneralProtocols/anyhedge/whitepaper",
+		"Contract": "https://github.com/GeneralProtocols/anyhedge/contracts",
+		"Examples": "https://github.com/GeneralProtocols/anyhedge/library/-/tree/development/examples?ref_type=heads",
+		"|": "",
+		"NPM": "https://www.npmjs.com/package/@generalprotocols/anyhedge",
+	}
+}

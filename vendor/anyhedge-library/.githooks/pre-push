@@ -1,0 +1,7 @@
+#!/bin/sh
+
+# Verify that the code is properly linted.
+npm run lint
+
+# Verify that the code passes the testing setup.
+npm run test

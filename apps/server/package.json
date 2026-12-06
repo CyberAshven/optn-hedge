@@ -11,9 +11,9 @@
   },
   "dependencies": {
     "@bitauth/libauth": "3.0.0",
-    "@generalprotocols/anyhedge": "2.0.2",
-    "@generalprotocols/anyhedge-contracts": "0.12.1",
-    "@generalprotocols/price-oracle": "4.0.0",
+    "@generalprotocols/anyhedge": "file:../../vendor/anyhedge-library",
+    "@generalprotocols/anyhedge-contracts": "file:../../vendor/anyhedge-contracts",
+    "@generalprotocols/price-oracle": "file:../../vendor/priceoracle-library",
     "@optn-hedge/shared": "*",
     "cors": "2.8.6",
     "express": "5.3.0",
