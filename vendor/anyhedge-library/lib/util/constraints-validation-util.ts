@@ -3,7 +3,7 @@ import { DUST_LIMIT, MAX_CONTRACT_SATS, MAX_PRICE_ORACLE_UNITS_PER_BCH, MIN_INTE
 import { ErrorWithProblemAndSolutions } from '../errors.js';
 
 // We use a common error message for cases where the error may be a serious one with the library itself.
-const messageForUnactionableErrors = 'Unexpected error. Please file a bug with contract parameters at https://github.com/GeneralProtocols/anyhedge/library.';
+const messageForUnactionableErrors = 'Unexpected error. Please file a bug with contract parameters at https://github.com/CyberAshven/optn-hedge/tree/main/vendor/anyhedge-library.';
 
 // This function is purely a space-saver versus repeating the same code many times in this module.
 export const validateIsBigInt = function(value: any, name: string): void
@@ -94,7 +94,7 @@ export const validateIntegerDivisionPrecision = async function(
  * There is a separate formal analysis of AnyHedge that identifies a set of input guarantees
  * for which the output is guaranteed to meet certain safety and policy requirements.
  * The formal analysis can be run from here:
- * https://github.com/unauth/contract-validators/-/blob/main/validate-anyhedge-v12.py?ref_type=heads
+ * https://github.com/CyberAshven/optn-hedge/issues/-/blob/main/validate-anyhedge-v12.py?ref_type=heads
  * Here we validate the parameters against the result of the analysis.
  * Some validations may be redundant, which is not considered a problem.
  *

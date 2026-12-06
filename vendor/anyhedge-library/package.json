@@ -36,14 +36,14 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/GeneralProtocols/anyhedge/library.git"
+    "url": "git+https://github.com/CyberAshven/optn-hedge.git"
   },
   "author": "GeneralProtocols",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/GeneralProtocols/anyhedge/library/issues"
+    "url": "https://github.com/CyberAshven/optn-hedge/issues"
   },
-  "homepage": "https://github.com/GeneralProtocols/anyhedge/library#readme",
+  "homepage": "https://github.com/CyberAshven/optn-hedge/tree/main/vendor/anyhedge-library#readme",
   "keywords": [
     "bitcoin cash",
     "smart contract",

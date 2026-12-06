@@ -181,7 +181,7 @@ contract AnyHedge_v0_10(
         int hedgeModHighTrunc = hedgeUnitsXSatsPerBch_HighTrunc % clampedPrice;
 
         // Unfortunately, the un-truncated value%price can be too large for a 4-byte script int
-        // (see https://github.com/GeneralProtocols/anyhedge/library/-/issues/84).
+        // (see https://github.com/CyberAshven/optn-hedge/issues).
         // Because of this we need to apply an additional math trick.
         // Instead of performing the full untruncation on hedgeModHighTrunc, we can
         // untruncate hedgeModHighTrunc as far as possible, while truncating the

@@ -19,7 +19,7 @@ export declare class AnyHedgeManager {
      *
      * @param {AnyHedgeManagerConfig} config             config object containing configuration options for the AnyHedge Manager.
      *
-     * @see {@link https://github.com/GeneralProtocols/anyhedge/contracts|AnyHedge contracts repository} for a list of contract versions.
+     * @see {@link https://github.com/CyberAshven/optn-hedge/tree/main/vendor/anyhedge-contracts|AnyHedge contracts repository} for a list of contract versions.
      *
      * @example const anyHedgeManager = new AnyHedgeManager({ authenticationToken: '<token>' });
      * @example
@@ -417,7 +417,7 @@ export declare class AnyHedgeManager {
      * @throws {SettlementParseError} if the transaction does not have exactly two outputs.
      * @throws {SettlementParseError} if the unlocking script does not include exactly 6 or 10 input parameters.
      * @throws {SettlementParseError} if the redeem script does not match expectations for an AnyHedge contract.
-     * @returns ContractParameters, ContractSettlement, and ContractFunding objects. See {@link https://github.com/GeneralProtocols/anyhedge/library/-/blob/development/examples/parse-settlement-transaction.js|examples/parse-settlement-transaction.js} to inspect the data that this function returns.
+     * @returns ContractParameters, ContractSettlement, and ContractFunding objects. See {@link https://github.com/CyberAshven/optn-hedge/issues to inspect the data that this function returns.
      */
     parseSettlementTransaction(settlementTransactionHex: string): Promise<ParsedSettlementData>;
 }

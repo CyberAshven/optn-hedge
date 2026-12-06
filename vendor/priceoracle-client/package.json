@@ -33,7 +33,7 @@
   },
   "author": "GeneralProtocols",
   "license": "MIT",
-  "homepage": "https://github.com/GeneralProtocols/priceoracle/client",
+  "homepage": "https://github.com/CyberAshven/optn-hedge/tree/main/vendor/priceoracle-client",
   "files": [
     "dist"
   ],

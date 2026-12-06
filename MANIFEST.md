@@ -13,16 +13,16 @@ All seven repos below are vendored in-repo under `vendor/<name>/` (see [vendor/R
 
 | Local Folder | Upstream URL | Branch | Checked-Out Commit SHA | Commit Date | License | `supply-chain-guard` Result |
 |---|---|---|---|---|---|---|
-| `anyhedge-contracts` | `https://github.com/GeneralProtocols/anyhedge/contracts.git` | `development` | `9505f738486becfc297d42d91c4fc4685bec7a14` | `2025-10-11 09:50:34 +0000` | MIT (`LICENSE`, `package.json`: v0.12.1) | Exit `0` — 0 hits, 0 review items (`HEAD`, `--since 180`) |
-| `anyhedge-library` | `https://github.com/GeneralProtocols/anyhedge/library.git` | `development` | `bf87e6769abe8030b217fa00b4c346695dbd8055` | `2025-10-21 07:03:01 +0000` | MIT (`LICENSE`, `package.json`: v2.1.0) | Exit `0` — 0 hits, 0 review items (`HEAD`, `--since 180`) |
-| `anyhedge-whitepaper` | `https://github.com/GeneralProtocols/anyhedge/whitepaper.git` | `master` | `f7f800551b204fe40c9f572dcf55e84b05a7e2c9` | `2020-03-30 12:16:27 +0900` | No `LICENSE` file in repo (public reference) | Exit `0` — 0 hits, 0 review items (`HEAD`, `--since 180`) |
-| `priceoracle-library` | `https://github.com/GeneralProtocols/priceoracle/library.git` | `development` | `048b4deb76f99e816e98b57eeb618f69e40c526e` | `2025-10-28 07:20:50 +0000` | MIT (`LICENSE`, `package.json`: v4.0.0) | Exit `0` — 0 hits, 0 review items (`HEAD`, `--since 180`) |
-| `priceoracle-specification` | `https://github.com/GeneralProtocols/priceoracle/specification.git` | `master` | `49f3d9fbb988a05592851bfeb114ceae33430edc` | `2023-09-07 06:17:57 +0000` | No `LICENSE` file in repo (public reference) | Exit `0` — 0 hits, 0 review items (`HEAD`, `--since 180`) |
-| `priceoracle-client` | `https://github.com/GeneralProtocols/priceoracle/client.git` | `development` | `f765afc866c196346aa9d7cce92c04caaed04d13` | `2025-11-03 05:13:26 +0000` | MIT (`LICENCE`, `package.json`: v0.0.1) | Exit `0` — 0 hits, 0 review items (`HEAD`, `--since 180`) |
-| `hedgycash-reference` | `https://github.com/BCHDEVCON3/hedgycash.git` | `master` | `bf2fe0781b34d6ec693ad8e6aff964eded8fa360` | `2020-09-06 20:59:05 -0300` | MIT (`LICENSE`; `package.json` lists `ISC`) | Exit `0` — 0 hits, 0 review items (`HEAD`, `--since 180`, `--github BCHDEVCON3/hedgycash`) |
+| `anyhedge-contracts` | `https://github.com/CyberAshven/optn-hedge/tree/main/vendor/anyhedge-contracts` | `development` | `9505f738486becfc297d42d91c4fc4685bec7a14` | `2025-10-11 09:50:34 +0000` | MIT (`LICENSE`, `package.json`: v0.12.1) | Exit `0` — 0 hits, 0 review items (`HEAD`, `--since 180`) |
+| `anyhedge-library` | `https://github.com/CyberAshven/optn-hedge/tree/main/vendor/anyhedge-library` | `development` | `bf87e6769abe8030b217fa00b4c346695dbd8055` | `2025-10-21 07:03:01 +0000` | MIT (`LICENSE`, `package.json`: v2.1.0) | Exit `0` — 0 hits, 0 review items (`HEAD`, `--since 180`) |
+| `anyhedge-whitepaper` | `https://github.com/CyberAshven/optn-hedge/tree/main/vendor/anyhedge-whitepaper` | `master` | `f7f800551b204fe40c9f572dcf55e84b05a7e2c9` | `2020-03-30 12:16:27 +0900` | No `LICENSE` file in repo (public reference) | Exit `0` — 0 hits, 0 review items (`HEAD`, `--since 180`) |
+| `priceoracle-library` | `https://github.com/CyberAshven/optn-hedge/tree/main/vendor/priceoracle-library` | `development` | `048b4deb76f99e816e98b57eeb618f69e40c526e` | `2025-10-28 07:20:50 +0000` | MIT (`LICENSE`, `package.json`: v4.0.0) | Exit `0` — 0 hits, 0 review items (`HEAD`, `--since 180`) |
+| `priceoracle-specification` | `https://github.com/CyberAshven/optn-hedge/tree/main/vendor/priceoracle-specification` | `master` | `49f3d9fbb988a05592851bfeb114ceae33430edc` | `2023-09-07 06:17:57 +0000` | No `LICENSE` file in repo (public reference) | Exit `0` — 0 hits, 0 review items (`HEAD`, `--since 180`) |
+| `priceoracle-client` | `https://github.com/CyberAshven/optn-hedge/tree/main/vendor/priceoracle-client` | `development` | `f765afc866c196346aa9d7cce92c04caaed04d13` | `2025-11-03 05:13:26 +0000` | MIT (`LICENCE`, `package.json`: v0.0.1) | Exit `0` — 0 hits, 0 review items (`HEAD`, `--since 180`) |
+| `hedgycash-reference` | `https://github.com/CyberAshven/optn-hedge/tree/main/vendor/hedgycash-reference` | `master` | `bf2fe0781b34d6ec693ad8e6aff964eded8fa360` | `2020-09-06 20:59:05 -0300` | MIT (`LICENSE`; `package.json` lists `ISC`) | Exit `0` — 0 hits, 0 review items (`HEAD`, `--since 180`, `--github BCHDEVCON3/hedgycash`) |
 
 ### Skipped Upstream Repository
-- `https://github.com/GeneralProtocols/anyhedge/ci-testing` — Empty/disabled repository (`default_branch: null`, `repository_access` unavailable, HTTP `403` on tree API).
+- `https://github.com/CyberAshven/optn-hedge/tree/main/vendor/anyhedge/ci-testing` — Empty/disabled repository (`default_branch: null`, `repository_access` unavailable, HTTP `403` on tree API).
 
 ---
 

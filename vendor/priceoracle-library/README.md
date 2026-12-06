@@ -1,6 +1,6 @@
 # PriceOracle Libraries
 
-Library for creating, parsing, signing, verifying and transferring oracle price messages according to the [PriceOracle Specification](https://github.com/GeneralProtocols/priceoracle/specification).
+Library for creating, parsing, signing, verifying and transferring oracle price messages according to the [PriceOracle Specification](https://github.com/CyberAshven/optn-hedge/tree/main/vendor/priceoracle-specification).
 
 
 ## Best Practices For Price Oracle Consumers
@@ -9,11 +9,11 @@ Smart contracts can involve amounts of money ranging from tiny test amounts to l
 Below are some minimal considerations before you make a contract that depends on a price oracle.
 
 - As a starting point, never make large or long contracts with a price oracle that is in beta or that you have not done due diligence on.
-- Does the price oracle commit to strictly following the [specification](https://github.com/GeneralProtocols/priceoracle/specification), and do you trust the commitment?
+- Does the price oracle commit to strictly following the [specification](https://github.com/CyberAshven/optn-hedge/tree/main/vendor/priceoracle-specification), and do you trust the commitment?
 - Does the price oracle commit to operation for the time period of my contract, and do you trust the commitment?
 - Do you trust the price oracle to maintain its security and not expose its signing key?
 
-Price oracle [metadata](https://github.com/GeneralProtocols/priceoracle/specification#oracle-information-messages) answers most due diligence questions in a technical sense, but you must also consider the larger picture of how much trust you place in a price oracle's commitments.
+Price oracle [metadata](https://github.com/CyberAshven/optn-hedge/tree/main/vendor/priceoracle-specification#oracle-information-messages) answers most due diligence questions in a technical sense, but you must also consider the larger picture of how much trust you place in a price oracle's commitments.
 
 
 ## Installation
@@ -55,7 +55,7 @@ const validity = await OracleData.verifyMessageSignature(message, signature, pub
 
 ### Oracle Network
 
-The [PriceOracle Specification](https://github.com/GeneralProtocols/priceoracle/specification) contains directives for how to distribute price messages in different ways.
+The [PriceOracle Specification](https://github.com/CyberAshven/optn-hedge/tree/main/vendor/priceoracle-specification) contains directives for how to distribute price messages in different ways.
 The OracleNetwork class provides utility functions for interfacing with other oracles.
 
 *Note: the oracles can form a network and relay data, but does not have automatic peer discovery, so you will need to manually choose what oracles to connect to.*

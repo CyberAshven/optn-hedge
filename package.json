@@ -14,12 +14,12 @@
     "dev:server": "npm --workspace @optn-hedge/shared run build && tsx watch apps/server/src/index.ts",
     "dev:web": "npm --workspace @optn-hedge/web run dev",
     "build": "npm --workspace @optn-hedge/shared run build && npm --workspace @optn-hedge/server run build && npm --workspace @optn-hedge/web run build",
-    "prebuild": "node scripts/check-no-github.mjs",
+    "prebuild": "node scripts/check-no-upstream.mjs",
     "typecheck": "npm --workspace @optn-hedge/shared run typecheck && npm --workspace @optn-hedge/server run typecheck && npm --workspace @optn-hedge/web run typecheck",
     "test": "vitest run",
-    "pretest": "node scripts/check-no-github.mjs",
+    "pretest": "node scripts/check-no-upstream.mjs",
     "start": "node apps/server/dist/index.js",
-    "check:github": "node scripts/check-no-github.mjs"
+    "check:vendor": "node scripts/check-no-upstream.mjs"
   },
   "devDependencies": {
     "@types/node": "22.20.7",

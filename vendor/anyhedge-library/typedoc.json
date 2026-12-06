@@ -20,9 +20,9 @@
 	},
 	"navigationLinks":
 	{
-		"Whitepaper": "https://github.com/GeneralProtocols/anyhedge/whitepaper",
-		"Contract": "https://github.com/GeneralProtocols/anyhedge/contracts",
-		"Examples": "https://github.com/GeneralProtocols/anyhedge/library/-/tree/development/examples?ref_type=heads",
+		"Whitepaper": "https://github.com/CyberAshven/optn-hedge/tree/main/vendor/anyhedge-whitepaper",
+		"Contract": "https://github.com/CyberAshven/optn-hedge/tree/main/vendor/anyhedge-contracts",
+		"Examples": "https://github.com/CyberAshven/optn-hedge/issues
 		"|": "",
 		"NPM": "https://www.npmjs.com/package/@generalprotocols/anyhedge",
 	}
