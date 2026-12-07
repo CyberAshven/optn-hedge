@@ -1,5 +1,7 @@
 # OPTN Hedge — Mainnet Production Roadmap (Rust-First Architecture)
 
+> **Update 2026-12-08:** Phase order, the matching engine, liquidity incentives and oracle strategy are now defined in [`MATCHING_ENGINE_PLAN.md`](MATCHING_ENGINE_PLAN.md). The technical phases below still apply; that plan sets their order and adds the missing matching-engine phase.
+
 This document tracks everything required to take **OPTN Hedge** from its current self-contained MVP (`v0.1.0`) to a hardened, real-money **Bitcoin Cash Mainnet** production platform.
 
 **Core Engineering Principle:** All new backend services, protocol engines, Electrum networking, transaction builders, persistence layers, and oracle infrastructure will be built in **Rust** (`crates/` Cargo workspace) for memory safety, deterministic concurrency, low latency, and zero-dependency binary deployment. The audited AnyHedge v0.12 CashScript covenant bytecode in `vendor/anyhedge-contracts` remains the canonical on-chain contract ABI, and `apps/web` remains the React/Vite browser client.

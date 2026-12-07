@@ -1,0 +1,245 @@
+# OPTN Hedge — Matching Engine, Liquidity & Oracle Plan
+
+Status: proposal for discussion (OPTN Labs). Supersedes the ordering of `PRODUCTION_ROADMAP.md`, keeps its technical phases.
+Scope: how OPTN Hedge matches AnyHedge v0.12 counterparties **without OPTN ever being the liquidity provider**, how makers get paid for providing liquidity, and how oracle risk is contained.
+
+---
+
+## 1. Position (what OPTN Labs is and is not)
+
+The team discussion converged on four constraints. This plan treats them as hard requirements:
+
+1. **OPTN is never the LP and never holds counterparty risk.** General Protocols (GP) acted as the AnyHedge liquidity provider and carried market risk and, per the team discussion, oracle-error risk (no public source found for reimbursements; see §7.3). OPTN carries neither.
+2. **OPTN never takes custody.** Every contract is a 2-party AnyHedge v0.12 covenant funded atomically from the two traders' own wallets.
+3. **OPTN's cost base is servers.** Revenue is the settlement fee output in the funding transaction, collected at funding time. No balance sheet, no reimbursement fund.
+4. **The unique piece is the matching engine.** Compiling an AnyHedge contract is solved (vendored GP library). Matching two counterparties fairly, atomically and without free options is not; we know of no live P2P AnyHedge matching venue on BCH (Hedgy.cash was a hackathon prototype, §7.1).
+
+What follows from (1)–(3): oracle failure and counterparty default must be handled by **contract design and protocol rules**, not by OPTN paying people back. Terms of use must say so plainly.
+
+### 1.1 Timing: GP is leaving the market
+
+General Protocols announced on 2026-11-30 that **BCH Bull is retiring: new contracts stop at 00:00 UTC on 15 December 2026**. Open contracts run to maturity, early close keeps working, and AnyHedge stays open source; GP is moving to XO ([GP on X](https://x.com/GeneralProtocol/status/2127419165120364758)).
+
+Consequences for OPTN:
+
+- From 15 Dec 2026 the main public AnyHedge venue with a house LP closes. (Whether GP's liquidity service keeps serving other integrators is not stated — ask.) BCH Bull users who want to hedge or go long will need a counterparty, and without a new house LP that means peer-to-peer matching. This is the opening for OPTN Hedge.
+- GP chose to step away from running the venue and its LP, which supports this plan's "never be the LP" rule.
+- **Oracle continuity is now the largest external risk.** The announcement does not say how long GP's price oracles keep signing. The catalog's `endingTimestamp` values (2027-01-15 for CNY/XAU/XAG/ETH/INR/PHP, 2028-04-15 for USD/EUR/BTC) are the only published commitment we have. Confirm directly with GP before launch (see §8).
+
+---
+
+## 2. What is actually being traded
+
+An AnyHedge contract's start price is **not negotiated** — it is the oracle's signed price at the moment the contract is created. Given a fixed series, the only free variable between two counterparties is the **premium**: who pays whom, and how much, at funding time.
+
+So the OPTN orderbook is a **premium book**, not a BCH price book. This is the same thing GP's liquidity service quoted (archived snapshot `docs/archive/live-snapshots/currentPremiumsV2.json`): for the USD oracle, GP's taker-hedge premium was positive at short durations (+0.87% at 2h) and negative at long durations (−1.06% at 60d) — i.e. at long tenors longs paid hedgers. That term structure is the starting reference for makers.
+
+### 2.1 Standardised series
+
+Free-form offers (any duration, any liquidation multiplier, any size) never meet each other. Liquidity must be concentrated into a small set of **series**, the way option exchanges list strikes and expiries:
+
+| Field | Values (initial) |
+| --- | --- |
+| Oracle | USD only at launch; EUR/BTC after; others only if their oracle outlives the contract (see §1.1, §5.1) |
+| Product | `HEDGE` (short 1x, high-liq 10x fixed), `LONG_2X` (low-liq 0.50), `LONG_4X` (low-liq 0.75), `SHORT_2X` (high-liq 2.0) |
+| Tenor | 1d, 7d, 30d, 90d |
+| Size unit | nominal USD lot (e.g. 10 USD), min lot ≥ oracle `minimumNominalUnits` |
+
+Series id example: `USD-HEDGE-7D`. 1 oracle × 4 products × 4 tenors = 16 books at launch. Anything else stays possible as a **custom RFQ** (today's free-form offer flow), but is not matched by the engine.
+
+Every order in a series has the same contract shape; the only price is `premiumBps` (positive = the short/hedge side pays the long side at funding; negative = the long side pays). Every fill becomes **one separate AnyHedge contract** between exactly two parties (AnyHedge is strictly 1:1), so a large order filled by three makers becomes three contracts in one or more funding transactions.
+
+---
+
+## 3. Matching engine: oracle-tick-aligned frequent batch auction
+
+### 3.1 Why not continuous price-time matching
+
+Continuous matching has two failure modes specific to AnyHedge:
+
+- **Stale-oracle sniping.** The start price is the last oracle message (period: 60 s for every catalog oracle). If spot BCH has moved since that message, a taker can pick off makers whose premium was quoted against the old price. Makers either widen spreads or leave.
+- **Speed races.** Continuous books reward latency, which a small BCH venue cannot police.
+
+### 3.2 Design
+
+- **Batch window = oracle period.** Orders for a series are collected during the window `[tick N, tick N+1)`. The batch clears **after** oracle message N+1 is published, and every contract in that batch uses **message N+1 as `startingOracleMessage`**. Nobody knows the start price when they commit, so stale-oracle sniping is not possible.
+- **Uniform clearing premium.** Per series, find the premium that maximises matched volume (ties → minimise imbalance → closest to previous clearing premium). All fills in the batch pay/receive that one premium. Same price for everyone; no queue-jumping.
+- **Allocation.** At the clearing premium, the side with excess volume is filled by time priority within the batch, then pro-rata, rounded down to whole lots. Remainders roll to the next batch if the order is still valid.
+- **Determinism and auditability.** The engine is a pure function `clear(series, orders[], oracleMessage) -> fills[]`. Each batch publishes its input order set hash, the oracle message, and the fills. Anyone can re-run the batch and verify OPTN did not front-run or reorder. This is what lets a centralised server still be trust-minimised.
+- **Cancels win.** A signed cancel received before the batch closes is always applied before new orders, so makers can pull stale quotes safely.
+- **Signed orders.** Every order is signed by the trader's key (the same key later used as `mutualRedeemPublicKey`, or a separate session key bound by signature). Cancel = signed cancel. Replaces today's bearer `cancelToken`.
+- **Proof of funds at order time.** Orders reference UTXOs (`txid:vout`) the signer controls; the server checks them live against Fulcrum and reserves them. An order without fundable UTXOs is rejected, which removes most griefing and spam without accounts.
+
+### 3.3 Funding after a match: the free-option problem
+
+After a match, the funding transaction must be signed by both peers. **The last signer holds a free option:** they can watch the price move and refuse to sign if the trade went against them. Neither the current code nor the existing roadmap addresses this.
+
+This is a known problem in P2P Bitcoin derivatives: the 10101 DLC coordinator handled it by withholding every signature until all parties had signed (§7.2). OPTN does the same (the server never releases a partially signed funding tx), which stops one side from broadcasting alone but does not stop the last signer from walking away.
+
+Phase-1 mitigation (off-chain, no new contracts):
+
+1. Short signing window (target 60 s, one oracle period). Non-signers' matches are voided; the honest side's order is automatically re-queued for the next batch.
+2. Reliability score per key: fills signed / fills matched. Keys below threshold, or with any recent default, are throttled and then banned from the engine (by pubkey and by UTXO set).
+3. Optional for makers: "taker signs first" — the taker's signed inputs are collected before the maker is asked, so the option shifts to the party that quoted the price (makers then carry reputational accountability).
+
+Phase-3 fix (on-chain, removes the option entirely): **offer covenants** (§5.2). The maker's side is pre-committed on chain; the taker fills atomically in one transaction with nothing left to sign.
+
+### 3.4 Lifecycle per fill
+
+`matched → collecting_signatures → broadcast → funded (Fulcrum-verified exact covenant UTXO) → settled (liquidation | maturation | mutual redeem)`
+
+Settlement through the `payout` function is **permissionless**: anyone holding two consecutive signed oracle messages can broadcast it, and the covenant fixes both outputs. OPTN's settlement watcher is a convenience, not a trust point — if OPTN disappears, users (or any third party) can still settle. Document this and ship a standalone "settle my contract" script.
+
+---
+
+## 4. Liquidity: incentives without an OPTN LP
+
+Who provides liquidity, and why:
+
+| Source | Why they quote | OPTN's role |
+| --- | --- | --- |
+| **Professional makers** (desk, bot, individual with a CEX account) | Earn premium + spread; hedge delta on a CEX perp; long-tenor longs often *pay* to hedgers (see GP term structure) | Provide a quoting API, reference bot, and fair matching |
+| **Natural counterparties** (hedgers vs. leveraged longs) | They want the position; premium is the price of immediacy | Batch auction lets them meet without a dealer |
+| **Third-party pools / vaults** (PUSD-style staking pool, a "lenders.cash" rules-based pool) | Depositors want yield and accept the vault's rules | **Not built or run by OPTN.** They plug in as an ordinary maker through the public API; their risk is theirs and disclosed by them |
+| **Solvers** (phase 3) | Aggregate many small intents, net them, offset residual on a CEX; keep the spread | Run a competitive auction for bundles; never guarantee fills |
+
+Mechanisms OPTN controls:
+
+1. **Fee asymmetry.** The taker pays the settlement fee output; resting maker orders pay zero. Later, a maker rebate is simply an extra output in the same funding transaction paid out of the fee — no token, no treasury.
+2. **Series concentration.** Few books (§2.1) so liquidity is not spread thin.
+3. **Reference market-maker bot**, open source: quotes each series off a CEX funding-rate/basis feed, enforces inventory limits, signs orders. Lowers the barrier for the first 3–5 makers. OPTN publishes it but does not run it with OPTN money.
+4. **Maker quality rules.** Minimum quote life (orders must rest ≥ 1 batch), cancel-rate limits, reliability score shown publicly next to each maker key.
+5. **No liquidity-mining token.** Emissions attract mercenary volume and create an obligation OPTN cannot fund.
+
+What OPTN explicitly will **not** do: run a house market maker, seed a pool with treasury funds, backstop failed fills, or reimburse oracle errors.
+
+---
+
+## 5. Roadmap from today's code
+
+### 5.1 Phase 0 — Correctness fixes in the current MVP (days)
+
+| Issue in current code | Fix |
+| --- | --- |
+| Oracle `endingTimestamp` is never enforced (`packages/shared/src/oracles.ts`). CNY/XAU/XAG/ETH/INR/PHP oracles end **2027-01-15**, USD/EUR/BTC end 2028-04-15, while offers allow up to 180 d. A contract maturing after its oracle's end can never settle via `payout`; only mutual redeem can recover it. | Reject offers/takes where `maturity >= endingTimestamp − safety margin`; hide expiring oracles in the UI; force `enableMutualRedemption = true`. |
+| `takeOffer` accepts a cached oracle tick without a staleness bound (`getCachedTick`). | Require a tick younger than 1 oracle period; superseded by §3.2 (next-tick start price). |
+| `enrichOffer` falls back to a fabricated start price (`350 × scaling`) when no tick is cached. | Return "price unavailable" instead of fake estimates. |
+| Offer cancel uses a bearer `cancelToken`. | Signed cancel (§3.2). |
+| `makerPremiumBps` can push `longRequired`/`shortRequired` toward or below zero; funding math uses hard-coded `+600`/`+300` sat slack. | Validate both required amounts > dust; compute miner fee from actual tx size. |
+| Taker has no proof of funds; anyone can lock an offer into `matched` with an address and pubkey. | UTXO proof at take/order time (§3.2). |
+| `isSimpleHedge` is inferred from `highLiquidationPriceMultiplier >= 8` even for `short` mode. | Derive from product/series only. |
+
+### 5.2 Phases
+
+| Phase | Deliverable | Depends on | Notes |
+| --- | --- | --- | --- |
+| **0** | Fixes above + series definitions + oracle-expiry guard | — | Small PRs, each with ±1 boundary tests |
+| **1** | Fulcrum client, funding verification, **auto-broadcast** liquidation/maturation (roadmap Phase 1) | 0 | Needed before any real funds |
+| **2** | **Matching engine v1**: signed orders, proof of funds, oracle-tick batch auction, published batch transcripts, deterministic test vectors | 0 | The unique OPTN component |
+| **3** | Atomic collaborative funding + WalletConnect (roadmap Phase 2) wired to engine fills; signing window, reliability score | 1, 2 | Free-option mitigation lives here |
+| **4** | Mutual early redemption (roadmap Phase 3) | 3 | |
+| **5** | Chipnet public demo: 16 series, reference MM bot, 2–3 external makers | 3 | Demo milestone |
+| **6** | Persistence/hardening (roadmap Phase 4), mainnet canary (roadmap Phase 5) with low size caps | 5 | |
+| **7** | **Offer covenants (on-chain intents)**: maker locks funds in a CashScript covenant that may only be spent into an AnyHedge v0.12 output whose parameters lie within the maker's signed bounds (series, premium, size, expiry), verifying the oracle start message with `checkDataSig` and recomputing the P2SH32 address in-script; maker can reclaim anytime with their key. Takers/solvers fill permissionlessly in one tx. Server becomes an indexer. **Output-reuse rule:** each offer input must be bound 1:1 to the output it checks (input index → output index, or a per-offer nonce in the contract), otherwise one taker output can satisfy two offers and steal from the second maker — the exact problem GP documented for calculated outputs (BCR topic 1423). | 6 | Removes free option and server trust in matching. **New contract → needs external audit.** |
+| **8** | Solver auction for bundles over offer covenants; optional on-chain solver bond covenant | 7 | Only if volume justifies it |
+
+**One-month demo = Phases 0, 2 and a minimal 3 on chipnet.** Phases 7–8 are the "one-year" version that came out of the brainstorm; they are sequenced after there is real usage.
+
+### 5.3 Review of `PRODUCTION_ROADMAP.md`
+
+Kept: Fulcrum/settlement, atomic funding, mutual redeem, persistence, mainnet checklist — all still correct, and the maturation `previousMessage` boundary logic matches `contract.cash`.
+
+Changed:
+
+1. **Missing core piece added.** The old roadmap has no matching engine — only "post offer / take offer". This plan makes it Phase 2.
+2. **Free option and stale-oracle sniping added.** Neither was addressed.
+3. **Rust sequencing.** The old plan rewrites everything in Rust before launch, including re-implementing AnyHedge contract compilation. Re-implementing an audited library adds risk before there are users. Proposal: write the **matching engine core in Rust from day one** (`crates/optn-match`: pure, deterministic, no I/O — exactly what Rust is best at), keep contract compilation on the vendored GP TypeScript library until a Rust port is proven byte-identical against its test vectors, then port the rest.
+4. **Oracle expiry** is a launch blocker the old plan did not mention.
+
+---
+
+## 6. Oracle strategy
+
+Oracles cannot be made trustless; the goal is to make oracle risk **bounded, disclosed, and not OPTN's liability**. AnyHedge v0.12 verifies exactly **one** oracle public key with `checkDataSig`, so anything multi-party must either produce a single signature or require a new contract.
+
+### 6.1 Now: GP oracles, pinned and disclosed
+
+- Each contract binds one oracle pubkey; the UI shows which, who runs it, and its `endingTimestamp`.
+- Matching halts automatically (no new contracts) when the oracle is stale (> 2 periods) or deviates beyond a threshold from an independent multi-exchange median computed by `apps/oracle`. This protects new contracts only; existing contracts settle on whatever the bound oracle signs.
+- Terms: OPTN does not operate the oracle and does not reimburse oracle errors.
+
+### 6.2 Next: OPTN signer as an *additional* oracle option
+
+`apps/oracle` signer mode publishes its own PriceOracle feed (median across exchanges, outlier rejection, monotonic sequences). Offered as a separate series family, not a silent replacement. Feed sources can include CEX APIs and off-chain reads of Chainlink/Pyth prices — **as inputs to the median only**; BCH cannot verify their signatures on chain.
+
+### 6.3 Later: threshold-signed oracle (no contract change)
+
+N independent operators run signers; a t-of-n **threshold Schnorr** protocol (FROST-style) produces one ordinary BCH Schnorr signature over the agreed median price message. To the v0.12 covenant it looks like a single oracle key, so the audited contract is unchanged, but no single operator can sign a false price. Open work: adapting FROST to BCH's Schnorr variant (2019 spec: `e = H(R.x ‖ P ‖ m)`, R with quadratic-residue y), operator set, liveness. Research item; needs review by someone who has implemented threshold Schnorr.
+
+### 6.4 Later: multi-oracle contract (contract change)
+
+A v0.12 fork verifying m-of-n oracle signatures (or taking the median of three signed prices) in-script. Simpler cryptography than 6.3 but a new contract → external audit required. Pick 6.3 or 6.4, not both.
+
+### 6.5 Research: BCH hashrate as a price reference
+
+bitcoincashautist's research (BCR topic 1426) derives a native "price in hashes" from difficulty and block reward, and with a fitted ASIC-efficiency model a BCH price in **MWh**; a USD figure needs a further energy-price index. It is coarse, energy-denominated and lagging, so it cannot *settle* contracts. The BCH VM cannot read block headers directly; BCA's WIP has headers supplied to a contract and written to an NFT commitment. Realistic use for OPTN: an off-chain **plausibility band** in the §6.1 circuit breaker; revisit if the on-chain version ships. See §7.
+
+---
+
+## 7. Prior art and sources
+
+Research done 2026-12-08. Every entry links a page that was opened; anything not confirmed is listed under "Not verified" rather than stated as fact.
+
+### 7.1 Bitcoin Cash
+
+| Prior art | What it shows | Lesson for OPTN | Source |
+| --- | --- | --- | --- |
+| **AnyHedge / BCH Bull (GP)** | GP's app sold AnyHedge contracts against a liquidity provider that quoted premiums; 36,000+ contracts, $230M+ volume; retiring, last new contract 14 Dec 2026 | House-LP model worked technically but GP is exiting; protocol remains open | [retirement FAQ](https://bchbull.com/retirement-faq), [GP announcement](https://x.com/GeneralProtocol/status/2127419165120364758), [user guide](https://bchbull.com/user-guide) |
+| **GP on what AnyHedge needed** | "make a back end that can take the other side of the deals… recruit liquidity… figure out the market making algorithm that make that back end not run out of money"; Chainlink "just not at all compatible with UTXO" | Liquidity, not contracts, is the hard part; Chainlink is a feed source only | [GP Shorts: AnyHedge to BCH Bull](https://generalprotocols.com/media/shorts/anyhedge-to-bch-bull) |
+| **AnyHedge v0.12 single-input rule** | `require(tx.inputs.length == 1)` exists to stop output re-use between contracts; GP lists nonce / index-binding / token-commitment fixes | Payouts cannot be batched; offer covenants (Phase 7) must bind inputs to outputs | [BCR topic 1423](https://bitcoincashresearch.org/t/1423) |
+| **Jedex** (bitjson, demo) | Batched "ticks" with one clearing price per tick; parallel order "threads" to avoid UTXO contention; LP managed by an NFT; limit orders listed as future work | Batch clearing is native BCH prior art for §3.2; threads solve on-chain order contention for Phase 7 | [github.com/bitjson/jedex](https://github.com/bitjson/jedex), [blog](https://blog.bitjson.com/jedex-decentralized-exchanges-on-bitcoin-cash) |
+| **BCH AMM designs survey** (Cauldron, Fex.cash, Jedex) + 2qx "open ask market" | Three live/demo AMMs, none solve MEV fully; 2qx proposes seller vaults anyone can fill if the seller is paid in the same tx | Seller-vault pattern is the direct template for offer covenants | [BCR topic 1408](https://bitcoincashresearch.org/t/cashtokens-amm-dex-designs/1408) |
+| **Hedgy.cash** (BCH DevCon III) | Hackathon P2P AnyHedge orderbook with its own oracle server | Earlier P2P AnyHedge attempt; reference copy kept outside this repo in `optn-hedge-upstream-repos/hedgycash-reference` | [github.com/BCHDEVCON3/hedgycash](https://github.com/BCHDEVCON3/hedgycash) |
+| **Paytaca Stablehedge** | Pooled BCH backs a stable token; part of the pool sits in 2x AnyHedge shorts | Example of a *third-party* pool acting as an AnyHedge participant — the kind of maker OPTN should let in, not run | [BCR topic 1504](https://bitcoincashresearch.org/raw/1504) |
+| **bitcoincashautist: block difficulty as a price oracle** | Difficulty ÷ block reward gives a native "price in hashes"; with an ASIC-efficiency model, a BCH price in **MWh**; WIP permissionless on-chain version writing header data to an NFT | Real but coarse and energy-denominated; usable as a sanity band, not for settlement | [BCR topic 1426](https://bitcoincashresearch.org/t/research-block-difficulty-as-a-price-oracle/1426) |
+
+### 7.2 Other chains
+
+| Prior art | Mechanism | Lesson for OPTN | Source |
+| --- | --- | --- | --- |
+| **Frequent batch auctions** (Budish) | Discrete-time batches with uniform price remove latency "sniping" | Basis for §3.2 | [ericbudish.org/research](https://ericbudish.org/research) |
+| **CoW Protocol** | Solvers compete per batch; uniform directional clearing prices; second-price-style rewards; rewards reduced for wins that fail to settle; solvers bonded, KYC'd, phased in (shadow → staging → production) | Phase 8 template; "penalise matched-but-unsettled" = our reliability score; phased maker onboarding | [rules](https://docs.cow.fi/cow-protocol/reference/core/auctions/competition-rules), [rewards](https://docs.cow.fi/cow-protocol/reference/core/auctions/rewards), [onboarding](https://docs.cow.fi/cow-protocol/tutorials/solvers/onboard) |
+| **UniswapX** | Signed Dutch-auction orders; anyone can fill | Signed-order intents without an LP | [docs](https://docs.uniswap.org/contracts/uniswapx/overview) |
+| **1inch Fusion** | Whitelisted resolvers who stake; Dutch auction; resolvers pay gas | Staked solvers only make sense at scale | [docs](https://help.1inch.io/en/articles/6800254-1inch-fusion-resolvers) |
+| **Hashflow RFQ** | Makers sign firm quotes off-chain | Fits the custom-RFQ path for non-standard series | [docs](https://docs.hashflow.com/) |
+| **dYdX v4** | Orderbook kept off-consensus in memory, matched by block proposer; short-term orders for makers | A trust-minimised off-chain book is normal practice | [architecture](https://dydx.exchange/blog/v4-technical-architecture-overview) |
+| **Hyperliquid order handling** | Within a block, cancels are processed before new orders; maker rebates | Adopt: cancels received before batch close always win | [order book](https://hyperliquid.gitbook.io/hyperliquid-docs/hypercore/order-book), [fees](https://hyperliquid.gitbook.io/hyperliquid-docs/trading/fees) |
+| **Hyperliquid HLP / JELLY (Mar 2025)** | Protocol vault inherited a manipulated position; ~$12M loss; validators force-settled the market | Why OPTN must never be the LP | [Halborn writeup](https://www.halborn.com/blog/post/explained-the-hyperliquid-hack-march-2025) |
+| **GMX v1 (Jul 2025)** | $42M exploit drained the GLP pool | Pooled LP = shared blast radius | [Halborn writeup](https://www.halborn.com/blog/post/explained-the-gmx-hack-july-2025) |
+| **10101 (DLC)** | Central coordinator as counterparty; handled the free option by withholding signatures until all parties signed; **shut down Sep 2024**: users preferred custodial convenience, no investor support | Free option is a known P2P-derivatives problem (§3.3); business risk is as real as technical risk | [coordinator](https://10101.finance/blog/what-is-the-10101-coordinator), [shutdown](https://10101.finance/blog/10101-is-shutting-down) |
+| **DLC multi-oracle spec** | t-of-n oracles with bounded numeric disagreement; 2-of-3 and 3-of-5 practical | Reference model for §6.3/6.4 | [dlcspecs MultiOracle.md](https://github.com/discreetlogcontracts/dlcspecs/blob/master/MultiOracle.md) |
+| **Chainlink OCR** | Quorum signs one report; contract verifies quorum and uses the median | Same shape as §6.3 threshold signer | [docs](https://docs.chain.link/architecture-overview/off-chain-reporting) |
+| **Pyth** | Confidence interval per price; integrators must enforce freshness themselves | Circuit breaker in §6.1: halt on stale price or wide disagreement | [best practices](https://docs.pyth.network/price-feeds/best-practices) |
+| **UMA optimistic oracle** | Bonded proposals, dispute window, vote on disputes | Possible later fallback for disputed settlements; not needed for v1 | [docs](https://docs.uma.xyz/protocol-overview/how-does-umas-oracle-work) |
+
+### 7.3 Not verified (do not cite yet)
+
+- Whether GP keeps the oracles.cash signers running after BCH Bull's last contract settles — **ask GP directly**.
+- Any incident where GP reimbursed losses caused by an oracle error (raised in the team discussion; no public source found).
+- Cauldron's and Fex.cash's current design details beyond the BCR survey; ParityUSD/PUSD staking pool and Moria/MUSD oracle design.
+- `lenders.cash` (dead link; Bliss 2024 mention) and BCH Blaze hackathon intent projects.
+- Whether bitcoincashautist's research was BCRF-funded.
+- Existing multi-oracle (`m-of-n checkDataSig`) AnyHedge-style contracts on BCH.
+
+---
+
+## 8. Open questions for the team
+
+0. **Ask GP (before 15 Dec 2026):** how long will the oracles.cash signers keep publishing after BCH Bull stops, and will they announce shutdown dates in advance? This decides whether OPTN can launch on GP oracles at all.
+1. Launch oracle set: USD only, or USD + EUR + BTC?
+2. Series list and lot size — are 16 books right for the demo?
+3. Signing window length (60 s proposed) and default policy (warn → throttle → ban).
+4. Fee schedule split between taker fee and future maker rebate.
+5. Which external makers can we line up for chipnet (target 3)?
+6. Phase 7 offer covenant: who writes it, who audits it, budget?
+7. Oracle path after GP: 6.3 (threshold, no contract change) or 6.4 (multi-oracle contract)?

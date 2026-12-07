@@ -19,6 +19,7 @@ optn-hedge/
 ├── apps/web/                 # React/Vite website + interactive Hedge/Long/Short dApp
 ├── vendor/                   # Vendored AnyHedge v0.12 contracts, SDKs, PriceOracle library, client & specs
 ├── docs/archive/             # AnyHedge Whitepaper PDF, Numerical Analysis Audit PDF, archived snapshots
+├── MATCHING_ENGINE_PLAN.md   # Matching engine, no-LP liquidity model, oracle strategy, prior art
 ├── PRODUCTION_ROADMAP.md     # Mainnet production roadmap (Rust-first architecture)
 ├── Dockerfile.server
 ├── Dockerfile.oracle
