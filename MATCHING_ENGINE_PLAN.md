@@ -207,6 +207,8 @@ bitcoincashautist's research (BCR topic 1426) derives a native "price in hashes"
 
 ## 7. Prior art and sources
 
+Raw research notes behind this plan (sources, live API samples, open gaps) are in [`docs/research/`](docs/research/).
+
 Research done 2026-12-08. Every entry links a page that was opened; anything not confirmed is listed under "Not verified" rather than stated as fact.
 
 ### 7.1 Bitcoin Cash
