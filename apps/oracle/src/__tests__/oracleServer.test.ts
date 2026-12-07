@@ -30,6 +30,10 @@ describe('Self-hosted OPTN Price Oracle (apps/oracle)', () => {
         privateKeyWif: wif,
         upstreamRelayUrl: null,
         pollIntervalMs: 60_000,
+        endingTimestamp: 1_900_000_000,
+        publicRelayUrl: 'https://oracle.example',
+        sequenceCheckUrls: [],
+        bchnRpcUrl: null,
       },
       async () => mockSpot,
     );
@@ -101,5 +105,16 @@ describe('Self-hosted OPTN Price Oracle (apps/oracle)', () => {
       oracleMetadata: Array<{ message: string; signature: string }>;
     };
     expect(oracleMetadata.length).toBeGreaterThanOrEqual(6);
+    // Spec metadata types: -5 ENDING_TIMESTAMP, -6 ATTESTATION_SCALING, -7 ATTESTATION_PERIOD.
+    const byType = new Map<number, string>();
+    for (const m of oracleMetadata) {
+      const parsed = await OracleData.parseMetadataMessage(hexToBin(m.message));
+      byType.set(parsed.metadataType, parsed.metadataContent);
+    }
+    expect(byType.get(-5)).toBe('1900000000');
+    expect(byType.get(-6)).toBe('100');
+    expect(byType.get(-7)).toBe('60000');
+    expect(byType.get(-3)).toBe('https://oracle.example');
+    expect(byType.has(-53)).toBe(false);
   });
 });

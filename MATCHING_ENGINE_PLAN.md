@@ -32,7 +32,7 @@ Consequences for OPTN:
 
 An AnyHedge contract's start price is **not negotiated** — it is the oracle's signed price at the moment the contract is created. Given a fixed series, the only free variable between two counterparties is the **premium**: who pays whom, and how much, at funding time.
 
-So the OPTN orderbook is a **premium book**, not a BCH price book. This is the same thing GP's liquidity service quoted (archived snapshot `docs/archive/live-snapshots/currentPremiumsV2.json`): for the USD oracle, GP's taker-hedge premium was positive at short durations (+0.87% at 2h) and negative at long durations (−1.06% at 60d) — i.e. at long tenors longs paid hedgers. That term structure is the starting reference for makers.
+So the OPTN orderbook is a **premium book**, not a BCH price book. This is the same thing GP's liquidity service quoted (archived snapshot `docs/archive/live-snapshots/currentPremiumsV2.json`): for the USD oracle, GP's taker-hedge premium was positive at short durations (+0.87 at 2h) and negative at long durations (−1.06 at 60d) — i.e. at long tenors GP paid hedgers. The file does not state its units; values up to ~200 suggest basis points, not percent. That term structure is the starting reference for makers.
 
 ### 2.1 Standardised series
 
@@ -75,6 +75,8 @@ Continuous matching has two failure modes specific to AnyHedge:
 After a match, the funding transaction must be signed by both peers. **The last signer holds a free option:** they can watch the price move and refuse to sign if the trade went against them. Neither the current code nor the existing roadmap addresses this.
 
 This is a known problem in P2P Bitcoin derivatives: the 10101 DLC coordinator handled it by withholding every signature until all parties had signed (§7.2). OPTN does the same (the server never releases a partially signed funding tx), which stops one side from broadcasting alone but does not stop the last signer from walking away.
+
+Size of the problem: the vendored AnyHedge library signs funding inputs with `SIGHASH_ALL|ANYONECANPAY`, so whoever broadcasts last holds an at-the-money option. At BCH's ~80–100% annualised volatility, a 60 s window is worth roughly **4–6 bps of the hedge size**. That is as large as GP's whole short-tenor premium. Also price it into the premium, and refuse to broadcast if the oracle price moved beyond a small threshold during signing.
 
 Phase-1 mitigation (off-chain, no new contracts):
 
@@ -167,6 +169,22 @@ Oracles cannot be made trustless; the goal is to make oracle risk **bounded, dis
 - Each contract binds one oracle pubkey; the UI shows which, who runs it, and its `endingTimestamp`.
 - Matching halts automatically (no new contracts) when the oracle is stale (> 2 periods) or deviates beyond a threshold from an independent multi-exchange median computed by `apps/oracle`. This protects new contracts only; existing contracts settle on whatever the bound oracle signs.
 - Terms: OPTN does not operate the oracle and does not reimburse oracle errors.
+
+### 6.1a Implemented (2026-12-08): OPTN oracle basket, safe signer, fallback
+
+**Key constraint:** an AnyHedge contract is locked to one oracle public key at creation. "OPTN oracle first, GP as fallback" therefore works only for *new* contracts (pick whichever oracle is healthy when the contract is created). Existing contracts settle only on their own oracle's signatures; their escape hatch is mutual redemption, now always enabled. Relay mirrors of the *same* key are safe failover, and every relay message's signature is now verified.
+
+`apps/oracle` now has:
+
+- **Price basket** (`priceFeeds.ts`): median of group medians over three groups. Real-USD books (Coinbase, Kraken, Bitstamp, Crypto.com; bid/ask mid). USDT books (Binance, OKX, Bybit), converted with the live USDT/USD median from Kraken, Coinbase and Bitstamp; dropped as a group on a de-peg beyond 1% or venue disagreement beyond 0.3%. Oracle networks: **Chainlink BCH/USD on BNB Chain** (proxy `0x43d80f61…7D41`, 900 s heartbeat, read by `eth_call`) and **GP's USD oracle** (signature checked). Rules: spread ≤ 0.5%, age ≤ 60 s (Chainlink ≤ 960 s), outliers > 1% from the preliminary median dropped, quorum ≥ 3 inputs including ≥ 2 real-USD, a jump > 10% needs two agreeing groups. If any rule fails, **the signer skips the tick** (safe for v0.12, which checks only consecutive price sequences). Pyth needs an API key and is not wired in yet. Chainlink and Pyth signatures cannot be verified by a BCH contract, so both are inputs only.
+- **Difficulty reference** (`difficultyReference.ts`): bitcoincashautist's model with the two formula errors in the post corrected and the Jan 2026 ASIC curve (L=700, k=8e-9, x0=2013379200). It reads difficulty and reward from a BCHN node: `USD/BCH = difficulty × 4295032833 / reward / (GH/J × 1e9) / 3.6e9 × USD per MWh`. Live check on 2026-12-07: ~$198 vs a market of ~$188 at $100/MWh. It measures BCH in **energy**, not dollars, and is only good to ~0.5x–3x (miners move between BTC and BCH; ASERT lags), so it is a **0.25x–4x sanity band**, never a settlement price.
+- **Signer safety** (`signer.ts`). AnyHedge v0.12 accepts *any* two validly signed messages with consecutive price sequences, so two different messages under one sequence would let a trader choose the payout. Fixed: one signing operation at a time; state fsynced before a message becomes visible; halt on a failed write; refuse to start without a state file (unless explicitly a new key) or with another key's state; refuse to start if a relay holds a higher sequence; halt if the clock runs > 120 s behind the last signed timestamp. Metadata now follows the spec: −5 ENDING_TIMESTAMP (required), −6 scaling, −7 period. Previously scaling and period were sent as −53/−54, which the spec defines as source unit names.
+
+Not done yet:
+- The server's oracle catalog entry for the OPTN key, and "pick the healthy oracle" selection for new contracts.
+- A cross-oracle start-price check.
+- Outage backfill by linear interpolation, plus spec notification messages.
+- Threshold signing (§6.3).
 
 ### 6.2 Next: OPTN signer as an *additional* oracle option
 

@@ -3,13 +3,28 @@ import http from 'node:http';
 import path from 'node:path';
 import cors from 'cors';
 import express, { type Request, type Response } from 'express';
-import { ORACLE_CATALOG } from '@optn-hedge/shared';
+import { hexToBin } from '@bitauth/libauth';
+import { OracleData } from '@generalprotocols/price-oracle';
+import { ORACLE_CATALOG, USD_ORACLE_PUBLIC_KEY } from '@optn-hedge/shared';
 import {
   loadOracleServerConfig,
   type OracleServerConfig,
 } from './config.js';
 import {
-  fetchMedianBchUsdSpotPrice,
+  fetchBchnDifficultySample,
+  impliedBchUsdFromDifficulty,
+  type DifficultyPriceReference,
+} from './difficultyReference.js';
+import {
+  BasketError,
+  DEFAULT_EXCHANGE_SOURCES,
+  aggregateBasket,
+  collectBasketInputs,
+  makeChainlinkFetcher,
+  makePriceOracleFetcher,
+  type BasketResult,
+  type BasketSources,
+  type RejectedObservation,
   type SpotPriceFetcher,
 } from './priceFeeds.js';
 import {
@@ -38,16 +53,59 @@ export interface OptnOracleAppContext {
   stop: () => Promise<void>;
 }
 
+/** Returns either a plain price (tests) or a full basket result. */
+export type OraclePriceSource = (context: {
+  lastSignedPriceUsd: number | null;
+  difficultyReferenceUsd: number | null;
+}) => Promise<number | BasketResult>;
+
+export function buildBasketSources(config: OracleServerConfig): BasketSources {
+  const observations = [...DEFAULT_EXCHANGE_SOURCES.observations];
+  if (config.chainlinkRpcUrls.length > 0) {
+    observations.push(makeChainlinkFetcher({ rpcUrls: config.chainlinkRpcUrls }));
+  }
+  if (config.basketIncludeGpOracle && config.upstreamRelayUrl) {
+    observations.push(
+      makePriceOracleFetcher({
+        relayUrl: config.upstreamRelayUrl,
+        publicKey: USD_ORACLE_PUBLIC_KEY,
+        attestationScaling: 100,
+        source: 'gp-oracle-usd',
+      }),
+    );
+  }
+  return {
+    observations,
+    stablecoins: config.basketIncludeStablecoins ? DEFAULT_EXCHANGE_SOURCES.stablecoins : [],
+    usdtUsd: config.basketIncludeStablecoins ? DEFAULT_EXCHANGE_SOURCES.usdtUsd : [],
+  };
+}
+
+export function makeBasketPriceSource(sources: BasketSources): OraclePriceSource {
+  return async ({ lastSignedPriceUsd, difficultyReferenceUsd }) => {
+    const inputs = await collectBasketInputs(sources);
+    return aggregateBasket({
+      observations: inputs.observations,
+      stablecoinQuotes: inputs.stablecoinQuotes,
+      usdtUsdRates: inputs.usdtUsdRates,
+      nowMs: Date.now(),
+      lastSignedPriceUsd,
+      difficultyReferenceUsd,
+    });
+  };
+}
+
 export async function createOptnOracleApp(
   customConfig?: Partial<OracleServerConfig>,
-  customSpotFetcher?: SpotPriceFetcher,
+  customPriceSource?: SpotPriceFetcher | OraclePriceSource,
 ): Promise<OptnOracleAppContext> {
   const config: OracleServerConfig = {
     ...loadOracleServerConfig(),
     ...customConfig,
   };
-  const spotFetcher: SpotPriceFetcher =
-    customSpotFetcher ?? fetchMedianBchUsdSpotPrice;
+  const priceSource: OraclePriceSource =
+    (customPriceSource as OraclePriceSource | undefined) ??
+    makeBasketPriceSource(buildBasketSources(config));
 
   const relayCache = new Map<string, RelayOracleMessage[]>();
   const relayCachePath =
@@ -78,6 +136,11 @@ export async function createOptnOracleApp(
         'ORACLE_MODE=signer requires OPTN_ORACLE_PRIVATE_KEY_WIF to be configured.',
       );
     }
+    if (!config.endingTimestamp) {
+      throw new Error(
+        'ORACLE_MODE=signer requires ORACLE_ENDING_TIMESTAMP (unix seconds the oracle commits to keep signing until).',
+      );
+    }
     signer = new OptnPriceOracleSigner({
       privateKeyWif: config.privateKeyWif,
       dataDir: config.dataDir,
@@ -85,6 +148,9 @@ export async function createOptnOracleApp(
       operatorWebsite: config.operatorWebsite,
       attestationScaling: config.attestationScaling,
       attestationPeriodMs: config.pollIntervalMs,
+      endingTimestamp: config.endingTimestamp,
+      relayServerUrl: config.publicRelayUrl,
+      allowFreshStart: config.allowFreshStart,
       maxHistory: config.maxHistoryPerOracle,
     });
     await signer.init();
@@ -93,6 +159,57 @@ export async function createOptnOracleApp(
   let lastUpstreamSyncMs: number | null = null;
   let lastSignerTickMs: number | null = null;
   let lastError: string | null = null;
+  let lastBasket: Omit<BasketResult, 'accepted'> & { acceptedSources: string[] } | null = null;
+  let lastSkippedReasons: RejectedObservation[] = [];
+  let difficultyReference: DifficultyPriceReference | null = null;
+  let difficultyFetchedAtMs = 0;
+
+  const refreshDifficultyReference = async (): Promise<void> => {
+    if (!config.bchnRpcUrl) return;
+    if (Date.now() - difficultyFetchedAtMs < config.difficultyRefreshMs) return;
+    try {
+      const sample = await fetchBchnDifficultySample({
+        url: config.bchnRpcUrl,
+        username: config.bchnRpcUser ?? undefined,
+        password: config.bchnRpcPassword ?? undefined,
+      });
+      difficultyReference = impliedBchUsdFromDifficulty(sample, config.difficultyUsdPerMwh);
+      difficultyFetchedAtMs = Date.now();
+    } catch (error) {
+      // Reference is advisory: keep the last value and keep signing.
+      lastError = `Difficulty reference: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  };
+
+  /** Refuse to sign if any relay already has a higher message sequence under our key. */
+  const checkPublishedSequences = async (): Promise<void> => {
+    if (!signer || config.sequenceCheckUrls.length === 0) return;
+    let highest = 0;
+    for (const base of config.sequenceCheckUrls) {
+      try {
+        const res = await fetch(
+          `${base}/api/v1/oracleMessages?publicKey=${signer.publicKeyHex}&count=1`,
+          { signal: AbortSignal.timeout(5_000) },
+        );
+        if (!res.ok) continue;
+        const data = (await res.json()) as { oracleMessages?: RelayOracleMessage[] };
+        const m = data.oracleMessages?.[0];
+        if (!m) continue;
+        const msg = hexToBin(m.message);
+        const ok = await OracleData.verifyMessageSignature(
+          msg,
+          hexToBin(m.signature),
+          hexToBin(signer.publicKeyHex),
+        );
+        if (!ok) continue;
+        const parsed = await OracleData.parseOracleMessage(msg);
+        highest = Math.max(highest, parsed.messageSequence);
+      } catch {
+        // Unreachable relay: nothing to compare against.
+      }
+    }
+    signer.assertNotBehind(highest);
+  };
 
   const persistRelayCache = async (): Promise<void> => {
     if (!relayCachePath) return;
@@ -147,14 +264,30 @@ export async function createOptnOracleApp(
   };
 
   const pollOnce = async (): Promise<void> => {
-    if (signer) {
+    if (signer && !signer.halted) {
+      await refreshDifficultyReference();
       try {
-        const spotPrice = await spotFetcher();
-        await signer.signPrice(spotPrice);
+        const latest = signer.getLatestPrice();
+        const result = await priceSource({
+          lastSignedPriceUsd:
+            latest?.priceValue !== undefined
+              ? latest.priceValue / config.attestationScaling
+              : null,
+          difficultyReferenceUsd: difficultyReference?.usdPerBch ?? null,
+        });
+        const priceUsd = typeof result === 'number' ? result : result.priceUsd;
+        if (typeof result !== 'number') {
+          const { accepted, ...rest } = result;
+          lastBasket = { ...rest, acceptedSources: accepted.map((a) => a.source) };
+        }
+        await signer.signPrice(priceUsd);
         lastSignerTickMs = Date.now();
+        lastSkippedReasons = [];
         lastError = null;
       } catch (error) {
+        // Skipping a tick is safe; signing a bad price is not reversible.
         lastError = error instanceof Error ? error.message : String(error);
+        lastSkippedReasons = error instanceof BasketError ? error.rejected : [];
       }
     }
 
@@ -181,11 +314,23 @@ export async function createOptnOracleApp(
       service: 'optn-hedge-oracle',
       mode: config.mode,
       signerPublicKey: signer?.publicKeyHex ?? null,
+      signerHalted: signer?.halted ?? null,
+      endingTimestamp: config.endingTimestamp,
       upstreamRelayUrl: config.upstreamRelayUrl,
       cachedOracles: relayCache.size,
       lastSignerTickMs,
       lastUpstreamSyncMs,
       lastError,
+      lastBasket,
+      lastSkippedReasons,
+      difficultyReference: difficultyReference
+        ? {
+            usdPerBch: difficultyReference.usdPerBch,
+            mwhPerBch: difficultyReference.mwhPerBch,
+            usdPerMwh: difficultyReference.usdPerMwh,
+            height: difficultyReference.sample.height ?? null,
+          }
+        : null,
     });
   });
 
@@ -294,6 +439,7 @@ export async function createOptnOracleApp(
   let pollTimer: NodeJS.Timeout | null = null;
 
   const start = async (): Promise<void> => {
+    await checkPublishedSequences();
     await pollOnce();
     pollTimer = setInterval(() => {
       void pollOnce();
