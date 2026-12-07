@@ -219,8 +219,13 @@ export function TradePage({
               onChange={(e) => setOraclePublicKey(e.target.value)}
             >
               {oracles.map((o) => (
-                <option key={o.publicKey} value={o.publicKey}>
+                <option
+                  key={o.publicKey}
+                  value={o.publicKey}
+                  disabled={!o.openForNewContracts}
+                >
                   {o.pairLabel} — {o.unitName}
+                  {o.openForNewContracts ? '' : ' (oracle ending — closed)'}
                 </option>
               ))}
             </select>
@@ -290,7 +295,15 @@ export function TradePage({
               onChange={(e) => setDurationSeconds(Number(e.target.value))}
             >
               {DURATION_PRESETS.map((d) => (
-                <option key={d.seconds} value={d.seconds}>
+                <option
+                  key={d.seconds}
+                  value={d.seconds}
+                  disabled={
+                    selectedOracle !== undefined &&
+                    Date.now() / 1000 + d.seconds >
+                      selectedOracle.latestSafeMaturityTimestamp
+                  }
+                >
                   {d.label}
                 </option>
               ))}
@@ -433,10 +446,11 @@ export function TradePage({
                           </span>
                         </td>
                         <td className="mono">
-                          {(
-                            Number(o.estimatedTakerInputSatoshis) / 1e8
-                          ).toFixed(5)}{' '}
-                          BCH
+                          {o.estimatedTakerInputSatoshis === null
+                            ? '—'
+                            : `${(
+                                Number(o.estimatedTakerInputSatoshis) / 1e8
+                              ).toFixed(5)} BCH`}
                         </td>
                         <td className="mono">
                           {(o.durationInSeconds / 86_400).toFixed(1)}d

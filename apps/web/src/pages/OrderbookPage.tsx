@@ -168,8 +168,9 @@ export function OrderbookPage({
                       </span>
                     </td>
                     <td className="mono">
-                      {(Number(o.estimatedTakerInputSatoshis) / 1e8).toFixed(5)}{' '}
-                      BCH
+                      {o.estimatedTakerInputSatoshis === null
+                        ? '—'
+                        : `${(Number(o.estimatedTakerInputSatoshis) / 1e8).toFixed(5)} BCH`}
                     </td>
                     <td className="mono">
                       {o.lowLiquidationPriceMultiplier}x –{' '}
@@ -185,8 +186,9 @@ export function OrderbookPage({
                       bps
                     </td>
                     <td className="mono">
-                      {Number(o.estimatedTotalDevFeeSatoshis).toLocaleString()}{' '}
-                      sats
+                      {o.estimatedTotalDevFeeSatoshis === null
+                        ? '—'
+                        : `${Number(o.estimatedTotalDevFeeSatoshis).toLocaleString()} sats`}
                     </td>
                     <td style={{ display: 'flex', gap: 6 }}>
                       <button

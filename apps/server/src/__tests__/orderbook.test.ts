@@ -104,6 +104,7 @@ describe('P2P Orderbook + Real AnyHedge v0.12 Compilation + Multi-Output OPTN Fe
       anyhedgeService,
       feeConfig: TEST_FEE_CONFIG,
       oracleCatalog: [oracleEntry],
+      now: () => (startTs + 30) * 1000,
     });
     const watcher = new SettlementWatcher({
       store,

@@ -52,8 +52,9 @@ export class AnyHedgeService {
   async compileP2PContract(
     params: CompileP2PContractParams,
   ): Promise<MatchedContract> {
-    const isSimpleHedge =
-      params.mode === 'hedge' || params.highLiquidationPriceMultiplier >= 8;
+    // Must match computeContractEconomyFromCollateral(), which the UI and offer
+    // estimates use; inferring it from the multiplier made the two disagree.
+    const isSimpleHedge = params.mode === 'hedge';
 
     const creationParams: ContractCreationParameters = {
       takerSide: params.takerSide,
@@ -131,6 +132,18 @@ export class AnyHedgeService {
     } else {
       longRequired += rawMakerPremium;
       shortRequired -= rawMakerPremium;
+    }
+
+    // A large premium can leave the receiving side with nothing (or less than
+    // nothing) to put in; both sides must still fund a spendable input.
+    if (
+      shortRequired < ANYHEDGE_DUST_LIMIT ||
+      longRequired < ANYHEDGE_DUST_LIMIT
+    ) {
+      throw new Error(
+        `Maker premium of ${params.makerPremiumBps} bps leaves a side funding below the ` +
+          `${ANYHEDGE_DUST_LIMIT}-sat dust limit (short ${shortRequired}, long ${longRequired}).`,
+      );
     }
 
     return {

@@ -11,7 +11,9 @@ import {
   buildOptnHedgeFeeOutputs,
   computeContractEconomyFromCollateral,
   generatePayoutCurve,
+  getLatestSafeMaturityTimestamp,
   getOracleByPublicKey,
+  isOracleOpenForNewContracts,
   resolveActiveOptnHedgeRecipients,
   toAnyHedgeContractFees,
   type CreateOfferRequest,
@@ -124,6 +126,11 @@ export async function createOptnHedgeApp(
       oracles: ORACLE_CATALOG.map((entry) => ({
         ...entry,
         latestTick: ticks.get(entry.publicKey.toLowerCase()) ?? null,
+        openForNewContracts: isOracleOpenForNewContracts(
+          entry,
+          Math.floor(Date.now() / 1000),
+        ),
+        latestSafeMaturityTimestamp: getLatestSafeMaturityTimestamp(entry),
       })),
     });
   });
@@ -278,11 +285,17 @@ export async function createOptnHedgeApp(
   app.delete('/api/v1/offers/:id', async (req: Request, res: Response) => {
     try {
       const offerId = String(req.params.id ?? '');
-      const token =
+      const body = req.body as
+        | { cancelToken?: string; signature?: string }
+        | undefined;
+      const cancelToken =
         (req.headers['x-cancel-token'] as string | undefined) ??
-        (req.body as { cancelToken?: string } | undefined)?.cancelToken ??
+        body?.cancelToken ??
         '';
-      await orderbookService.cancelOffer(offerId, token);
+      const signature =
+        (req.headers['x-cancel-signature'] as string | undefined) ??
+        body?.signature;
+      await orderbookService.cancelOffer(offerId, { cancelToken, signature });
       res.json({ ok: true, offerId });
     } catch (error) {
       res.status(400).json({

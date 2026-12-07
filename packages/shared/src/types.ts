@@ -154,13 +154,14 @@ export interface P2POffer {
   matchedContractAddress?: string;
 }
 
+/** Estimates are null when no signed oracle price is available yet. */
 export interface EnrichedP2POffer extends P2POffer {
-  estimatedStartPrice: number;
-  estimatedHumanStartPrice: number;
-  estimatedNominalUnits: number;
-  estimatedMakerInputSatoshis: string;
-  estimatedTakerInputSatoshis: string;
-  estimatedTotalDevFeeSatoshis: string;
+  estimatedStartPrice: number | null;
+  estimatedHumanStartPrice: number | null;
+  estimatedNominalUnits: number | null;
+  estimatedMakerInputSatoshis: string | null;
+  estimatedTakerInputSatoshis: string | null;
+  estimatedTotalDevFeeSatoshis: string | null;
   devFeeOutputs: FeeOutputDto[];
 }
 

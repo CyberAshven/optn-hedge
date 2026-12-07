@@ -1,3 +1,5 @@
+import { hexToBin } from '@bitauth/libauth';
+import { OracleData } from '@generalprotocols/price-oracle';
 import {
   DEFAULT_ORACLE_RELAY_URL,
   ORACLE_CATALOG,
@@ -48,6 +50,45 @@ interface RelayOracleMessageDto {
   message: string;
   publicKey: string;
   signature: string;
+}
+
+/**
+ * Relays are untrusted mirrors: every message must carry a valid signature
+ * from the oracle key the caller asked for. Returns only verified messages.
+ */
+export async function filterVerifiedOracleMessages(
+  publicKey: string,
+  messages: ReadonlyArray<RelayOracleMessageDto>,
+): Promise<RelayOracleMessageDto[]> {
+  if (!/^(02|03)[0-9a-fA-F]{64}$/.test(publicKey.trim())) {
+    throw new Error(`Invalid oracle public key: ${publicKey}`);
+  }
+  const publicKeyBin = hexToBin(publicKey.trim());
+  const verified: RelayOracleMessageDto[] = [];
+  for (const item of messages) {
+    if (
+      typeof item?.message !== 'string' ||
+      typeof item?.signature !== 'string' ||
+      !/^[0-9a-fA-F]+$/.test(item.message) ||
+      !/^[0-9a-fA-F]{128}$/.test(item.signature)
+    ) {
+      continue;
+    }
+    let ok = false;
+    try {
+      ok = await OracleData.verifyMessageSignature(
+        hexToBin(item.message),
+        hexToBin(item.signature),
+        publicKeyBin,
+      );
+    } catch {
+      ok = false;
+    }
+    if (ok) {
+      verified.push({ ...item, publicKey: publicKey.trim().toLowerCase() });
+    }
+  }
+  return verified;
 }
 
 interface RelayOracleMessagesResponse {
@@ -151,7 +192,14 @@ export class OracleService {
         throw new Error(`Oracle relay HTTP ${res.status} (${baseUrl})`);
       }
       const data = (await res.json()) as RelayOracleMessagesResponse;
-      return data.oracleMessages ?? [];
+      const raw = data.oracleMessages ?? [];
+      const verified = await filterVerifiedOracleMessages(publicKey, raw);
+      if (raw.length > 0 && verified.length === 0) {
+        throw new Error(
+          `Oracle relay ${baseUrl} returned messages with invalid signatures for ${publicKey}`,
+        );
+      }
+      return verified;
     } finally {
       clearTimeout(timeout);
     }
@@ -224,6 +272,18 @@ export class OracleService {
 
     const latest = msgs[0];
     const parsed = parsePriceMessageHex(latest.message);
+    // The v0.12 payout path needs the message whose priceSequence is exactly one lower.
+    let previous: RelayOracleMessageDto | undefined;
+    if (msgs[1]) {
+      try {
+        const prevParsed = parsePriceMessageHex(msgs[1].message);
+        if (prevParsed.priceSequence === parsed.priceSequence - 1) {
+          previous = msgs[1];
+        }
+      } catch {
+        previous = undefined;
+      }
+    }
     const tick: OraclePriceTick = {
       publicKey: entry.publicKey,
       unitCode: entry.unitCode,
@@ -237,8 +297,8 @@ export class OracleService {
       humanPrice: parsed.priceValue / entry.attestationScaling,
       rawMessageHex: latest.message,
       signatureHex: latest.signature,
-      previousMessageHex: msgs[1]?.message,
-      previousSignatureHex: msgs[1]?.signature,
+      previousMessageHex: previous?.message,
+      previousSignatureHex: previous?.signature,
       fetchedAtMs: Date.now(),
     };
     this.seedTick(tick);

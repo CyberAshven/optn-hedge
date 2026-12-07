@@ -14,6 +14,10 @@ import type {
 
 export type OracleWithTick = OracleCatalogEntry & {
   latestTick: OraclePriceTick | null;
+  /** False once the oracle's end date is too close for any new contract. */
+  openForNewContracts: boolean;
+  /** Latest maturity (unix seconds) that can still settle against this oracle. */
+  latestSafeMaturityTimestamp: number;
 };
 
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {

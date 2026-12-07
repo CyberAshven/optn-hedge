@@ -1,8 +1,15 @@
 import crypto from 'node:crypto';
-import { cashAddressToLockingBytecode } from '@bitauth/libauth';
+import {
+  cashAddressToLockingBytecode,
+  hexToBin,
+  secp256k1,
+  sha256,
+  utf8ToBin,
+} from '@bitauth/libauth';
 import {
   DEFAULT_ESTIMATED_MINER_FEE_SATS,
   ORACLE_CATALOG,
+  assertMaturityBeforeOracleEnding,
   buildOptnHedgeFeeOutputs,
   computeContractEconomyFromCollateral,
   toAnyHedgeContractFees,
@@ -47,6 +54,34 @@ export function validateCompressedPubkey(pubkeyHex: string): string {
   return clean;
 }
 
+/** Message a maker signs (with makerMutualRedeemPublicKey) to cancel an offer. */
+export function offerCancelMessage(offerId: string): string {
+  return `OPTN-HEDGE-CANCEL-OFFER:${offerId}`;
+}
+
+/**
+ * Verifies a cancel signature over sha256(offerCancelMessage(offerId)).
+ * Accepts a 64-byte BCH Schnorr signature or a DER-encoded low-S ECDSA signature.
+ */
+export function verifyOfferCancelSignature(
+  offerId: string,
+  publicKeyHex: string,
+  signatureHex: string,
+): boolean {
+  const clean = signatureHex.trim();
+  if (!/^[0-9a-fA-F]+$/.test(clean) || clean.length % 2 !== 0) return false;
+  const digest = sha256.hash(utf8ToBin(offerCancelMessage(offerId)));
+  const pub = hexToBin(publicKeyHex);
+  const sig = hexToBin(clean);
+  if (sig.length === 64) {
+    return secp256k1.verifySignatureSchnorr(sig, pub, digest);
+  }
+  return secp256k1.verifySignatureDERLowS(sig, pub, digest);
+}
+
+/** Oracle ticks older than this many attestation periods are not used to open contracts. */
+export const MAX_START_TICK_AGE_PERIODS = 2;
+
 export class OrderbookService {
   private readonly store: StateStore;
   private readonly oracleService: OracleService;
@@ -55,6 +90,7 @@ export class OrderbookService {
   private readonly catalog: Map<string, OracleCatalogEntry>;
   private readonly onEvent?: (event: OrderbookEvent) => void;
   private readonly matchingLocks = new Set<string>();
+  private readonly now: () => number;
 
   constructor(args: {
     store: StateStore;
@@ -63,7 +99,10 @@ export class OrderbookService {
     feeConfig: OptnHedgeFeeConfig;
     oracleCatalog?: ReadonlyArray<OracleCatalogEntry>;
     onEvent?: (event: OrderbookEvent) => void;
+    /** Wall clock in milliseconds (injectable for tests). */
+    now?: () => number;
   }) {
+    this.now = args.now ?? Date.now;
     this.store = args.store;
     this.oracleService = args.oracleService;
     this.anyhedgeService = args.anyhedgeService;
@@ -94,9 +133,20 @@ export class OrderbookService {
     const offer = this.toPublicOffer(record);
     const entry = this.resolveOracle(offer.oraclePublicKey);
     const cached = this.oracleService.getCachedTick(offer.oraclePublicKey);
-    const startPrice =
-      cached?.priceValue ??
-      Math.max(100, Math.round(350 * entry.attestationScaling));
+    if (!cached) {
+      // No signed price yet: show the offer without invented estimates.
+      return {
+        ...offer,
+        estimatedStartPrice: null,
+        estimatedHumanStartPrice: null,
+        estimatedNominalUnits: null,
+        estimatedMakerInputSatoshis: null,
+        estimatedTakerInputSatoshis: null,
+        estimatedTotalDevFeeSatoshis: null,
+        devFeeOutputs: [],
+      };
+    }
+    const startPrice = cached.priceValue;
 
     const economy = computeContractEconomyFromCollateral({
       startPrice,
@@ -199,12 +249,19 @@ export class OrderbookService {
       throw new Error('makerPremiumBps must be between -500 and +500 bps.');
     }
 
-    const now = Date.now();
+    const now = this.now();
     const expiresInMs =
       Math.min(
         Math.max(req.expiresInSeconds ?? 86_400, 300),
         7 * 86_400,
       ) * 1000;
+
+    // The offer can be taken any time until it expires, so the latest possible
+    // maturity is expiry + duration; that must still be inside the oracle's life.
+    assertMaturityBeforeOracleEnding(
+      entry,
+      Math.floor((now + expiresInMs) / 1000) + Math.round(req.durationInSeconds),
+    );
 
     const record: StoredOfferRecord = {
       id: `optn_${crypto.randomUUID().slice(0, 12)}`,
@@ -220,7 +277,8 @@ export class OrderbookService {
       highLiquidationPriceMultiplier: req.highLiquidationPriceMultiplier,
       durationInSeconds: Math.round(req.durationInSeconds),
       makerPremiumBps,
-      enableMutualRedemption: req.enableMutualRedemption ?? true,
+      // Always on: mutual redemption is the only exit if the oracle stops signing.
+      enableMutualRedemption: true,
       status: 'open',
       createdAt: now,
       expiresAt: now + expiresInMs,
@@ -238,7 +296,7 @@ export class OrderbookService {
     takerSide?: 'short' | 'long';
     mode?: string;
   }): EnrichedP2POffer[] {
-    const now = Date.now();
+    const now = this.now();
     const records = this.store.getOffers().filter((o) => {
       if (o.status !== 'open') return false;
       if (o.expiresAt <= now) return false;
@@ -261,7 +319,14 @@ export class OrderbookService {
     return records.map((r) => this.enrichOffer(r));
   }
 
-  async cancelOffer(offerId: string, cancelToken: string): Promise<void> {
+  /**
+   * Cancel with either a maker signature over `offerCancelMessage(offerId)`
+   * (preferred) or the legacy bearer cancel token returned at creation.
+   */
+  async cancelOffer(
+    offerId: string,
+    auth: string | { cancelToken?: string; signature?: string },
+  ): Promise<void> {
     const record = this.store.getOffer(offerId);
     if (!record) {
       throw new Error(`Offer not found: ${offerId}`);
@@ -269,13 +334,27 @@ export class OrderbookService {
     if (record.status !== 'open') {
       throw new Error(`Offer ${offerId} is not open (${record.status}).`);
     }
-    const expected = Buffer.from(record.cancelToken, 'utf8');
-    const provided = Buffer.from(cancelToken || '', 'utf8');
-    if (
-      expected.length !== provided.length ||
-      !crypto.timingSafeEqual(expected, provided)
-    ) {
-      throw new Error('Invalid cancel token.');
+    const { cancelToken, signature } =
+      typeof auth === 'string' ? { cancelToken: auth, signature: undefined } : auth;
+    if (signature) {
+      if (
+        !verifyOfferCancelSignature(
+          offerId,
+          record.makerMutualRedeemPublicKey,
+          signature,
+        )
+      ) {
+        throw new Error('Invalid cancel signature.');
+      }
+    } else {
+      const expected = Buffer.from(record.cancelToken, 'utf8');
+      const provided = Buffer.from(cancelToken || '', 'utf8');
+      if (
+        expected.length !== provided.length ||
+        !crypto.timingSafeEqual(expected, provided)
+      ) {
+        throw new Error('Invalid cancel token.');
+      }
     }
     await this.store.saveOffer({ ...record, status: 'cancelled' });
     this.onEvent?.({ type: 'offer_cancelled', offerId });
@@ -297,7 +376,7 @@ export class OrderbookService {
       if (record.status !== 'open') {
         throw new Error(`Offer ${offerId} is already ${record.status}.`);
       }
-      if (record.expiresAt <= Date.now()) {
+      if (record.expiresAt <= this.now()) {
         await this.store.saveOffer({ ...record, status: 'expired' });
         throw new Error(`Offer ${offerId} has expired.`);
       }
@@ -308,9 +387,23 @@ export class OrderbookService {
       );
       const entry = this.resolveOracle(record.oraclePublicKey);
 
-      const tick =
-        this.oracleService.getCachedTick(entry.publicKey) ??
-        (await this.oracleService.getOrFetchLatestTick(entry.publicKey));
+      const tick = await this.oracleService.getOrFetchLatestTick(
+        entry.publicKey,
+      );
+      const nowSeconds = Math.floor(this.now() / 1000);
+      const maxAgeSeconds =
+        (MAX_START_TICK_AGE_PERIODS * entry.attestationPeriodMs) / 1000;
+      if (nowSeconds - tick.messageTimestamp > maxAgeSeconds) {
+        throw new Error(
+          `Latest ${entry.unitCode} oracle price is ${nowSeconds - tick.messageTimestamp}s old ` +
+            `(limit ${maxAgeSeconds}s); refusing to open a contract on a stale price.`,
+        );
+      }
+      if (tick.messageTimestamp - nowSeconds > 120) {
+        throw new Error(
+          `Latest ${entry.unitCode} oracle price is timestamped in the future; refusing to open a contract.`,
+        );
+      }
 
       const economy = computeContractEconomyFromCollateral({
         startPrice: tick.priceValue,
@@ -337,9 +430,9 @@ export class OrderbookService {
         ? takerPubkey
         : record.makerMutualRedeemPublicKey;
 
-      const maturityTimestamp = BigInt(
-        tick.messageTimestamp + record.durationInSeconds,
-      );
+      const maturitySeconds = tick.messageTimestamp + record.durationInSeconds;
+      assertMaturityBeforeOracleEnding(entry, maturitySeconds);
+      const maturityTimestamp = BigInt(maturitySeconds);
 
       const contract = await this.anyhedgeService.compileP2PContract({
         offerId: record.id,

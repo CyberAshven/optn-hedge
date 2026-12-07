@@ -181,3 +181,44 @@ export function getOracleByCode(unitCode: string): OracleCatalogEntry | undefine
   const normalized = unitCode.trim().toUpperCase();
   return ORACLE_CATALOG.find((o) => o.unitCode === normalized);
 }
+
+/**
+ * Time kept free between a contract's maturity and the oracle's committed
+ * `endingTimestamp`. AnyHedge v0.12 maturation needs the first price message
+ * signed on/after maturity, so the oracle must still be signing after it.
+ */
+export const ORACLE_ENDING_SAFETY_MARGIN_SECONDS = 3 * 86_400;
+
+/** Latest maturity timestamp (unix seconds) that can still settle via `payout`. */
+export function getLatestSafeMaturityTimestamp(
+  entry: Pick<OracleCatalogEntry, 'endingTimestamp'>,
+  marginSeconds: number = ORACLE_ENDING_SAFETY_MARGIN_SECONDS,
+): number {
+  return entry.endingTimestamp - marginSeconds;
+}
+
+export function assertMaturityBeforeOracleEnding(
+  entry: Pick<OracleCatalogEntry, 'endingTimestamp' | 'unitCode'>,
+  maturityTimestamp: number,
+  marginSeconds: number = ORACLE_ENDING_SAFETY_MARGIN_SECONDS,
+): void {
+  const latest = getLatestSafeMaturityTimestamp(entry, marginSeconds);
+  if (maturityTimestamp > latest) {
+    throw new Error(
+      `${entry.unitCode} oracle stops signing at ${new Date(entry.endingTimestamp * 1000).toISOString()}; ` +
+        `contract maturity must be on or before ${new Date(latest * 1000).toISOString()}.`,
+    );
+  }
+}
+
+/** True when a contract of `minimumDurationSeconds` started now could still settle. */
+export function isOracleOpenForNewContracts(
+  entry: Pick<OracleCatalogEntry, 'endingTimestamp' | 'minimumDurationInSeconds'>,
+  nowSeconds: number,
+  marginSeconds: number = ORACLE_ENDING_SAFETY_MARGIN_SECONDS,
+): boolean {
+  return (
+    nowSeconds + entry.minimumDurationInSeconds <=
+    getLatestSafeMaturityTimestamp(entry, marginSeconds)
+  );
+}
