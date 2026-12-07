@@ -7,12 +7,12 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import {
   DEFAULT_ESTIMATED_MINER_FEE_SATS,
   ANYHEDGE_DUST_LIMIT,
-  ORACLE_CATALOG,
   buildOptnHedgeFeeOutputs,
   computeContractEconomyFromCollateral,
   generatePayoutCurve,
+  buildOptnUsdOracleEntries,
+  buildOracleCatalog,
   getLatestSafeMaturityTimestamp,
-  getOracleByPublicKey,
   isOracleOpenForNewContracts,
   resolveActiveOptnHedgeRecipients,
   toAnyHedgeContractFees,
@@ -68,10 +68,27 @@ export async function createOptnHedgeApp(
     }
   };
 
+  if (config.optnOraclePublicKeys.length > 0 && !config.optnOracleEndingTimestamp) {
+    throw new Error('OPTN_ORACLE_PUBLIC_KEYS requires OPTN_ORACLE_ENDING_TIMESTAMP.');
+  }
+  const oracleCatalog = buildOracleCatalog(
+    config.optnOraclePublicKeys.length > 0
+      ? buildOptnUsdOracleEntries(
+          config.optnOraclePublicKeys,
+          config.optnOracleEndingTimestamp as number,
+        )
+      : [],
+  );
+  const optnKeys = new Set(config.optnOraclePublicKeys.map((k) => k.toLowerCase()));
+  const findOracle = (publicKey: string) =>
+    oracleCatalog.find((e) => e.publicKey.toLowerCase() === publicKey.trim().toLowerCase());
+
   const oracleService = new OracleService(
     {
       primaryUrl: config.primaryOracleRelayUrl,
+      backupUrl: config.backupOracleRelayUrl,
       fallbackUrl: config.fallbackOracleRelayUrl,
+      catalog: oracleCatalog,
     },
     (ticks) => {
       broadcast({
@@ -87,6 +104,7 @@ export async function createOptnHedgeApp(
     oracleService,
     anyhedgeService,
     feeConfig: config.feeConfig,
+    oracleCatalog,
     onEvent: (event: OrderbookEvent) => broadcast(event),
   });
   const settlementWatcher = new SettlementWatcher({
@@ -123,8 +141,10 @@ export async function createOptnHedgeApp(
     );
     res.json({
       oracleStatus: oracleService.getRelayStatus(),
-      oracles: ORACLE_CATALOG.map((entry) => ({
+      oracles: oracleCatalog.map((entry, priority) => ({
         ...entry,
+        priority,
+        operator: optnKeys.has(entry.publicKey.toLowerCase()) ? 'OPTN Labs' : 'General Protocols',
         latestTick: ticks.get(entry.publicKey.toLowerCase()) ?? null,
         openForNewContracts: isOracleOpenForNewContracts(
           entry,
@@ -152,7 +172,7 @@ export async function createOptnHedgeApp(
   app.post('/api/v1/simulate', async (req: Request, res: Response) => {
     try {
       const body = req.body as SimulationRequest;
-      const entry = getOracleByPublicKey(body.oraclePublicKey);
+      const entry = findOracle(body.oraclePublicKey);
       if (!entry) {
         res.status(400).json({ error: 'Unsupported oraclePublicKey.' });
         return;

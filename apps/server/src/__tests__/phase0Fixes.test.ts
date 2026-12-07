@@ -318,3 +318,77 @@ describe('relay signature verification', () => {
     expect(tick?.previousMessageHex).toBeUndefined();
   });
 });
+
+describe('oracle failover for new contracts: OPTN primary -> OPTN backup -> GP', () => {
+  const BACKUP = identity(31);
+  const GP = identity(41);
+
+  async function tickFor(id: ReturnType<typeof identity>, ts: number, seq: number, price: number) {
+    const msg = await OracleData.createPriceMessage(ts, seq, seq, price);
+    const sig = await OracleData.signMessage(msg, id.wif);
+    return {
+      publicKey: id.publicKeyHex,
+      unitCode: 'USD',
+      unitName: 'US Dollar',
+      pairLabel: 'BCH / USD',
+      attestationScaling: 100,
+      messageTimestamp: ts,
+      messageSequence: seq,
+      priceSequence: seq,
+      priceValue: price,
+      humanPrice: price / 100,
+      rawMessageHex: binToHex(msg),
+      signatureHex: binToHex(sig),
+      fetchedAtMs: Date.now(),
+    };
+  }
+
+  async function failoverSetup(fresh: { primary: boolean; backup: boolean; gp: boolean }) {
+    const now = START_TS + 30;
+    const staleTs = now - 10 * PERIOD_S;
+    const base = ORACLE_CATALOG[0];
+    const catalog: OracleCatalogEntry[] = [
+      { ...base, publicKey: ORACLE.publicKeyHex },
+      { ...base, publicKey: BACKUP.publicKeyHex },
+      { ...base, publicKey: GP.publicKeyHex },
+    ];
+    const store = new StateStore(':memory:');
+    await store.init();
+    const oracleService = new OracleService({ primaryUrl: null, fallbackUrl: null, catalog });
+    oracleService.seedTick(await tickFor(ORACLE, fresh.primary ? START_TS : staleTs, 100, 40_000));
+    oracleService.seedTick(await tickFor(BACKUP, fresh.backup ? START_TS : staleTs, 200, 40_100));
+    oracleService.seedTick(await tickFor(GP, fresh.gp ? START_TS : staleTs, 300, 40_200));
+    const orderbook = new OrderbookService({
+      store,
+      oracleService,
+      anyhedgeService: new AnyHedgeService(TEST_FEE_CONFIG),
+      feeConfig: TEST_FEE_CONFIG,
+      oracleCatalog: catalog,
+      now: () => now * 1000,
+    });
+    return orderbook;
+  }
+
+  it('uses OPTN primary when healthy', async () => {
+    const ob = await failoverSetup({ primary: true, backup: true, gp: true });
+    const { offer } = await ob.createOffer(hedgeOffer());
+    const c = await ob.takeOffer(offer.id, takeReq);
+    expect(c.oraclePublicKey).toBe(ORACLE.publicKeyHex);
+  });
+
+  it('falls back to OPTN backup, then GP, for new contracts', async () => {
+    const ob1 = await failoverSetup({ primary: false, backup: true, gp: true });
+    const o1 = await ob1.createOffer(hedgeOffer());
+    expect((await ob1.takeOffer(o1.offer.id, takeReq)).oraclePublicKey).toBe(BACKUP.publicKeyHex);
+
+    const ob2 = await failoverSetup({ primary: false, backup: false, gp: true });
+    const o2 = await ob2.createOffer(hedgeOffer());
+    expect((await ob2.takeOffer(o2.offer.id, takeReq)).oraclePublicKey).toBe(GP.publicKeyHex);
+  });
+
+  it('refuses when no oracle of the unit has a fresh price', async () => {
+    const ob = await failoverSetup({ primary: false, backup: false, gp: false });
+    const { offer } = await ob.createOffer(hedgeOffer());
+    await expect(ob.takeOffer(offer.id, takeReq)).rejects.toThrow(/No USD oracle can open/);
+  });
+});

@@ -172,6 +172,38 @@ export const ORACLE_CATALOG: ReadonlyArray<OracleCatalogEntry> = [
 
 export const USD_ORACLE_PUBLIC_KEY = ORACLE_CATALOG[0].publicKey;
 
+/**
+ * Catalog entries for OPTN-operated BCH/USD oracles, in priority order
+ * (primary first, then backups). Each key must be a separate signer: two
+ * signers sharing one key could sign two prices under one sequence.
+ */
+export function buildOptnUsdOracleEntries(
+  publicKeys: ReadonlyArray<string>,
+  endingTimestamp: number,
+): OracleCatalogEntry[] {
+  const template = ORACLE_CATALOG.find((o) => o.unitCode === 'USD');
+  if (!template) throw new Error('USD oracle template missing from catalog');
+  const seen = new Set(ORACLE_CATALOG.map((o) => o.publicKey.toLowerCase()));
+  return publicKeys.map((raw) => {
+    const publicKey = raw.trim().toLowerCase();
+    if (!/^(02|03)[0-9a-f]{64}$/.test(publicKey)) {
+      throw new Error(`Invalid OPTN oracle public key: ${raw}`);
+    }
+    if (seen.has(publicKey)) {
+      throw new Error(`Duplicate oracle public key: ${raw}`);
+    }
+    seen.add(publicKey);
+    return { ...template, publicKey, endingTimestamp };
+  });
+}
+
+/** Oracle priority for new contracts: OPTN keys first, GP's public catalog last. */
+export function buildOracleCatalog(
+  optnEntries: ReadonlyArray<OracleCatalogEntry>,
+): OracleCatalogEntry[] {
+  return [...optnEntries, ...ORACLE_CATALOG];
+}
+
 export function getOracleByPublicKey(publicKey: string): OracleCatalogEntry | undefined {
   const normalized = publicKey.trim().toLowerCase();
   return ORACLE_CATALOG.find((o) => o.publicKey.toLowerCase() === normalized);

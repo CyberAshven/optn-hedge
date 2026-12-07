@@ -180,8 +180,9 @@ Oracles cannot be made trustless; the goal is to make oracle risk **bounded, dis
 - **Difficulty reference** (`difficultyReference.ts`): bitcoincashautist's model with the two formula errors in the post corrected and the Jan 2026 ASIC curve (L=700, k=8e-9, x0=2013379200). It reads difficulty and reward from a BCHN node: `USD/BCH = difficulty × 4295032833 / reward / (GH/J × 1e9) / 3.6e9 × USD per MWh`. Live check on 2026-12-07: ~$198 vs a market of ~$188 at $100/MWh. It measures BCH in **energy**, not dollars, and is only good to ~0.5x–3x (miners move between BTC and BCH; ASERT lags), so it is a **0.25x–4x sanity band**, never a settlement price.
 - **Signer safety** (`signer.ts`). AnyHedge v0.12 accepts *any* two validly signed messages with consecutive price sequences, so two different messages under one sequence would let a trader choose the payout. Fixed: one signing operation at a time; state fsynced before a message becomes visible; halt on a failed write; refuse to start without a state file (unless explicitly a new key) or with another key's state; refuse to start if a relay holds a higher sequence; halt if the clock runs > 120 s behind the last signed timestamp. Metadata now follows the spec: −5 ENDING_TIMESTAMP (required), −6 scaling, −7 period. Previously scaling and period were sent as −53/−54, which the spec defines as source unit names.
 
+**Oracle failover for new contracts (implemented):** priority is OPTN primary key → OPTN backup key (a separate signer instance on another host with its own key) → GP's public oracle. When an offer is taken, the server uses the first oracle of the offer's unit with a fresh, signature-checked price whose ending date leaves room for the contract, and locks the contract to that key. Config: `OPTN_ORACLE_PUBLIC_KEYS`, `OPTN_ORACLE_ENDING_TIMESTAMP`, `BACKUP_ORACLE_RELAY_URL`.
+
 Not done yet:
-- The server's oracle catalog entry for the OPTN key, and "pick the healthy oracle" selection for new contracts.
 - A cross-oracle start-price check.
 - Outage backfill by linear interpolation, plus spec notification messages.
 - Threshold signing (§6.3).

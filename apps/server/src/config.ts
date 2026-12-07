@@ -12,8 +12,13 @@ export interface ServerConfig {
   serveWebDist: boolean;
   /** Optional self-hosted OPTN Price Oracle URL tried first. */
   primaryOracleRelayUrl: string | null;
+  /** OPTN backup oracle relay, tried after primary and before the GP fallback. */
+  backupOracleRelayUrl: string | null;
   /** Automatic fallback Price Oracle relay URL when primary is unset or unreachable. */
   fallbackOracleRelayUrl: string | null;
+  /** OPTN BCH/USD oracle keys in priority order (primary, backup...). */
+  optnOraclePublicKeys: string[];
+  optnOracleEndingTimestamp: number | null;
   oraclePollMs: number;
   settlementPollMs: number;
   settlementAutoBroadcast: boolean;
@@ -67,6 +72,13 @@ export function loadServerConfig(): ServerConfig {
     dataDir,
     serveWebDist,
     primaryOracleRelayUrl,
+    backupOracleRelayUrl: normalizeOptionalUrl(process.env.BACKUP_ORACLE_RELAY_URL),
+    optnOraclePublicKeys: (process.env.OPTN_ORACLE_PUBLIC_KEYS ?? '')
+      .split(',')
+      .map((k) => k.trim())
+      .filter(Boolean),
+    optnOracleEndingTimestamp:
+      Number.parseInt(process.env.OPTN_ORACLE_ENDING_TIMESTAMP ?? '', 10) || null,
     fallbackOracleRelayUrl,
     oraclePollMs,
     settlementPollMs,

@@ -98,10 +98,14 @@ interface RelayOracleMessagesResponse {
 export interface OracleRelayOptions {
   /** Self-hosted OPTN Price Oracle URL tried first when configured. */
   primaryUrl?: string | null;
+  /** OPTN backup oracle relay, tried after primary and before fallback. */
+  backupUrl?: string | null;
   /** Automatic fallback relay URL used whenever primary is unset or unreachable. */
   fallbackUrl?: string | null;
   /** Per-request timeout in milliseconds (default 5000ms). */
   timeoutMs?: number;
+  /** Oracles to poll, in priority order (default: GP catalog). */
+  catalog?: ReadonlyArray<OracleCatalogEntry>;
 }
 
 function normalizeUrl(url: string | null | undefined): string | null {
@@ -113,12 +117,14 @@ function normalizeUrl(url: string | null | undefined): string | null {
 export class OracleService {
   private readonly primaryUrl: string | null;
   private readonly fallbackUrl: string | null;
+  private readonly backupUrl: string | null;
   private readonly timeoutMs: number;
   private readonly cache = new Map<string, OraclePriceTick>();
+  private readonly catalog: ReadonlyArray<OracleCatalogEntry>;
   private pollTimer: NodeJS.Timeout | null = null;
   private onUpdate?: (ticks: OraclePriceTick[]) => void;
 
-  private activeSource: 'primary' | 'fallback' | 'none' = 'none';
+  private activeSource: 'primary' | 'backup' | 'fallback' | 'none' = 'none';
   private primaryHealthy = false;
   private fallbackHealthy = false;
   private lastFailoverAt: number | null = null;
@@ -144,6 +150,10 @@ export class OracleService {
       );
       this.timeoutMs = relayConfig.timeoutMs ?? 5_000;
     }
+    this.catalog =
+      (typeof relayConfig === 'string' ? undefined : relayConfig.catalog) ?? ORACLE_CATALOG;
+    this.backupUrl =
+      typeof relayConfig === 'string' ? null : normalizeUrl(relayConfig.backupUrl);
     this.onUpdate = onUpdate;
   }
 
@@ -231,6 +241,22 @@ export class OracleService {
       this.primaryHealthy = false;
     }
 
+    // OPTN backup oracle host: serves the backup key (and mirrors), tried before GP.
+    if (this.backupUrl) {
+      try {
+        const messages = await this.fetchFromRelay(this.backupUrl, publicKey, count);
+        if (messages.length > 0) {
+          this.activeSource = 'backup';
+          if (primaryErr) this.lastFailoverAt = Date.now();
+          this.lastError = primaryErr;
+          return messages;
+        }
+      } catch (error) {
+        const backupErr = error instanceof Error ? error.message : String(error);
+        primaryErr = primaryErr ? `${primaryErr}; backup: ${backupErr}` : backupErr;
+      }
+    }
+
     if (this.fallbackUrl) {
       try {
         const messages = await this.fetchFromRelay(
@@ -310,7 +336,9 @@ export class OracleService {
     if (cached && Date.now() - cached.fetchedAtMs < 20_000) {
       return cached;
     }
-    const entry = getOracleByPublicKey(publicKey);
+    const entry =
+      this.catalog.find((e) => e.publicKey.toLowerCase() === publicKey.trim().toLowerCase()) ??
+      getOracleByPublicKey(publicKey);
     if (!entry) {
       if (cached) return cached;
       throw new Error(`Unsupported oracle public key: ${publicKey}`);
@@ -328,7 +356,7 @@ export class OracleService {
 
   async refreshAll(): Promise<OraclePriceTick[]> {
     const results = await Promise.allSettled(
-      ORACLE_CATALOG.map((entry) => this.fetchLatestTick(entry)),
+      this.catalog.map((entry) => this.fetchLatestTick(entry)),
     );
     const ticks: OraclePriceTick[] = [];
     for (const r of results) {

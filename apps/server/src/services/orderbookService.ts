@@ -18,6 +18,7 @@ import {
   type MatchedContract,
   type OptnHedgeFeeConfig,
   type OracleCatalogEntry,
+  type OraclePriceTick,
   type P2POffer,
   type RegisterFundingRequest,
   type TakeOfferRequest,
@@ -385,25 +386,10 @@ export class OrderbookService {
       const takerPubkey = validateCompressedPubkey(
         req.takerMutualRedeemPublicKey,
       );
-      const entry = this.resolveOracle(record.oraclePublicKey);
-
-      const tick = await this.oracleService.getOrFetchLatestTick(
-        entry.publicKey,
+      const { entry, tick } = await this.selectStartOracle(
+        record.oraclePublicKey,
+        record.durationInSeconds,
       );
-      const nowSeconds = Math.floor(this.now() / 1000);
-      const maxAgeSeconds =
-        (MAX_START_TICK_AGE_PERIODS * entry.attestationPeriodMs) / 1000;
-      if (nowSeconds - tick.messageTimestamp > maxAgeSeconds) {
-        throw new Error(
-          `Latest ${entry.unitCode} oracle price is ${nowSeconds - tick.messageTimestamp}s old ` +
-            `(limit ${maxAgeSeconds}s); refusing to open a contract on a stale price.`,
-        );
-      }
-      if (tick.messageTimestamp - nowSeconds > 120) {
-        throw new Error(
-          `Latest ${entry.unitCode} oracle price is timestamped in the future; refusing to open a contract.`,
-        );
-      }
 
       const economy = computeContractEconomyFromCollateral({
         startPrice: tick.priceValue,
@@ -431,7 +417,6 @@ export class OrderbookService {
         : record.makerMutualRedeemPublicKey;
 
       const maturitySeconds = tick.messageTimestamp + record.durationInSeconds;
-      assertMaturityBeforeOracleEnding(entry, maturitySeconds);
       const maturityTimestamp = BigInt(maturitySeconds);
 
       const contract = await this.anyhedgeService.compileP2PContract({
@@ -473,6 +458,45 @@ export class OrderbookService {
     } finally {
       this.matchingLocks.delete(offerId);
     }
+  }
+
+  /**
+   * Oracle failover for NEW contracts. Candidates are every catalog oracle with
+   * the offer's unit, in catalog priority order (OPTN primary, OPTN backup,
+   * then GP). The first with a fresh signed price whose ending date leaves room
+   * for this contract is used, and the contract is locked to that key.
+   */
+  async selectStartOracle(
+    offerOraclePublicKey: string,
+    durationInSeconds: number,
+  ): Promise<{ entry: OracleCatalogEntry; tick: OraclePriceTick }> {
+    const unitCode = this.resolveOracle(offerOraclePublicKey).unitCode;
+    const candidates = [...this.catalog.values()].filter((e) => e.unitCode === unitCode);
+    const nowSeconds = Math.floor(this.now() / 1000);
+    const failures: string[] = [];
+    for (const entry of candidates) {
+      const label = `${entry.unitCode} oracle ${entry.publicKey.slice(0, 10)}…`;
+      try {
+        const tick = await this.oracleService.getOrFetchLatestTick(entry.publicKey);
+        const maxAgeSeconds = (MAX_START_TICK_AGE_PERIODS * entry.attestationPeriodMs) / 1000;
+        const age = nowSeconds - tick.messageTimestamp;
+        if (age > maxAgeSeconds) {
+          failures.push(`${label}: price is ${age}s old (limit ${maxAgeSeconds}s)`);
+          continue;
+        }
+        if (-age > 120) {
+          failures.push(`${label}: price is timestamped in the future`);
+          continue;
+        }
+        assertMaturityBeforeOracleEnding(entry, tick.messageTimestamp + durationInSeconds);
+        return { entry, tick };
+      } catch (error) {
+        failures.push(`${label}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    throw new Error(
+      `No ${unitCode} oracle can open this contract; refusing to open on a stale price. ${failures.join('; ')}`,
+    );
   }
 
   listContracts(): MatchedContract[] {

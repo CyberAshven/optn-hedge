@@ -26,7 +26,7 @@ export interface OracleCatalogEntry {
 export interface OracleRelayStatusDto {
   primaryUrl: string | null;
   fallbackUrl: string | null;
-  activeSource: 'primary' | 'fallback' | 'none';
+  activeSource: 'primary' | 'backup' | 'fallback' | 'none';
   primaryHealthy: boolean;
   fallbackHealthy: boolean;
   lastFailoverAt: number | null;
