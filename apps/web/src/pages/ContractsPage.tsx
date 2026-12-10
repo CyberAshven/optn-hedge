@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import type { MatchedContract } from '@optn-hedge/shared';
+import { expectedContractOutputSatoshis, type MatchedContract } from '@optn-hedge/shared';
 import { api } from '../api';
 import { FeeBreakdown } from '../components/FeeBreakdown';
 
@@ -24,7 +24,6 @@ export function ContractsPage({
 
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [txIdInput, setTxIdInput] = useState('');
-  const [voutInput, setVoutInput] = useState('0');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -51,11 +50,11 @@ export function ContractsPage({
     try {
       const res = await api.registerFunding(selected.contractAddress, {
         fundingTxId: txIdInput.trim(),
-        fundingOutputIndex: Number.parseInt(voutInput, 10) || 0,
-        fundingSatoshis: selected.payoutSats,
+        fundingOutputIndex: 0,
+        fundingSatoshis: expectedContractOutputSatoshis(selected).toString(),
       });
       onContractUpdated(res.contract);
-      setMsg('Funding TXID recorded! Self-hosted Settlement Watcher is now tracking this contract.');
+      setMsg('Funding confirmed on-chain. The settlement watcher is now tracking this contract.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Funding registration failed');
     } finally {
@@ -71,14 +70,41 @@ export function ContractsPage({
     try {
       const res = await api.checkSettlement(selected.contractAddress);
       onContractUpdated(res.contract);
-      const ev = res.contract.settlementEvaluation;
-      setMsg(
-        ev?.ready
-          ? `Settlement Triggered (${ev.reason}): Short=${ev.shortPayoutSatoshis} sats, Long=${ev.longPayoutSatoshis} sats.`
-          : `Checked live oracle (${ev?.oraclePriceValue}): contract remains active inside boundaries.`,
-      );
+      const c = res.contract;
+      const ev = c.settlementEvaluation;
+      if (c.status === 'settled') {
+        setMsg(`Settled (${c.settlementType}) in transaction ${c.settlementTxId}.`);
+      } else if (ev?.ready) {
+        setMsg(
+          `Ready to settle (${ev.reason}): short ${ev.shortPayoutSatoshis} sats, long ${ev.longPayoutSatoshis} sats.`,
+        );
+      } else if (c.status === 'awaiting_funding') {
+        setMsg('Funding transaction not found on-chain yet.');
+      } else {
+        setMsg('No settlement price yet: the contract is still open.');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Settlement check failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSettle = async () => {
+    if (!selected) return;
+    setBusy(true);
+    setError(null);
+    setMsg(null);
+    try {
+      const res = await api.settle(selected.contractAddress);
+      onContractUpdated(res.contract);
+      if (res.contract.status === 'settled') {
+        setMsg(`Settlement broadcast: ${res.contract.settlementTxId}`);
+      } else {
+        setError(res.contract.settlementError ?? 'Settlement was not broadcast.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Settlement failed');
     } finally {
       setBusy(false);
     }
@@ -246,34 +272,38 @@ export function ContractsPage({
                     marginTop: 0,
                   }}
                 >
-                  Once both peers collaboratively fund{' '}
+                  Once both peers fund{' '}
                   <span className="mono">{selected.contractAddress}</span>,
-                  submit the funding TXID so OPTN&apos;s self-hosted watcher
-                  tracks liquidation and maturation.
+                  the watcher finds the funding transaction on-chain, checks
+                  the exact amounts, and settles the contract automatically at
+                  liquidation or maturity.
                 </p>
 
-                <div className="grid-2">
-                  <div className="field" style={{ marginTop: 0 }}>
-                    <label htmlFor="funding-txid">Funding TXID (64 hex)</label>
-                    <input
-                      id="funding-txid"
-                      className="input mono"
-                      value={txIdInput}
-                      onChange={(e) => setTxIdInput(e.target.value)}
-                      placeholder="64-character hex transaction id"
-                    />
-                  </div>
-                  <div className="field" style={{ marginTop: 0 }}>
-                    <label htmlFor="funding-vout">Contract Output Index</label>
-                    <input
-                      id="funding-vout"
-                      className="input mono"
-                      value={voutInput}
-                      onChange={(e) => setVoutInput(e.target.value)}
-                    />
-                  </div>
+                <div className="field" style={{ marginTop: 0 }}>
+                  <label htmlFor="funding-txid">Funding TXID (optional)</label>
+                  <input
+                    id="funding-txid"
+                    className="input mono"
+                    value={txIdInput}
+                    onChange={(e) => setTxIdInput(e.target.value)}
+                    placeholder="Leave empty to search the contract address"
+                  />
                 </div>
 
+                {selected.fundingIssue && selected.status === 'awaiting_funding' && (
+                  <div className="alert alert-error">{selected.fundingIssue}</div>
+                )}
+                {selected.settlementError && selected.status !== 'settled' && (
+                  <div className="alert alert-error">{selected.settlementError}</div>
+                )}
+                {selected.status === 'settled' && selected.settlementTxId && (
+                  <div className="alert alert-success">
+                    Settled ({selected.settlementType}):{' '}
+                    <span className="mono" style={{ wordBreak: 'break-all' }}>
+                      {selected.settlementTxId}
+                    </span>
+                  </div>
+                )}
                 {error && <div className="alert alert-error">{error}</div>}
                 {msg && <div className="alert alert-success">{msg}</div>}
 
@@ -284,7 +314,7 @@ export function ContractsPage({
                     disabled={busy}
                     onClick={handleRegisterFunding}
                   >
-                    Register Funding TXID
+                    Verify Funding
                   </button>
                   <button
                     type="button"
@@ -292,8 +322,18 @@ export function ContractsPage({
                     disabled={busy}
                     onClick={handleCheckSettlement}
                   >
-                    Check Live Settlement Trigger
+                    Check Settlement
                   </button>
+                  {selected.status === 'settlement_ready' && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={busy}
+                      onClick={handleSettle}
+                    >
+                      Broadcast Settlement
+                    </button>
+                  )}
                 </div>
               </div>
             </div>

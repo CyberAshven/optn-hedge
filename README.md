@@ -8,6 +8,9 @@ Non-custodial, peer-to-peer derivatives for **Bitcoin Cash**. Open hedged positi
 - **100% Self-Contained Repository:** All AnyHedge v0.12 contracts, SDKs, PriceOracle libraries, whitepaper, and audit PDFs are vendored inside `vendor/` and `docs/archive/` so OPTN Hedge builds and runs with zero dependency on external repositories.
 - **100% Local Settlement Fee Schedule:** Duration-based settlement fees (`~0.04%` at 2h up to `~1.11%` at 180d, configurable via `.env`) are computed locally with zero external fee-estimation API calls and split across configured payout recipients on-chain.
 - **Primary → Fallback Price Oracle Redundancy:** Includes a self-hosted Price Oracle service (`apps/oracle`) supporting both persistent relay mirroring and independent Schnorr price signing. `apps/server` automatically tries `PRIMARY_ORACLE_RELAY_URL` first, fails over to `FALLBACK_ORACLE_RELAY_URL` if primary is unset or unreachable, and recovers automatically when primary returns.
+- **On-Chain Funding Checks and Automatic Settlement:** The settlement watcher finds each contract's funding transaction through Fulcrum/Electrum, checks the exact contract amount and every fee output, then scans signed oracle prices in order and broadcasts the liquidation or maturity payout itself. Contracts closed some other way (for example by both traders agreeing to an early close) are detected and marked settled.
+- **Settle Without OPTN:** `npm --workspace @optn-hedge/server run settle -- /abs/path/contract.json --broadcast` settles a contract from its exported JSON using any Electrum server and oracle relay, so traders never depend on OPTN's server to get paid.
+- **Rust Matching Engine (`crates/optn-match`):** Deterministic batch auction for premium series, cleared once per oracle price update. Anyone can re-run a published batch and get the same fills and hashes.
 
 ## Repository Structure
 
@@ -17,6 +20,7 @@ optn-hedge/
 ├── apps/server/              # Express 5 + WebSocket P2P orderbook, AnyHedge v0.12 compiler, settlement watcher
 ├── apps/oracle/              # Self-hosted OPTN Price Oracle (relay mirror + independent Schnorr signer)
 ├── apps/web/                 # React/Vite website + interactive Hedge/Long/Short dApp
+├── crates/optn-match/        # Rust matching engine (library + `optn-match` CLI) with JSON test vectors
 ├── vendor/                   # Vendored AnyHedge v0.12 contracts, SDKs, PriceOracle library, client & specs
 ├── docs/archive/             # AnyHedge Whitepaper PDF, Numerical Analysis Audit PDF, archived snapshots
 ├── MATCHING_ENGINE_PLAN.md   # Matching engine, no-LP liquidity model, oracle strategy, prior art
@@ -36,6 +40,7 @@ npm run check:vendor   # verifies all vendored dependencies resolve locally
 npm run build
 npm test
 npm run typecheck
+cargo test --locked     # Rust matching engine
 ```
 
 `prebuild` and `pretest` run `check:vendor` automatically so nothing drifts to external Git URLs.

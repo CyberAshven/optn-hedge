@@ -4,6 +4,7 @@ import path from 'node:path';
 import cors from 'cors';
 import express, { type Request, type Response } from 'express';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { AnyHedgeManager } from '@generalprotocols/anyhedge';
 import {
   DEFAULT_ESTIMATED_MINER_FEE_SATS,
   ANYHEDGE_DUST_LIMIT,
@@ -25,6 +26,10 @@ import {
 } from '@optn-hedge/shared';
 import { loadServerConfig, type ServerConfig } from './config.js';
 import { AnyHedgeService } from './services/anyhedgeService.js';
+import {
+  ElectrumChainClient,
+  createElectrumNetworkProvider,
+} from './services/chainClient.js';
 import { OracleService } from './services/oracleService.js';
 import {
   OrderbookService,
@@ -98,7 +103,13 @@ export async function createOptnHedgeApp(
       });
     },
   );
-  const anyhedgeService = new AnyHedgeService(config.feeConfig);
+  const networkProvider = config.electrumServers
+    ? createElectrumNetworkProvider(config.bchNetwork, config.electrumServers)
+    : null;
+  const anyhedgeService = new AnyHedgeService(
+    config.feeConfig,
+    new AnyHedgeManager(networkProvider ? { networkProvider } : {}),
+  );
   const orderbookService = new OrderbookService({
     store,
     oracleService,
@@ -111,6 +122,9 @@ export async function createOptnHedgeApp(
     store,
     oracleService,
     anyhedgeService,
+    chain: networkProvider ? new ElectrumChainClient(networkProvider) : null,
+    autoBroadcast: config.settlementAutoBroadcast,
+    fundingWatchMs: config.fundingWatchMs,
     onContractUpdated: (contract) =>
       broadcast({ type: 'contract_updated', contract }),
   });
@@ -129,6 +143,9 @@ export async function createOptnHedgeApp(
       oracleStatus: oracleService.getRelayStatus(),
       openOffers: orderbookService.listOpenOffers().length,
       contractsTracked: orderbookService.listContracts().length,
+      network: config.bchNetwork,
+      chainVerification: settlementWatcher.hasChain,
+      settlementAutoBroadcast: config.settlementAutoBroadcast,
     });
   });
 
@@ -357,10 +374,25 @@ export async function createOptnHedgeApp(
     '/api/v1/contracts/:address/funding',
     async (req: Request, res: Response) => {
       try {
-        const contract = await orderbookService.registerFunding(
-          String(req.params.address ?? ''),
-          req.body as RegisterFundingRequest,
-        );
+        const address = String(req.params.address ?? '');
+        const body = (req.body ?? {}) as Partial<RegisterFundingRequest>;
+        if (!settlementWatcher.hasChain) {
+          // Development only (ELECTRUM_SERVERS=none): funding is taken on trust.
+          const contract = await orderbookService.registerFunding(
+            address,
+            body as RegisterFundingRequest,
+          );
+          res.json({ contract });
+          return;
+        }
+        const contract = await settlementWatcher.verifyFunding(address, body.fundingTxId);
+        if (contract.status === 'awaiting_funding') {
+          res.status(409).json({
+            error: contract.fundingIssue ?? 'Funding transaction not found on-chain yet.',
+            contract,
+          });
+          return;
+        }
         res.json({ contract });
       } catch (error) {
         res.status(400).json({
@@ -387,6 +419,20 @@ export async function createOptnHedgeApp(
             error instanceof Error
               ? error.message
               : 'Settlement check failed.',
+        });
+      }
+    },
+  );
+
+  app.post(
+    '/api/v1/contracts/:address/settle',
+    async (req: Request, res: Response) => {
+      try {
+        const contract = await settlementWatcher.settle(String(req.params.address ?? ''));
+        res.status(contract.status === 'settled' ? 200 : 502).json({ contract });
+      } catch (error) {
+        res.status(400).json({
+          error: error instanceof Error ? error.message : 'Settlement failed.',
         });
       }
     },

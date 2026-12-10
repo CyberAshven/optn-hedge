@@ -1,4 +1,14 @@
-import { AnyHedgeManager, type ContractCreationParameters } from '@generalprotocols/anyhedge';
+import {
+  AnyHedgeManager,
+  addressToLockScript,
+  decodeExtendedJson,
+  encodeExtendedJson,
+  type ContractAutomatedPayout,
+  type ContractCreationParameters,
+  type ContractData,
+  type ContractParameters,
+  type ContractSettlementParameters,
+} from '@generalprotocols/anyhedge';
 import {
   ANYHEDGE_DUST_LIMIT,
   buildOptnHedgeFeeOutputs,
@@ -8,9 +18,10 @@ import {
   type FeeOutputDto,
   type MatchedContract,
   type OptnHedgeFeeConfig,
-  type OraclePriceTick,
   type SettlementEvaluation,
 } from '@optn-hedge/shared';
+import { expectedContractOutputSatoshis } from './fundingVerifier.js';
+import type { SettlementScanResult } from './settlementScanner.js';
 
 export interface CompileP2PContractParams {
   offerId: string;
@@ -183,77 +194,123 @@ export class AnyHedgeService {
       totalDevFeeSatoshis: totalDevFeeSatoshis.toString(),
       startingOracleMessage: params.startingOracleMessage,
       startingOracleSignature: params.startingOracleSignature,
+      contractDataJson: encodeExtendedJson(contractData),
       status: 'awaiting_funding',
       createdAt: Date.now(),
     };
   }
 
   /**
-   * Evaluate whether a funded contract has reached maturation or liquidation
-   * against a live signed PriceOracle tick using `calculateSettlementOutcome()`.
+   * Contract parameters exactly as compiled. Uses the stored ContractData when
+   * present; older records are rebuilt from their fields and payout addresses.
+   */
+  contractParametersFor(contract: MatchedContract): ContractParameters {
+    if (contract.contractDataJson) {
+      const data = decodeExtendedJson(contract.contractDataJson) as ContractData;
+      return data.parameters;
+    }
+    return {
+      oraclePublicKey: contract.oraclePublicKey,
+      lowLiquidationPrice: BigInt(contract.lowLiquidationPrice),
+      highLiquidationPrice: BigInt(contract.highLiquidationPrice),
+      startTimestamp: BigInt(contract.startTimestamp),
+      maturityTimestamp: BigInt(contract.maturityTimestamp),
+      nominalUnitsXSatsPerBch: BigInt(contract.nominalUnitsXSatsPerBch),
+      satsForNominalUnitsAtHighLiquidation: BigInt(
+        contract.satsForNominalUnitsAtHighLiquidation,
+      ),
+      payoutSats: BigInt(contract.payoutSats),
+      shortLockScript: addressToLockScript(contract.shortPayoutAddress),
+      longLockScript: addressToLockScript(contract.longPayoutAddress),
+      enableMutualRedemption: contract.enableMutualRedemption ? 1n : 0n,
+      shortMutualRedeemPublicKey: contract.shortMutualRedeemPublicKey,
+      longMutualRedeemPublicKey: contract.longMutualRedeemPublicKey,
+    };
+  }
+
+  /**
+   * Builds and broadcasts the covenant `payout` transaction for a funded
+   * contract using the settlement and previous oracle messages chosen by the
+   * settlement scan. The library re-checks every message rule before signing.
+   */
+  async settleContract(
+    contract: MatchedContract,
+    evaluation: SettlementEvaluation,
+  ): Promise<ContractAutomatedPayout> {
+    if (!evaluation.ready || evaluation.reason === 'pending') {
+      throw new Error('Contract is not ready to settle.');
+    }
+    if (
+      !contract.fundingTxId ||
+      contract.fundingOutputIndex === undefined ||
+      !contract.fundingSatoshis
+    ) {
+      throw new Error('Contract has no verified funding to settle.');
+    }
+    if (
+      !evaluation.settlementMessageHex ||
+      !evaluation.settlementSignatureHex ||
+      !evaluation.previousMessageHex ||
+      !evaluation.previousSignatureHex
+    ) {
+      throw new Error('Settlement evaluation is missing oracle messages.');
+    }
+
+    const contractParameters = this.contractParametersFor(contract);
+    const contractMetadata = contract.contractDataJson
+      ? (decodeExtendedJson(contract.contractDataJson) as ContractData).metadata
+      : ({} as ContractData['metadata']);
+    const settlementParameters: ContractSettlementParameters = {
+      oraclePublicKey: contract.oraclePublicKey,
+      settlementMessage: evaluation.settlementMessageHex,
+      settlementSignature: evaluation.settlementSignatureHex,
+      previousMessage: evaluation.previousMessageHex,
+      previousSignature: evaluation.previousSignatureHex,
+      contractFunding: {
+        fundingTransactionHash: contract.fundingTxId,
+        fundingOutputIndex: BigInt(contract.fundingOutputIndex),
+        fundingSatoshis: BigInt(contract.fundingSatoshis),
+      },
+      contractMetadata,
+      contractParameters,
+    };
+
+    return evaluation.reason === 'maturation'
+      ? this.manager.matureContractFunding(settlementParameters)
+      : this.manager.liquidateContractFunding(settlementParameters);
+  }
+
+  /**
+   * Turns a settlement scan into an evaluation with the exact payouts the
+   * covenant will enforce for the contract's funding amount.
    */
   async evaluateSettlement(
     contract: MatchedContract,
-    tick: OraclePriceTick,
+    scan: SettlementScanResult,
   ): Promise<SettlementEvaluation> {
-    const startTs = BigInt(contract.startTimestamp);
-    const maturityTs = BigInt(contract.maturityTimestamp);
-    const lowLiq = BigInt(contract.lowLiquidationPrice);
-    const highLiq = BigInt(contract.highLiquidationPrice);
-    const tickTs = BigInt(tick.messageTimestamp);
-    const tickPrice = BigInt(tick.priceValue);
-
-    const isMatured = tickTs >= maturityTs;
-    const isLiquidated =
-      tickTs >= startTs &&
-      tickTs < maturityTs &&
-      (tickPrice <= lowLiq || tickPrice >= highLiq);
-
-    if (!isMatured && !isLiquidated) {
-      return {
-        ready: false,
-        reason: 'pending',
-        checkedAtMs: Date.now(),
-        oraclePriceValue: tick.priceValue,
-        oracleTimestamp: tick.messageTimestamp,
-      };
+    if (scan.kind === 'none') {
+      return { ready: false, reason: 'pending', checkedAtMs: Date.now() };
     }
 
-    const fundingSats = BigInt(
-      contract.fundingSatoshis ?? contract.payoutSats,
-    );
+    const fundingSats = contract.fundingSatoshis
+      ? BigInt(contract.fundingSatoshis)
+      : expectedContractOutputSatoshis(contract);
     const outcome = await this.manager.calculateSettlementOutcome(
-      {
-        oraclePublicKey: contract.oraclePublicKey,
-        lowLiquidationPrice: lowLiq,
-        highLiquidationPrice: highLiq,
-        startTimestamp: startTs,
-        maturityTimestamp: maturityTs,
-        nominalUnitsXSatsPerBch: BigInt(contract.nominalUnitsXSatsPerBch),
-        satsForNominalUnitsAtHighLiquidation: BigInt(
-          contract.satsForNominalUnitsAtHighLiquidation,
-        ),
-        payoutSats: BigInt(contract.payoutSats),
-        shortLockScript: '',
-        longLockScript: '',
-        shortMutualRedeemPublicKey: contract.shortMutualRedeemPublicKey,
-        longMutualRedeemPublicKey: contract.longMutualRedeemPublicKey,
-        enableMutualRedemption: contract.enableMutualRedemption ? 1n : 0n,
-      },
+      this.contractParametersFor(contract),
       fundingSats,
-      tickPrice,
+      BigInt(scan.settlement.priceValue),
     );
 
     return {
       ready: true,
-      reason: isMatured ? 'maturation' : 'liquidation',
+      reason: scan.kind,
       checkedAtMs: Date.now(),
-      oraclePriceValue: tick.priceValue,
-      oracleTimestamp: tick.messageTimestamp,
-      settlementMessageHex: tick.rawMessageHex,
-      settlementSignatureHex: tick.signatureHex,
-      previousMessageHex: tick.previousMessageHex,
-      previousSignatureHex: tick.previousSignatureHex,
+      oraclePriceValue: scan.settlement.priceValue,
+      oracleTimestamp: scan.settlement.messageTimestamp,
+      settlementMessageHex: scan.settlement.messageHex,
+      settlementSignatureHex: scan.settlement.signatureHex,
+      previousMessageHex: scan.previous.messageHex,
+      previousSignatureHex: scan.previous.signatureHex,
       shortPayoutSatoshis: outcome.shortPayoutSatsSafe.toString(),
       longPayoutSatoshis: outcome.longPayoutSatsSafe.toString(),
     };

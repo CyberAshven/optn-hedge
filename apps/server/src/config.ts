@@ -1,4 +1,5 @@
 import path from 'node:path';
+import type { BchNetwork } from './services/chainClient.js';
 import {
   DEFAULT_ORACLE_RELAY_URL,
   resolveOptnHedgeFeeConfig,
@@ -22,7 +23,11 @@ export interface ServerConfig {
   oraclePollMs: number;
   settlementPollMs: number;
   settlementAutoBroadcast: boolean;
-  electrumServers: string[];
+  /** How long an unfunded contract keeps being polled for its funding tx. */
+  fundingWatchMs: number;
+  bchNetwork: BchNetwork;
+  /** `host:port[:scheme]` list; empty = CashScript defaults for the network; null = chain access disabled. */
+  electrumServers: string[] | null;
   docsArchiveDir: string;
   webDistDir: string;
   feeConfig: OptnHedgeFeeConfig;
@@ -51,15 +56,26 @@ export function loadServerConfig(): ServerConfig {
     Number.parseInt(process.env.ORACLE_POLL_MS ?? '30000', 10) || 30_000;
   const settlementPollMs =
     Number.parseInt(process.env.SETTLEMENT_POLL_MS ?? '60000', 10) || 60_000;
+  // Settlement is permissionless and the covenant fixes both payouts, so
+  // broadcasting is on unless explicitly disabled.
   const settlementAutoBroadcast =
-    process.env.SETTLEMENT_AUTO_BROADCAST === 'true';
-  const electrumServers = (
-    process.env.ELECTRUM_SERVERS ??
-    'fulcrum.greyh.at:50002,bch.imaginary.cash:50002'
-  )
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
+    process.env.SETTLEMENT_AUTO_BROADCAST !== 'false';
+  const fundingWatchMs =
+    Number.parseInt(process.env.FUNDING_WATCH_MS ?? '', 10) || 24 * 60 * 60 * 1000;
+  const networkEnv = (process.env.BCH_NETWORK ?? 'mainnet').trim().toLowerCase();
+  if (networkEnv !== 'mainnet' && networkEnv !== 'chipnet') {
+    throw new Error(`BCH_NETWORK must be mainnet or chipnet, got "${networkEnv}".`);
+  }
+  const bchNetwork: BchNetwork = networkEnv;
+  const electrumEnv = process.env.ELECTRUM_SERVERS?.trim();
+  const electrumServers =
+    electrumEnv === 'none'
+      ? null
+      : (electrumEnv ??
+          (bchNetwork === 'mainnet' ? 'fulcrum.greyh.at:50002,bch.imaginary.cash:50002' : ''))
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
 
   const repoRoot = path.resolve(
     path.dirname(new URL(import.meta.url).pathname),
@@ -83,6 +99,8 @@ export function loadServerConfig(): ServerConfig {
     oraclePollMs,
     settlementPollMs,
     settlementAutoBroadcast,
+    fundingWatchMs,
+    bchNetwork,
     electrumServers,
     docsArchiveDir: path.join(repoRoot, 'docs', 'archive'),
     webDistDir: path.join(repoRoot, 'apps', 'web', 'dist'),

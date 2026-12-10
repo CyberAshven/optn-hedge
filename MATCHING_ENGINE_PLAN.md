@@ -133,6 +133,8 @@ What OPTN explicitly will **not** do: run a house market maker, seed a pool with
 
 ### 5.2 Phases
 
+Status (2026-12-10, branch `build/phase1-settlement-match`): Phase 1 is implemented in `apps/server` (on-chain funding check, ordered oracle scan, automatic payout broadcast, external-spend detection, standalone `settle` command). The Phase 2 engine core is implemented in `crates/optn-match`; signed-order verification against Fulcrum and the server integration are still to do.
+
 | Phase | Deliverable | Depends on | Notes |
 | --- | --- | --- | --- |
 | **0** | Fixes above + series definitions + oracle-expiry guard | — | Small PRs, each with ±1 boundary tests |

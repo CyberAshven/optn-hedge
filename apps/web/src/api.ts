@@ -88,4 +88,9 @@ export const api = {
       `/api/v1/contracts/${encodeURIComponent(contractAddress)}/check-settlement`,
       { method: 'POST' },
     ),
+  settle: (contractAddress: string) =>
+    jsonFetch<{ contract: MatchedContract }>(
+      `/api/v1/contracts/${encodeURIComponent(contractAddress)}/settle`,
+      { method: 'POST' },
+    ),
 };

@@ -230,8 +230,22 @@ export interface MatchedContract {
   fundingTxId?: string;
   fundingOutputIndex?: number;
   fundingSatoshis?: string;
+  /** Set once the funding tx was checked on-chain (exact contract output + fee outputs). */
+  fundingVerifiedAtMs?: number;
+  /** Block height of the funding tx; 0 while unconfirmed. */
+  fundingHeight?: number;
+  /** Last reason an on-chain funding candidate was rejected. */
+  fundingIssue?: string;
+  /** Full AnyHedge ContractData in the library's extended-JSON encoding. */
+  contractDataJson?: string;
+  /** Oracle priceSequence the settlement scan resumes from. */
+  settlementScanSequence?: number;
   settlementEvaluation?: SettlementEvaluation;
   settlementTxId?: string;
+  /** `external`: the contract UTXO was spent by someone else (e.g. the counterparty). */
+  settlementType?: 'liquidation' | 'maturation' | 'external';
+  settlementError?: string;
+  settledAtMs?: number;
 }
 
 export interface RegisterFundingRequest {
