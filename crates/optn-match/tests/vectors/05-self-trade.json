@@ -1,0 +1,137 @@
+{
+  "name": "05-self-trade",
+  "input": {
+    "seriesId": "USD-HEDGE-7D",
+    "openOracleSequence": 100,
+    "clearingOracleSequence": 101,
+    "clearingOracleTimestamp": 1800000060,
+    "clearingOracleMessageHex": "3cd2496b6500000065000000c8af0000",
+    "previousClearingPremiumBps": null,
+    "orders": [
+      {
+        "id": "a1",
+        "seriesId": "USD-HEDGE-7D",
+        "side": "short",
+        "lots": 5,
+        "limitPremiumBps": 10,
+        "traderPubkey": "0252b89ba672e963d2bb19426c79acda7c056ac71026777f60d97f2392bc13e54b",
+        "receivedAtMs": 1800000030000,
+        "seq": 1,
+        "fundingOutpoints": [
+          "bbc6944cfdb0d937c12f775dd4117e2312cf11ee391fdce88aa70b1c8769f1f8:0"
+        ],
+        "signature": "1c51861c6845171c1b083f35c00a1ba66c26a7f59a5f77c9971caba45294d9b91c51861c6845171c1b083f35c00a1ba66c26a7f59a5f77c9971caba45294d9b9"
+      },
+      {
+        "id": "a2",
+        "seriesId": "USD-HEDGE-7D",
+        "side": "long",
+        "lots": 5,
+        "limitPremiumBps": 0,
+        "traderPubkey": "0252b89ba672e963d2bb19426c79acda7c056ac71026777f60d97f2392bc13e54b",
+        "receivedAtMs": 1800000030000,
+        "seq": 2,
+        "fundingOutpoints": [
+          "aa1bd8af25d7c52d7fb32cfc31eef72a9ba0090b21524f17701de65ade16e4d1:0"
+        ],
+        "signature": "f0a0bdacd39b259276f7d6f1dd94874887e7bc3d7caa820829d7e5064df1f51cf0a0bdacd39b259276f7d6f1dd94874887e7bc3d7caa820829d7e5064df1f51c"
+      },
+      {
+        "id": "a3",
+        "seriesId": "USD-HEDGE-7D",
+        "side": "short",
+        "lots": 5,
+        "limitPremiumBps": 10,
+        "traderPubkey": "0252b89ba672e963d2bb19426c79acda7c056ac71026777f60d97f2392bc13e54b",
+        "receivedAtMs": 1800000030000,
+        "seq": 3,
+        "fundingOutpoints": [
+          "77a5e80ad4f0012128dd387984bbaf04d31c4409268619505581401da2a8292d:0"
+        ],
+        "signature": "10e3f8ceb654d1b5ae82e8b576f8e596b48dfed5a0ffb1590f33e57b940eb6dd10e3f8ceb654d1b5ae82e8b576f8e596b48dfed5a0ffb1590f33e57b940eb6dd"
+      },
+      {
+        "id": "b1",
+        "seriesId": "USD-HEDGE-7D",
+        "side": "long",
+        "lots": 5,
+        "limitPremiumBps": 0,
+        "traderPubkey": "02c3c8a66d610f328260c51151def22f31899306d5baf3fd57b7d3c1dce5b4317b",
+        "receivedAtMs": 1800000030000,
+        "seq": 4,
+        "fundingOutpoints": [
+          "dda518521086bf821ef6a6ad501b2881652fe8bce6b7edf5438d08e1c9fca298:0"
+        ],
+        "signature": "6b8e8f403a5c6aca63cf79cdf220253bba51a48b85634e15b5c1106df3acd2fe6b8e8f403a5c6aca63cf79cdf220253bba51a48b85634e15b5c1106df3acd2fe"
+      },
+      {
+        "id": "c1",
+        "seriesId": "USD-HEDGE-7D",
+        "side": "long",
+        "lots": 3,
+        "limitPremiumBps": 0,
+        "traderPubkey": "02e95f2c14fcd716b40e149cb8c5e3e86ea5548d4095d9b813e8cf4ce28a0af432",
+        "receivedAtMs": 1800000030000,
+        "seq": 5,
+        "fundingOutpoints": [
+          "e5ee013e15dc93019053e69f7cfdc1cb1585b658e7a3310f20fc265b42541cde:0"
+        ],
+        "signature": "ba4a7b4c99f0d92f8cfef0cd8ff567685031761b35b3a6dfafea09a4349c86d2ba4a7b4c99f0d92f8cfef0cd8ff567685031761b35b3a6dfafea09a4349c86d2"
+      },
+      {
+        "id": "c2",
+        "seriesId": "USD-HEDGE-7D",
+        "side": "short",
+        "lots": 3,
+        "limitPremiumBps": 10,
+        "traderPubkey": "02e95f2c14fcd716b40e149cb8c5e3e86ea5548d4095d9b813e8cf4ce28a0af432",
+        "receivedAtMs": 1800000030000,
+        "seq": 6,
+        "fundingOutpoints": [
+          "0fd6ff7ce10ccdaa7c6d92e9bba0d10d7661a0bc0ba23ef8586b39974375f163:0"
+        ],
+        "signature": "e0233bfe392f74edecf2de1ac4a59b1a160a3366a666ae010c60596d094177d9e0233bfe392f74edecf2de1ac4a59b1a160a3366a666ae010c60596d094177d9"
+      }
+    ],
+    "cancels": []
+  },
+  "expected": {
+    "seriesId": "USD-HEDGE-7D",
+    "clearingOracleSequence": 101,
+    "clearingOracleMessageHex": "3cd2496b6500000065000000c8af0000",
+    "clearingPremiumBps": 0,
+    "matchedLots": 5,
+    "fills": [
+      {
+        "shortOrderId": "a1",
+        "longOrderId": "b1",
+        "shortTraderPubkey": "0252b89ba672e963d2bb19426c79acda7c056ac71026777f60d97f2392bc13e54b",
+        "longTraderPubkey": "02c3c8a66d610f328260c51151def22f31899306d5baf3fd57b7d3c1dce5b4317b",
+        "lots": 5,
+        "premiumBps": 0
+      }
+    ],
+    "remaining": [
+      {
+        "orderId": "c1",
+        "lots": 3
+      }
+    ],
+    "rejected": [
+      {
+        "orderId": "a2",
+        "reason": "selfTrade"
+      },
+      {
+        "orderId": "a3",
+        "reason": "selfTrade"
+      },
+      {
+        "orderId": "c2",
+        "reason": "selfTrade"
+      }
+    ],
+    "inputHash": "8c38739f41fde79429e9e3dd54522245c37fe0f5f4cee338ca8608764b16a396",
+    "resultHash": "a37b8cdd83e5163bdad9f36a7fbda0ae26e42c1b96717f484035d4ea4fc09c74"
+  }
+}
