@@ -1,7 +1,15 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { binToBase64, binToHex, decodePrivateKeyWif, secp256k1 } from '@bitauth/libauth';
+import {
+  binToBase64,
+  binToHex,
+  decodePrivateKeyWif,
+  encodeTransaction,
+  hexToBin,
+  secp256k1,
+  stringify,
+} from '@bitauth/libauth';
 import { AnyHedgeManager } from '@generalprotocols/anyhedge';
 import {
   ORACLE_CATALOG,
@@ -14,6 +22,7 @@ import {
   parseSeriesId,
   premiumSatoshis,
   SATS_PER_BCH,
+  buildProofTransaction,
   type EngineBatchInput,
   type EngineBatchResult,
   type OracleCatalogEntry,
@@ -21,6 +30,7 @@ import {
 } from '@optn-hedge/shared';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { AnyHedgeService } from '../services/anyhedgeService.js';
+import { addressToLockingBytecodeHex } from '../services/fundingVerifier.js';
 import { BatchAuctionService } from '../services/batchAuctionService.js';
 import { FundingSessionService } from '../services/fundingSessionService.js';
 import { RustMatchEngine } from '../services/matchEngine.js';
@@ -334,6 +344,59 @@ describe('BatchAuctionService', () => {
 
     const forged = { ...fx.order(fx.long, 'long', 10, 10, longsCoins), lots: 11 };
     await expect(fx.auction.submitOrder(forged)).rejects.toThrow(/signature does not verify/);
+  });
+
+  it('accepts a WizardConnect proof order backed by coins on two wallet keys', async () => {
+    const fx = await createAuctionFixture();
+    const hdKey = makeTestIdentity(12);
+    const own = fx.chain.fund(fx.short.address, [20_000_000n], 1);
+    const other = fx.chain.fund(hdKey.address, [80_000_000n], 2);
+    const outpoints = [...own, ...other];
+    const terms = {
+      id: 'ord-proof',
+      seriesId: SERIES,
+      side: 'short' as const,
+      lots: 10,
+      limitPremiumBps: 20,
+      traderPubkey: fx.short.publicKeyHex,
+      fundingOutpoints: outpoints,
+    };
+    const proofFor = (coinOutpoints: string[]) => {
+      const template = buildProofTransaction({
+        coins: coinOutpoints.map((o, index) => {
+          const [txid, vout] = o.split(':');
+          const address = index === 0 ? fx.short.address : hdKey.address;
+          return {
+            txid,
+            vout: Number(vout),
+            satoshis: index === 0 ? 20_000_000n : 80_000_000n,
+            lockingBytecode: hexToBin(addressToLockingBytecodeHex(address)),
+          };
+        }),
+        digest: orderSigningDigest(terms),
+        changeLockingBytecode: hexToBin(addressToLockingBytecodeHex(fx.short.address)),
+      });
+      let hex = binToHex(encodeTransaction(template.transaction));
+      for (const signer of [fx.short, hdKey]) {
+        hex = walletSignTransaction(
+          stringify({ transaction: hex, sourceOutputs: template.sourceOutputs }),
+          signer.wif,
+        );
+      }
+      return `proof:${hex}`;
+    };
+
+    // A plain signature cannot vouch for coins on another key.
+    await expect(
+      fx.auction.submitOrder({ ...terms, signature: signDigestSchnorr(orderSigningDigest(terms), fx.short.wif) }),
+    ).rejects.toThrow(/not locked to traderPubkey/);
+    // The proof must spend exactly the order's coins.
+    await expect(
+      fx.auction.submitOrder({ ...terms, signature: proofFor(own) }),
+    ).rejects.toThrow(/exactly the order fundingOutpoints/);
+    await expect(
+      fx.auction.submitOrder({ ...terms, signature: proofFor(outpoints) }),
+    ).resolves.toMatchObject({ status: 'open', fundingOutpoints: outpoints });
   });
 
   it('cancels only with the trader key', async () => {

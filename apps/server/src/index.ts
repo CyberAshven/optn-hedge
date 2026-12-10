@@ -15,6 +15,7 @@ import {
   buildOracleCatalog,
   getLatestSafeMaturityTimestamp,
   isOracleOpenForNewContracts,
+  parseSeriesId,
   resolveActiveOptnHedgeRecipients,
   toAnyHedgeContractFees,
   type CreateOfferRequest,
@@ -535,6 +536,55 @@ export async function createOptnHedgeApp(
   app.get('/api/v1/series', (_req: Request, res: Response) => {
     const auction = requireAuction(res);
     if (auction) res.json({ series: auction.listSeries() });
+  });
+
+  app.get('/api/v1/series/:id/required-funds', (req: Request, res: Response) => {
+    const auction = requireAuction(res);
+    if (!auction) return;
+    try {
+      const spec = parseSeriesId(String(req.params.id ?? ''));
+      const oracle = auction.oracleForSeries(spec);
+      const tick = oracleService.getCachedTick(oracle.publicKey);
+      if (!tick) throw new Error(`No ${spec.unitCode} oracle price yet.`);
+      const side = req.query.side === 'long' ? 'long' : 'short';
+      const lots = Number.parseInt(String(req.query.lots ?? ''), 10);
+      const limit = Number.parseInt(String(req.query.limitPremiumBps ?? '0'), 10) || 0;
+      if (!Number.isSafeInteger(lots) || lots < 1) throw new Error('lots must be a positive integer.');
+      const satoshis = auction.requiredFundsSatoshis(spec, oracle, side, lots, limit, BigInt(tick.priceValue));
+      res.json({ satoshis: satoshis.toString() });
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : 'Bad request.' });
+    }
+  });
+
+  app.post('/api/v1/chain/utxos', async (req: Request, res: Response) => {
+    if (!chain) {
+      res.status(503).json({ error: 'Chain access is disabled.' });
+      return;
+    }
+    const addresses = (req.body as { addresses?: unknown })?.addresses;
+    if (!Array.isArray(addresses) || addresses.length === 0 || addresses.length > 60) {
+      res.status(400).json({ error: 'addresses must list 1-60 CashAddresses.' });
+      return;
+    }
+    try {
+      const lists = await Promise.all(addresses.map((a) => chain.getUtxos(String(a))));
+      res.json({
+        utxos: lists.flatMap((list, index) =>
+          list
+            .filter((u) => !u.hasToken)
+            .map((u) => ({
+              address: String(addresses[index]),
+              txid: u.txid,
+              vout: u.vout,
+              satoshis: u.satoshis.toString(),
+              height: u.height,
+            })),
+        ),
+      });
+    } catch (error) {
+      res.status(502).json({ error: error instanceof Error ? error.message : 'Chain lookup failed.' });
+    }
   });
 
   app.post('/api/v1/orders', async (req: Request, res: Response) => {

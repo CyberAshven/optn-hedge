@@ -1,11 +1,4 @@
 import {
-  CashAddressType,
-  binToHex,
-  encodeCashAddress,
-  hash160,
-  hexToBin,
-} from '@bitauth/libauth';
-import {
   ANYHEDGE_DUST_LIMIT,
   SATS_PER_BCH,
   cancelSigningDigest,
@@ -33,7 +26,8 @@ import type { BchNetwork, ChainClient } from './chainClient.js';
 import { resolveFundingInputs } from './fundingCoordinator.js';
 import type { MatchEngine } from './matchEngine.js';
 import type { OracleService } from './oracleService.js';
-import { verifyDigestSignature } from './signatures.js';
+import { p2pkhAddress, p2pkhLockingBytecodeHex } from './p2pkh.js';
+import { authorize } from './proofs.js';
 
 export const MAX_ORDER_LOTS = 100_000;
 export const MAX_FUNDING_OUTPOINTS = 20;
@@ -64,20 +58,6 @@ export interface BatchAuctionOptions {
 
 const ORDER_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 const OUTPOINT_PATTERN = /^([0-9a-f]{64}):(0|[1-9][0-9]{0,9})$/;
-
-export function p2pkhLockingBytecodeHex(publicKeyHex: string): string {
-  return `76a914${binToHex(hash160(hexToBin(publicKeyHex)))}88ac`;
-}
-
-export function p2pkhAddress(publicKeyHex: string, network: BchNetwork): string {
-  const encoded = encodeCashAddress({
-    prefix: network === 'chipnet' ? 'bchtest' : 'bitcoincash',
-    type: CashAddressType.p2pkh,
-    payload: hash160(hexToBin(publicKeyHex)),
-  });
-  if (typeof encoded === 'string') throw new Error(encoded);
-  return encoded.address;
-}
 
 /** Short and long collateral for `nominalUnits` of a series shape at `startPrice`. */
 export function seriesCollateral(
@@ -117,6 +97,10 @@ export class BatchAuctionService {
     this.unitCodes = options.unitCodes ?? ['USD'];
     this.onEvent = options.onEvent;
     this.now = options.now ?? Date.now;
+  }
+
+  private get addressPrefix(): 'bitcoincash' | 'bchtest' {
+    return this.network === 'chipnet' ? 'bchtest' : 'bitcoincash';
   }
 
   /** The oracle a series settles against: the first catalog entry for its currency. */
@@ -259,8 +243,18 @@ export class BatchAuctionService {
       traderPubkey,
       fundingOutpoints: outpoints,
     };
-    if (!verifyDigestSignature(orderSigningDigest(terms), traderPubkey, String(req.signature))) {
-      throw new Error('Order signature does not verify for traderPubkey.');
+    const auth = await authorize({
+      digest: orderSigningDigest(terms),
+      publicKeyHex: traderPubkey,
+      signature: String(req.signature),
+      chain: this.chain,
+      addressPrefix: this.addressPrefix,
+    });
+    if (!auth.ok) throw new Error(`Order signature does not verify for traderPubkey: ${auth.reason}.`);
+    // A proof tx signs every funding coin, so coins may sit on any of the
+    // wallet's keys; a plain signature only proves traderPubkey.
+    if (auth.kind === 'proof' && auth.outpoints.join(',') !== outpoints.join(',')) {
+      throw new Error('The proof transaction must spend exactly the order fundingOutpoints, in order.');
     }
     const reputation = this.store.getReputation(traderPubkey);
     if (
@@ -287,11 +281,11 @@ export class BatchAuctionService {
         const [txid, vout] = o.split(':');
         return { txid, vout: Number(vout) };
       }),
-      this.network === 'chipnet' ? 'bchtest' : 'bitcoincash',
+      this.addressPrefix,
     );
     const ownLock = p2pkhLockingBytecodeHex(traderPubkey);
     const foreign = inputs.find((input) => input.lockingBytecodeHex !== ownLock);
-    if (foreign) {
+    if (auth.kind === 'signature' && foreign) {
       throw new Error(
         `Funding outpoint ${foreign.txid}:${foreign.vout} is not locked to traderPubkey's P2PKH address.`,
       );
@@ -339,9 +333,14 @@ export class BatchAuctionService {
   async cancelOrder(orderId: string, signature: string): Promise<SeriesOrder> {
     const order = this.store.getOrder(orderId);
     if (!order) throw new Error(`Order not found: ${orderId}`);
-    if (!verifyDigestSignature(cancelSigningDigest(orderId), order.traderPubkey, signature)) {
-      throw new Error('Cancel signature does not verify for the order trader.');
-    }
+    const auth = await authorize({
+      digest: cancelSigningDigest(orderId),
+      publicKeyHex: order.traderPubkey,
+      signature,
+      chain: this.chain,
+      addressPrefix: this.addressPrefix,
+    });
+    if (!auth.ok) throw new Error(`Cancel signature does not verify for the order trader: ${auth.reason}.`);
     if (order.status !== 'open') return order;
     if (this.running.has(order.seriesId)) {
       throw new Error('A batch for this series is clearing; retry in a moment.');

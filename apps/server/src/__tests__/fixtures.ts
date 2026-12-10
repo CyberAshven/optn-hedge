@@ -229,7 +229,11 @@ export function parseWalletConnectJson(json: string): unknown {
  * SIGHASH_ALL|FORKID) every input with an empty unlocking bytecode whose
  * source output is this key's P2PKH, and returns the signed tx hex.
  */
-export function walletSignTransaction(walletConnectJson: string, wif: string): string {
+export function walletSignTransaction(
+  walletConnectJson: string,
+  wif: string,
+  sighashType: number = SIGHASH_ALL_FORKID,
+): string {
   const request = parseWalletConnectJson(walletConnectJson) as {
     transaction: string;
     sourceOutputs: Output[];
@@ -248,14 +252,14 @@ export function walletSignTransaction(walletConnectJson: string, wif: string): s
     }
     const serialization = generateSigningSerializationBCH(
       { inputIndex: index, sourceOutputs: request.sourceOutputs, transaction },
-      { coveredBytecode: source.lockingBytecode, signingSerializationType: Uint8Array.of(SIGHASH_ALL_FORKID) },
+      { coveredBytecode: source.lockingBytecode, signingSerializationType: Uint8Array.of(sighashType) },
     );
     const signature = secp256k1.signMessageHashSchnorr(key.privateKey, hash256(serialization));
     if (typeof signature === 'string') throw new Error(signature);
     return {
       ...input,
       unlockingBytecode: flattenBinArray([
-        encodeDataPush(flattenBinArray([signature, Uint8Array.of(SIGHASH_ALL_FORKID)])),
+        encodeDataPush(flattenBinArray([signature, Uint8Array.of(sighashType)])),
         encodeDataPush(publicKey),
       ]),
     };

@@ -14,6 +14,8 @@ export interface ChainUtxo {
   satoshis: bigint;
   /** 0 or negative while unconfirmed (Electrum protocol). */
   height: number;
+  /** The coin carries a CashToken (cannot fund a contract). */
+  hasToken?: boolean;
 }
 
 export interface ChainHistoryEntry {
@@ -105,6 +107,7 @@ interface ElectrumUnspent {
   tx_pos: number;
   value: number;
   height: number;
+  token_data?: unknown;
 }
 
 interface ElectrumHistoryItem {
@@ -125,12 +128,14 @@ export class ElectrumChainClient implements ChainClient {
     const items = await this.request<ElectrumUnspent[]>(
       'blockchain.scripthash.listunspent',
       addressToElectrumScriptHash(address),
+      'include_tokens',
     );
     return items.map((item) => ({
       txid: item.tx_hash,
       vout: item.tx_pos,
       satoshis: BigInt(item.value),
       height: item.height,
+      hasToken: item.token_data !== undefined && item.token_data !== null,
     }));
   }
 

@@ -4,3 +4,4 @@ export * from './optnFeeConfig.js';
 export * from './math.js';
 export * from './series.js';
 export * from './matching.js';
+export * from './proof.js';

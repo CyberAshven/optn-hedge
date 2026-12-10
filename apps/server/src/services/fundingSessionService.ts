@@ -20,7 +20,7 @@ import {
 } from './fundingCoordinator.js';
 import type { OracleService } from './oracleService.js';
 import type { SettlementWatcher } from './settlementWatcher.js';
-import { verifyDigestSignature } from './signatures.js';
+import { authorize } from './proofs.js';
 
 const OUTPOINT_PATTERN = /^([0-9a-f]{64}):(0|[1-9][0-9]{0,9})$/;
 
@@ -174,8 +174,18 @@ export class FundingSessionService {
         outpoints,
         changeAddress,
       });
-      if (!verifyDigestSignature(digest, sideMutualRedeemKey(contract, req.side), String(req.signature))) {
-        throw new Error(`Signature does not verify for the ${req.side} side's key.`);
+      const auth = await authorize({
+        digest,
+        publicKeyHex: sideMutualRedeemKey(contract, req.side),
+        signature: String(req.signature),
+        chain: this.chain,
+        addressPrefix: this.addressPrefix,
+      });
+      if (!auth.ok) {
+        throw new Error(`Signature does not verify for the ${req.side} side's key: ${auth.reason}.`);
+      }
+      if (auth.kind === 'proof' && [...auth.outpoints].sort().join(',') !== [...outpoints].sort().join(',')) {
+        throw new Error('The proof transaction must spend exactly the submitted outpoints.');
       }
 
       const inputs = await resolveFundingInputs(
