@@ -1,0 +1,617 @@
+import {
+  CashAddressType,
+  binToHex,
+  encodeCashAddress,
+  hash160,
+  hexToBin,
+} from '@bitauth/libauth';
+import {
+  ANYHEDGE_DUST_LIMIT,
+  SATS_PER_BCH,
+  cancelSigningDigest,
+  estimateSettlementFeeSatoshis,
+  getLatestSafeMaturityTimestamp,
+  lotsToNominalUnits,
+  orderSigningDigest,
+  parseSeriesId,
+  premiumSatoshis,
+  type BatchRecord,
+  type ContractSide,
+  type EngineBatchInput,
+  type EngineOrder,
+  type MatchedContract,
+  type OracleCatalogEntry,
+  type SeriesBookLevel,
+  type SeriesOrder,
+  type SeriesSpec,
+  type SeriesSummaryDto,
+  type SubmitOrderRequest,
+} from '@optn-hedge/shared';
+import type { SeriesAuctionState, StateStore } from '../store.js';
+import type { AnyHedgeService } from './anyhedgeService.js';
+import type { BchNetwork, ChainClient } from './chainClient.js';
+import { resolveFundingInputs } from './fundingCoordinator.js';
+import type { MatchEngine } from './matchEngine.js';
+import type { OracleService } from './oracleService.js';
+import { verifyDigestSignature } from './signatures.js';
+
+export const MAX_ORDER_LOTS = 100_000;
+export const MAX_FUNDING_OUTPOINTS = 20;
+/** Keys with at least this many funding defaults, and more defaults than completed fundings, are refused. */
+export const MAX_FUNDING_DEFAULTS = 3;
+/** Collateral headroom for price moves between order time and the clearing tick. */
+const COLLATERAL_HEADROOM_BPS = 500n;
+const FUNDING_MINER_MARGIN_SATS = 3_000n;
+
+export type BatchAuctionEvent =
+  | { type: 'order_updated'; order: SeriesOrder }
+  | { type: 'batch_cleared'; batch: BatchRecord }
+  | { type: 'contract_created'; contract: MatchedContract };
+
+export interface BatchAuctionOptions {
+  store: StateStore;
+  oracleService: OracleService;
+  anyhedgeService: AnyHedgeService;
+  engine: MatchEngine;
+  chain: ChainClient;
+  network: BchNetwork;
+  oracleCatalog: ReadonlyArray<OracleCatalogEntry>;
+  /** Oracle currencies that get series (default USD only, per the plan). */
+  unitCodes?: ReadonlyArray<string>;
+  onEvent?: (event: BatchAuctionEvent) => void;
+  now?: () => number;
+}
+
+const ORDER_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+const OUTPOINT_PATTERN = /^([0-9a-f]{64}):(0|[1-9][0-9]{0,9})$/;
+
+export function p2pkhLockingBytecodeHex(publicKeyHex: string): string {
+  return `76a914${binToHex(hash160(hexToBin(publicKeyHex)))}88ac`;
+}
+
+export function p2pkhAddress(publicKeyHex: string, network: BchNetwork): string {
+  const encoded = encodeCashAddress({
+    prefix: network === 'chipnet' ? 'bchtest' : 'bitcoincash',
+    type: CashAddressType.p2pkh,
+    payload: hash160(hexToBin(publicKeyHex)),
+  });
+  if (typeof encoded === 'string') throw new Error(encoded);
+  return encoded.address;
+}
+
+/** Short and long collateral for `nominalUnits` of a series shape at `startPrice`. */
+export function seriesCollateral(
+  spec: SeriesSpec,
+  nominalUnits: number,
+  startPrice: bigint,
+): { short: bigint; long: bigint } {
+  const scaled = BigInt(nominalUnits) * SATS_PER_BCH;
+  const low = BigInt(Math.round(spec.shape.lowLiquidationPriceMultiplier * Number(startPrice)));
+  const high = BigInt(Math.round(spec.shape.highLiquidationPriceMultiplier * Number(startPrice)));
+  const atStart = scaled / startPrice;
+  const atHigh = spec.shape.mode === 'hedge' ? 0n : scaled / high;
+  return { short: atStart - atHigh, long: scaled / low - atStart };
+}
+
+export class BatchAuctionService {
+  private readonly store: StateStore;
+  private readonly oracleService: OracleService;
+  private readonly anyhedgeService: AnyHedgeService;
+  private readonly engine: MatchEngine;
+  private readonly chain: ChainClient;
+  private readonly network: BchNetwork;
+  private readonly oracleCatalog: ReadonlyArray<OracleCatalogEntry>;
+  private readonly unitCodes: ReadonlyArray<string>;
+  private readonly onEvent?: (event: BatchAuctionEvent) => void;
+  private readonly now: () => number;
+  private readonly running = new Set<string>();
+
+  constructor(options: BatchAuctionOptions) {
+    this.store = options.store;
+    this.oracleService = options.oracleService;
+    this.anyhedgeService = options.anyhedgeService;
+    this.engine = options.engine;
+    this.chain = options.chain;
+    this.network = options.network;
+    this.oracleCatalog = options.oracleCatalog;
+    this.unitCodes = options.unitCodes ?? ['USD'];
+    this.onEvent = options.onEvent;
+    this.now = options.now ?? Date.now;
+  }
+
+  /** The oracle a series settles against: the first catalog entry for its currency. */
+  oracleForSeries(spec: SeriesSpec): OracleCatalogEntry {
+    if (!this.unitCodes.includes(spec.unitCode)) {
+      throw new Error(`Series currency ${spec.unitCode} is not listed.`);
+    }
+    const entry = this.oracleCatalog.find((e) => e.unitCode === spec.unitCode);
+    if (!entry) throw new Error(`No oracle for ${spec.unitCode}.`);
+    return entry;
+  }
+
+  listSeries(): SeriesSummaryDto[] {
+    const out: SeriesSummaryDto[] = [];
+    const open = this.store.getOrders().filter((o) => o.status === 'open');
+    for (const unit of this.unitCodes) {
+      for (const product of ['HEDGE', 'LONG_2X', 'LONG_4X', 'SHORT_2X']) {
+        for (const tenor of ['1D', '7D', '30D', '90D']) {
+          const spec = parseSeriesId(`${unit}-${product}-${tenor}`);
+          let oracle: OracleCatalogEntry;
+          try {
+            oracle = this.oracleForSeries(spec);
+          } catch {
+            continue;
+          }
+          const inSeries = open.filter((o) => o.seriesId === spec.id);
+          const state = this.store.getSeriesState(spec.id);
+          out.push({
+            id: spec.id,
+            unitCode: spec.unitCode,
+            product: spec.product,
+            tenor: spec.tenor,
+            oraclePublicKey: oracle.publicKey,
+            lotCurrencyUnits: 10,
+            shortLevels: levels(inSeries.filter((o) => o.side === 'short'), 'desc'),
+            longLevels: levels(inSeries.filter((o) => o.side === 'long'), 'asc'),
+            lastClearingPremiumBps: state?.previousClearingPremiumBps ?? null,
+            lastClearedAtMs: state?.lastClearedAtMs ?? null,
+          });
+        }
+      }
+    }
+    return out;
+  }
+
+  getOrder(id: string): SeriesOrder | undefined {
+    return this.store.getOrder(id);
+  }
+
+  listBatches(seriesId?: string, limit = 20): BatchRecord[] {
+    const all = this.store.getBatches().filter((b) => !seriesId || b.seriesId === seriesId);
+    return all.slice(-Math.max(1, Math.min(limit, 200))).reverse();
+  }
+
+  private reservedOutpoints(): Set<string> {
+    const reserved = new Set<string>();
+    for (const order of this.store.getOrders()) {
+      if (order.status === 'open') {
+        for (const outpoint of order.fundingOutpoints) reserved.add(outpoint);
+      }
+    }
+    return reserved;
+  }
+
+  /** Funds a side must be able to put in for `lots`, with headroom for price moves. */
+  requiredFundsSatoshis(
+    spec: SeriesSpec,
+    oracle: OracleCatalogEntry,
+    side: 'short' | 'long',
+    lots: number,
+    limitPremiumBps: number,
+    startPrice: bigint,
+  ): bigint {
+    const nominalUnits = lotsToNominalUnits(lots, oracle.attestationScaling);
+    const collateral = seriesCollateral(spec, nominalUnits, startPrice);
+    const own = side === 'short' ? collateral.short : collateral.long;
+    const withHeadroom = own + (own * COLLATERAL_HEADROOM_BPS) / 10_000n;
+    const nominalXSats = BigInt(nominalUnits) * SATS_PER_BCH;
+    const paysPremium =
+      (side === 'short' && limitPremiumBps > 0) || (side === 'long' && limitPremiumBps < 0);
+    const premium = paysPremium
+      ? premiumSatoshis(nominalXSats, startPrice, Math.abs(limitPremiumBps))
+      : 0n;
+    const sideCosts =
+      side === 'short'
+        ? estimateSettlementFeeSatoshis({
+            nominalUnits,
+            startPrice,
+            longInputInSatoshis: collateral.long,
+            durationInSeconds: spec.durationInSeconds,
+          })
+        : ANYHEDGE_DUST_LIMIT + 2_000n;
+    return withHeadroom + premium + sideCosts + FUNDING_MINER_MARGIN_SATS;
+  }
+
+  async submitOrder(req: SubmitOrderRequest): Promise<SeriesOrder> {
+    if (typeof req.id !== 'string' || !ORDER_ID_PATTERN.test(req.id)) {
+      throw new Error('Order id must be 1-128 characters of [A-Za-z0-9._:-].');
+    }
+    if (this.store.getOrder(req.id)) throw new Error(`Order id ${req.id} already exists.`);
+    const spec = parseSeriesId(String(req.seriesId));
+    const oracle = this.oracleForSeries(spec);
+    if (req.side !== 'short' && req.side !== 'long') throw new Error('side must be short or long.');
+    if (!Number.isSafeInteger(req.lots) || req.lots < 1 || req.lots > MAX_ORDER_LOTS) {
+      throw new Error(`lots must be an integer from 1 to ${MAX_ORDER_LOTS}.`);
+    }
+    const nominalUnits = lotsToNominalUnits(req.lots, oracle.attestationScaling);
+    if (nominalUnits < oracle.minimumNominalUnits || nominalUnits > oracle.maximumNominalUnits) {
+      throw new Error(
+        `${req.lots} lots is ${nominalUnits} oracle units; allowed ${oracle.minimumNominalUnits}-${oracle.maximumNominalUnits}.`,
+      );
+    }
+    if (!Number.isSafeInteger(req.limitPremiumBps) || Math.abs(req.limitPremiumBps) > 10_000) {
+      throw new Error('limitPremiumBps must be an integer between -10000 and 10000.');
+    }
+    const traderPubkey = String(req.traderPubkey);
+    if (!/^(02|03)[0-9a-f]{64}$/.test(traderPubkey)) {
+      throw new Error('traderPubkey must be a lowercase 33-byte compressed public key.');
+    }
+    if (
+      !Array.isArray(req.fundingOutpoints) ||
+      req.fundingOutpoints.length === 0 ||
+      req.fundingOutpoints.length > MAX_FUNDING_OUTPOINTS
+    ) {
+      throw new Error(`fundingOutpoints must list 1-${MAX_FUNDING_OUTPOINTS} "txid:vout" entries.`);
+    }
+    const outpoints = req.fundingOutpoints.map((o) => String(o));
+    for (const outpoint of outpoints) {
+      if (!OUTPOINT_PATTERN.test(outpoint)) {
+        throw new Error(`Funding outpoint "${outpoint}" must be lowercase "txid:vout".`);
+      }
+    }
+
+    const terms = {
+      id: req.id,
+      seriesId: spec.id,
+      side: req.side,
+      lots: req.lots,
+      limitPremiumBps: req.limitPremiumBps,
+      traderPubkey,
+      fundingOutpoints: outpoints,
+    };
+    if (!verifyDigestSignature(orderSigningDigest(terms), traderPubkey, String(req.signature))) {
+      throw new Error('Order signature does not verify for traderPubkey.');
+    }
+    const reputation = this.store.getReputation(traderPubkey);
+    if (
+      reputation.fundingDefaults >= MAX_FUNDING_DEFAULTS &&
+      reputation.fundingDefaults > reputation.fundingsCompleted
+    ) {
+      throw new Error('This key is suspended after repeated funding defaults.');
+    }
+
+    const tick = this.oracleService.getCachedTick(oracle.publicKey);
+    if (!tick) throw new Error(`No ${spec.unitCode} oracle price available yet.`);
+    const nowSeconds = Math.floor(this.now() / 1000);
+    if (nowSeconds + spec.durationInSeconds + 3_600 > getLatestSafeMaturityTimestamp(oracle)) {
+      throw new Error(`${spec.id} would mature after the ${spec.unitCode} oracle's safe end date.`);
+    }
+
+    const reserved = this.reservedOutpoints();
+    const taken = outpoints.find((o) => reserved.has(o));
+    if (taken) throw new Error(`Funding outpoint ${taken} is already reserved by an open order.`);
+
+    const inputs = await resolveFundingInputs(
+      this.chain,
+      outpoints.map((o) => {
+        const [txid, vout] = o.split(':');
+        return { txid, vout: Number(vout) };
+      }),
+      this.network === 'chipnet' ? 'bchtest' : 'bitcoincash',
+    );
+    const ownLock = p2pkhLockingBytecodeHex(traderPubkey);
+    const foreign = inputs.find((input) => input.lockingBytecodeHex !== ownLock);
+    if (foreign) {
+      throw new Error(
+        `Funding outpoint ${foreign.txid}:${foreign.vout} is not locked to traderPubkey's P2PKH address.`,
+      );
+    }
+    const available = inputs.reduce((sum, input) => sum + input.satoshis, 0n);
+    const required = this.requiredFundsSatoshis(
+      spec,
+      oracle,
+      req.side,
+      req.lots,
+      req.limitPremiumBps,
+      BigInt(tick.priceValue),
+    );
+    if (available < required) {
+      throw new Error(
+        `Funding outpoints hold ${available} sats; ${required} sats are needed for ${req.lots} lots.`,
+      );
+    }
+
+    const order: SeriesOrder = {
+      ...terms,
+      signature: String(req.signature),
+      receivedAtMs: this.now(),
+      seq: this.store.takeOrderSeq(),
+      status: 'open',
+      remainingLots: req.lots,
+      filledLots: 0,
+      contractAddresses: [],
+    };
+    if (!this.store.getSeriesState(spec.id)) {
+      await this.store.saveSeriesState({
+        seriesId: spec.id,
+        oraclePublicKey: oracle.publicKey,
+        openOracleSequence: tick.priceSequence,
+        previousClearingPremiumBps: null,
+        lastClearedAtMs: null,
+      });
+    }
+    await this.store.saveOrders([order]);
+    this.onEvent?.({ type: 'order_updated', order });
+    return order;
+  }
+
+  /** Cancels win: an open order is removed before any later batch runs. */
+  async cancelOrder(orderId: string, signature: string): Promise<SeriesOrder> {
+    const order = this.store.getOrder(orderId);
+    if (!order) throw new Error(`Order not found: ${orderId}`);
+    if (!verifyDigestSignature(cancelSigningDigest(orderId), order.traderPubkey, signature)) {
+      throw new Error('Cancel signature does not verify for the order trader.');
+    }
+    if (order.status !== 'open') return order;
+    if (this.running.has(order.seriesId)) {
+      throw new Error('A batch for this series is clearing; retry in a moment.');
+    }
+    const cancelled: SeriesOrder = { ...order, status: 'cancelled' };
+    await this.store.saveOrders([cancelled]);
+    this.onEvent?.({ type: 'order_updated', order: cancelled });
+    return cancelled;
+  }
+
+  /**
+   * A batch contract was never funded: the honest side's lots go back on the
+   * book (same seq, so time priority is kept); a defaulting side's order is
+   * cancelled.
+   */
+  async handleVoidedContract(contract: MatchedContract, defaultedSides: ContractSide[]): Promise<void> {
+    if (!contract.seriesId || !contract.shortOrderId || !contract.longOrderId) return;
+    const spec = parseSeriesId(contract.seriesId);
+    const oracle = this.oracleForSeries(spec);
+    const lots = contract.nominalUnits / lotsToNominalUnits(1, oracle.attestationScaling);
+    const updated: SeriesOrder[] = [];
+    for (const side of ['short', 'long'] as const) {
+      const order = this.store.getOrder(side === 'short' ? contract.shortOrderId : contract.longOrderId);
+      if (!order) continue;
+      const contractAddresses = order.contractAddresses.filter((a) => a !== contract.contractAddress);
+      if (defaultedSides.includes(side)) {
+        updated.push({
+          ...order,
+          contractAddresses,
+          status: order.status === 'open' || order.status === 'filled' ? 'cancelled' : order.status,
+          rejectReason: 'fundingDefault',
+        });
+      } else if (order.status === 'open' || order.status === 'filled') {
+        updated.push({
+          ...order,
+          contractAddresses,
+          status: 'open',
+          remainingLots: order.remainingLots + lots,
+          filledLots: Math.max(0, order.filledLots - lots),
+        });
+      }
+    }
+    await this.store.saveOrders(updated);
+    for (const order of updated) this.onEvent?.({ type: 'order_updated', order });
+  }
+
+  /** Runs every series whose oracle has published the next price message. */
+  async runDueBatches(): Promise<BatchRecord[]> {
+    const cleared: BatchRecord[] = [];
+    for (const state of this.store.getSeriesStates()) {
+      try {
+        const batch = await this.runBatch(state.seriesId);
+        if (batch) cleared.push(batch);
+      } catch (error) {
+        console.warn(
+          `Batch for ${state.seriesId} failed:`,
+          error instanceof Error ? error.message : error,
+        );
+      }
+    }
+    return cleared;
+  }
+
+  /**
+   * Clears one batch for a series if the oracle message after the window's
+   * opening tick is available. Returns the batch transcript, or null when
+   * there was nothing to clear.
+   */
+  async runBatch(seriesId: string): Promise<BatchRecord | null> {
+    if (this.running.has(seriesId)) return null;
+    this.running.add(seriesId);
+    try {
+      return await this.clear(seriesId);
+    } finally {
+      this.running.delete(seriesId);
+    }
+  }
+
+  private async clear(seriesId: string): Promise<BatchRecord | null> {
+    const state = this.store.getSeriesState(seriesId);
+    if (!state) return null;
+    const spec = parseSeriesId(seriesId);
+    const oracle = this.oracleForSeries(spec);
+    if (oracle.publicKey !== state.oraclePublicKey) {
+      throw new Error(`${seriesId} oracle changed; existing orders must be cancelled first.`);
+    }
+
+    const open = this.store
+      .getOrders()
+      .filter((o) => o.seriesId === seriesId && o.status === 'open');
+    const latest = this.oracleService.getCachedTick(oracle.publicKey);
+    if (open.length === 0) {
+      if (latest && latest.priceSequence > state.openOracleSequence) {
+        await this.store.saveSeriesState({ ...state, openOracleSequence: latest.priceSequence });
+      }
+      return null;
+    }
+
+    // Walk forward one oracle message at a time; windows where only one side
+    // has orders clear nothing and their orders carry over with their seq.
+    const messages = await this.oracleService.getPriceMessagesFrom(
+      oracle.publicKey,
+      state.openOracleSequence + 1,
+      50,
+    );
+    let openSequence = state.openOracleSequence;
+    let clearing: (typeof messages)[number] | undefined;
+    let inWindow: SeriesOrder[] = [];
+    for (const message of messages) {
+      const windowOrders = open.filter((o) => o.receivedAtMs < message.messageTimestamp * 1000);
+      if (
+        windowOrders.some((o) => o.side === 'short') &&
+        windowOrders.some((o) => o.side === 'long')
+      ) {
+        clearing = message;
+        inWindow = windowOrders;
+        break;
+      }
+      openSequence = message.priceSequence;
+    }
+    if (!clearing) {
+      if (openSequence !== state.openOracleSequence) {
+        await this.store.saveSeriesState({ ...state, openOracleSequence: openSequence });
+      }
+      return null;
+    }
+    const nextState: SeriesAuctionState = {
+      ...state,
+      openOracleSequence: clearing.priceSequence,
+    };
+
+    const input: EngineBatchInput = {
+      seriesId,
+      openOracleSequence: openSequence,
+      clearingOracleSequence: clearing.priceSequence,
+      clearingOracleTimestamp: clearing.messageTimestamp,
+      clearingOracleMessageHex: clearing.messageHex,
+      previousClearingPremiumBps: state.previousClearingPremiumBps,
+      orders: inWindow.map((o) => toEngineOrder(o)),
+      cancels: [],
+    };
+    const result = await this.engine.clear(input);
+    const batchId = `${seriesId}:${clearing.priceSequence}`;
+
+    const byId = new Map(inWindow.map((o) => [o.id, { ...o }]));
+    for (const rejection of result.rejected) {
+      const order = byId.get(rejection.orderId);
+      if (order) {
+        order.status = 'rejected';
+        order.rejectReason = rejection.reason;
+      }
+    }
+
+    const contracts: MatchedContract[] = [];
+    const failedFills: Array<{ index: number; error: string }> = [];
+    const returnedLots = new Map<string, number>();
+    const startPrice = BigInt(clearing.priceValue);
+    for (const [index, fill] of result.fills.entries()) {
+      const nominalUnits = lotsToNominalUnits(fill.lots, oracle.attestationScaling);
+      const nominalXSats = BigInt(nominalUnits) * SATS_PER_BCH;
+      let compiled: MatchedContract;
+      try {
+        compiled = await this.anyhedgeService.compileP2PContract({
+          offerId: `${batchId}:${index}`,
+          oraclePublicKey: oracle.publicKey,
+          unitCode: oracle.unitCode,
+          mode: spec.shape.mode,
+          makerSide: 'long',
+          takerSide: 'short',
+          shortPayoutAddress: p2pkhAddress(fill.shortTraderPubkey, this.network),
+          longPayoutAddress: p2pkhAddress(fill.longTraderPubkey, this.network),
+          shortMutualRedeemPublicKey: fill.shortTraderPubkey,
+          longMutualRedeemPublicKey: fill.longTraderPubkey,
+          enableMutualRedemption: true,
+          nominalUnits,
+          startingOracleMessage: clearing.messageHex,
+          startingOracleSignature: clearing.signatureHex,
+          startPrice: clearing.priceValue,
+          attestationScaling: oracle.attestationScaling,
+          maturityTimestamp: BigInt(clearing.messageTimestamp + spec.durationInSeconds),
+          lowLiquidationPriceMultiplier: spec.shape.lowLiquidationPriceMultiplier,
+          highLiquidationPriceMultiplier: spec.shape.highLiquidationPriceMultiplier,
+          makerPremiumBps: fill.premiumBps,
+          premiumSatoshisOverride: premiumSatoshis(nominalXSats, startPrice, fill.premiumBps),
+          bchUsdPrice: this.oracleService.getBchUsdHumanPrice(),
+        });
+      } catch (error) {
+        // The fill's lots go back to both orders; the rest of the batch stands.
+        failedFills.push({ index, error: error instanceof Error ? error.message : String(error) });
+        for (const id of [fill.shortOrderId, fill.longOrderId]) {
+          returnedLots.set(id, (returnedLots.get(id) ?? 0) + fill.lots);
+        }
+        continue;
+      }
+      const contract: MatchedContract = {
+        ...compiled,
+        createdAt: this.now(),
+        batchId,
+        seriesId,
+        shortOrderId: fill.shortOrderId,
+        longOrderId: fill.longOrderId,
+        premiumBps: fill.premiumBps,
+      };
+      contracts.push(contract);
+      for (const id of [fill.shortOrderId, fill.longOrderId]) {
+        const order = byId.get(id);
+        if (order) {
+          order.filledLots += fill.lots;
+          order.contractAddresses = [...order.contractAddresses, contract.contractAddress];
+        }
+      }
+    }
+
+    const remaining = new Map(result.remaining.map((r) => [r.orderId, r.lots]));
+    for (const order of byId.values()) {
+      if (order.status !== 'open') continue;
+      order.remainingLots = (remaining.get(order.id) ?? 0) + (returnedLots.get(order.id) ?? 0);
+      if (order.remainingLots === 0) order.status = 'filled';
+    }
+
+    const batch: BatchRecord = {
+      id: batchId,
+      seriesId,
+      oraclePublicKey: oracle.publicKey,
+      clearingOracleSignatureHex: clearing.signatureHex,
+      input,
+      result,
+      contractAddresses: contracts.map((c) => c.contractAddress),
+      failedFills,
+      clearedAtMs: this.now(),
+    };
+    await this.store.commitBatch({
+      batch,
+      orders: Array.from(byId.values()),
+      contracts,
+      seriesState: {
+        ...nextState,
+        previousClearingPremiumBps: result.clearingPremiumBps ?? state.previousClearingPremiumBps,
+        lastClearedAtMs: this.now(),
+      },
+    });
+
+    this.onEvent?.({ type: 'batch_cleared', batch });
+    for (const contract of contracts) this.onEvent?.({ type: 'contract_created', contract });
+    for (const order of byId.values()) this.onEvent?.({ type: 'order_updated', order });
+    return batch;
+  }
+}
+
+function toEngineOrder(order: SeriesOrder): EngineOrder {
+  return {
+    id: order.id,
+    seriesId: order.seriesId,
+    side: order.side,
+    lots: order.remainingLots,
+    limitPremiumBps: order.limitPremiumBps,
+    traderPubkey: order.traderPubkey,
+    receivedAtMs: order.receivedAtMs,
+    seq: order.seq,
+    fundingOutpoints: order.fundingOutpoints,
+    signature: order.signature,
+  };
+}
+
+function levels(orders: ReadonlyArray<SeriesOrder>, direction: 'asc' | 'desc'): SeriesBookLevel[] {
+  const byPremium = new Map<number, number>();
+  for (const order of orders) {
+    byPremium.set(order.limitPremiumBps, (byPremium.get(order.limitPremiumBps) ?? 0) + order.remainingLots);
+  }
+  return Array.from(byPremium, ([premiumBps, lots]) => ({ premiumBps, lots })).sort((a, b) =>
+    direction === 'asc' ? a.premiumBps - b.premiumBps : b.premiumBps - a.premiumBps,
+  );
+}

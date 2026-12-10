@@ -1,0 +1,9 @@
+**/node_modules
+apps/*/dist
+packages/*/dist
+target
+data
+.env
+.env.*
+!.env.example
+.git

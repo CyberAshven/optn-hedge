@@ -11,6 +11,8 @@ Non-custodial, peer-to-peer derivatives for **Bitcoin Cash**. Open hedged positi
 - **On-Chain Funding Checks and Automatic Settlement:** The settlement watcher finds each contract's funding transaction through Fulcrum/Electrum, checks the exact contract amount and every fee output, then scans signed oracle prices in order and broadcasts the liquidation or maturity payout itself. Contracts closed some other way (for example by both traders agreeing to an early close) are detected and marked settled.
 - **Settle Without OPTN:** `npm --workspace @optn-hedge/server run settle -- /abs/path/contract.json --broadcast` settles a contract from its exported JSON using any Electrum server and oracle relay, so traders never depend on OPTN's server to get paid.
 - **Rust Matching Engine (`crates/optn-match`):** Deterministic batch auction for premium series, cleared once per oracle price update. Anyone can re-run a published batch and get the same fills and hashes.
+- **Signed Orders with Proof of Funds:** Orders are signed by the trader's key and must point at unspent coins locked to that key that cover the order. Each fill becomes its own contract, started at the oracle price published after the batch closed.
+- **One-Transaction Funding:** Both traders' coins fund a contract in a single transaction. The server builds it, each wallet signs only its own inputs (WalletConnect `bch_signTransaction`), and nothing is broadcast unless both signatures check out and the price stayed within `FUNDING_MAX_PRICE_MOVE_BPS`. A side that misses its deadline loses the match; the other side's order goes back on the book.
 
 ## Repository Structure
 
@@ -52,6 +54,20 @@ npm run dev:server   # API + WebSocket + Settlement Watcher on :8080
 npm run dev:web      # Vite UI on :5173 (proxies /api, /ws, /docs/archive to :8080)
 npm run dev:oracle   # Optional self-hosted Price Oracle on :7080
 ```
+
+## Trading API (batch auction)
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/api/v1/series` | Series list with aggregated book levels and last clearing premium |
+| POST | `/api/v1/orders` | Submit a signed order (`SubmitOrderRequest`) |
+| GET / DELETE | `/api/v1/orders/:id` | Order status / signed cancel (`{ "signature" }`) |
+| GET | `/api/v1/batches?seriesId=&limit=` | Batch transcripts (input, result, hashes) for independent re-runs |
+| POST | `/api/v1/contracts/:address/funding/inputs` | A side commits its coins and change address (signed) |
+| POST | `/api/v1/contracts/:address/funding/signature` | A side returns its wallet-signed funding tx |
+| POST | `/api/v1/contracts/:address/settle` | Broadcast a ready settlement |
+
+Signing digests (`orderSigningDigest`, `cancelSigningDigest`, `fundingInputsSigningDigest`) are in `packages/shared/src/series.ts` and match `crates/optn-match`. Signatures may be hex Schnorr or DER over the digest, or a base64 signed message (`bch_signMessage`) of the digest's hex.
 
 ## Server Deployment (Docker Compose)
 

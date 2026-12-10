@@ -1,5 +1,6 @@
 import path from 'node:path';
 import type { BchNetwork } from './services/chainClient.js';
+import { findMatchEngineBinary } from './services/matchEngine.js';
 import {
   DEFAULT_ORACLE_RELAY_URL,
   resolveOptnHedgeFeeConfig,
@@ -28,6 +29,13 @@ export interface ServerConfig {
   bchNetwork: BchNetwork;
   /** `host:port[:scheme]` list; empty = CashScript defaults for the network; null = chain access disabled. */
   electrumServers: string[] | null;
+  /** Path of the optn-match binary; null when none was found (batch auction off). */
+  matchEngineBinary: string | null;
+  /** Oracle currencies that get standard series. */
+  seriesUnitCodes: string[];
+  fundingInputsWindowMs: number;
+  fundingSigningWindowMs: number;
+  fundingMaxPriceMoveBps: number;
   docsArchiveDir: string;
   webDistDir: string;
   feeConfig: OptnHedgeFeeConfig;
@@ -77,6 +85,11 @@ export function loadServerConfig(): ServerConfig {
           .map((s) => s.trim())
           .filter(Boolean);
 
+  const seriesUnitCodes = (process.env.SERIES_UNITS ?? 'USD')
+    .split(',')
+    .map((s) => s.trim().toUpperCase())
+    .filter(Boolean);
+
   const repoRoot = path.resolve(
     path.dirname(new URL(import.meta.url).pathname),
     '../../..',
@@ -102,6 +115,18 @@ export function loadServerConfig(): ServerConfig {
     fundingWatchMs,
     bchNetwork,
     electrumServers,
+    matchEngineBinary: findMatchEngineBinary([
+      process.env.OPTN_MATCH_BIN ?? '',
+      path.join(repoRoot, 'target', 'release', 'optn-match'),
+      '/usr/local/bin/optn-match',
+    ]),
+    seriesUnitCodes,
+    fundingInputsWindowMs:
+      Number.parseInt(process.env.FUNDING_INPUTS_WINDOW_MS ?? '', 10) || 10 * 60_000,
+    fundingSigningWindowMs:
+      Number.parseInt(process.env.FUNDING_SIGNING_WINDOW_MS ?? '', 10) || 120_000,
+    fundingMaxPriceMoveBps:
+      Number.parseInt(process.env.FUNDING_MAX_PRICE_MOVE_BPS ?? '', 10) || 100,
     docsArchiveDir: path.join(repoRoot, 'docs', 'archive'),
     webDistDir: path.join(repoRoot, 'apps', 'web', 'dist'),
     feeConfig: resolveOptnHedgeFeeConfig(undefined, true),

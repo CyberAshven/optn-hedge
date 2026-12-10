@@ -44,6 +44,11 @@ export interface CompileP2PContractParams {
   lowLiquidationPriceMultiplier: number;
   highLiquidationPriceMultiplier: number;
   makerPremiumBps: number;
+  /**
+   * Exact premium in sats, positive = taker pays maker. When set it replaces
+   * the `makerPremiumBps` × maker collateral calculation (batch auction fills).
+   */
+  premiumSatoshisOverride?: bigint;
   bchUsdPrice: number | null;
 }
 
@@ -126,6 +131,7 @@ export class AnyHedgeService {
     const makerCollateral =
       params.makerSide === 'short' ? shortInputInSatoshis : longInputInSatoshis;
     const rawMakerPremium =
+      params.premiumSatoshisOverride ??
       (makerCollateral * BigInt(Math.round(params.makerPremiumBps))) / 10_000n;
 
     // In AnyHedge funding tx:

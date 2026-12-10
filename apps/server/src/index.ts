@@ -22,6 +22,9 @@ import {
   type RegisterFundingRequest,
   type SimulationRequest,
   type SimulationResponse,
+  type SubmitFundingInputsRequest,
+  type SubmitFundingSignatureRequest,
+  type SubmitOrderRequest,
   type TakeOfferRequest,
 } from '@optn-hedge/shared';
 import { loadServerConfig, type ServerConfig } from './config.js';
@@ -36,6 +39,9 @@ import {
   type OrderbookEvent,
 } from './services/orderbookService.js';
 import { SettlementWatcher } from './services/settlementWatcher.js';
+import { BatchAuctionService } from './services/batchAuctionService.js';
+import { FundingSessionService } from './services/fundingSessionService.js';
+import { RustMatchEngine } from './services/matchEngine.js';
 import { StateStore } from './store.js';
 
 export interface OptnHedgeAppContext {
@@ -48,6 +54,8 @@ export interface OptnHedgeAppContext {
   anyhedgeService: AnyHedgeService;
   orderbookService: OrderbookService;
   settlementWatcher: SettlementWatcher;
+  batchAuction: BatchAuctionService | null;
+  fundingSessions: FundingSessionService | null;
   start: () => Promise<void>;
   stop: () => Promise<void>;
 }
@@ -101,6 +109,7 @@ export async function createOptnHedgeApp(
         ticks,
         oracleStatus: oracleService.getRelayStatus(),
       });
+      void batchAuction?.runDueBatches();
     },
   );
   const networkProvider = config.electrumServers
@@ -118,16 +127,58 @@ export async function createOptnHedgeApp(
     oracleCatalog,
     onEvent: (event: OrderbookEvent) => broadcast(event),
   });
+  const chain = networkProvider ? new ElectrumChainClient(networkProvider) : null;
+  let batchAuction: BatchAuctionService | null = null;
+  let batchAuctionUnavailable = '';
+  if (!chain) {
+    batchAuctionUnavailable = 'chain access is disabled (ELECTRUM_SERVERS=none)';
+  } else if (!config.matchEngineBinary) {
+    batchAuctionUnavailable = 'optn-match binary not found (build it or set OPTN_MATCH_BIN)';
+  } else {
+    batchAuction = new BatchAuctionService({
+      store,
+      oracleService,
+      anyhedgeService,
+      engine: new RustMatchEngine(config.matchEngineBinary),
+      chain,
+      network: config.bchNetwork,
+      oracleCatalog,
+      unitCodes: config.seriesUnitCodes,
+      onEvent: (event) => broadcast(event),
+    });
+  }
+  if (batchAuctionUnavailable) {
+    console.warn(`Batch auction disabled: ${batchAuctionUnavailable}.`);
+  }
+
   const settlementWatcher = new SettlementWatcher({
     store,
     oracleService,
     anyhedgeService,
-    chain: networkProvider ? new ElectrumChainClient(networkProvider) : null,
+    chain,
     autoBroadcast: config.settlementAutoBroadcast,
     fundingWatchMs: config.fundingWatchMs,
     onContractUpdated: (contract) =>
       broadcast({ type: 'contract_updated', contract }),
   });
+
+  const fundingSessions = chain
+    ? new FundingSessionService({
+        store,
+        chain,
+        oracleService,
+        settlementWatcher,
+        network: config.bchNetwork,
+        inputsWindowMs: config.fundingInputsWindowMs,
+        signingWindowMs: config.fundingSigningWindowMs,
+        maxPriceMoveBps: config.fundingMaxPriceMoveBps,
+        onVoided: async (contract, defaultedSides) => {
+          await batchAuction?.handleVoidedContract(contract, defaultedSides);
+        },
+        onContractUpdated: (contract) => broadcast({ type: 'contract_updated', contract }),
+      })
+    : null;
+  let fundingExpiryTimer: NodeJS.Timeout | null = null;
 
   const app = express();
   app.use(cors());
@@ -145,6 +196,7 @@ export async function createOptnHedgeApp(
       contractsTracked: orderbookService.listContracts().length,
       network: config.bchNetwork,
       chainVerification: settlementWatcher.hasChain,
+      batchAuction: batchAuction !== null,
       settlementAutoBroadcast: config.settlementAutoBroadcast,
     });
   });
@@ -424,6 +476,41 @@ export async function createOptnHedgeApp(
     },
   );
 
+  const requireSessions = (res: Response): FundingSessionService | null => {
+    if (!fundingSessions) {
+      res.status(503).json({ error: 'Funding sessions need chain access (ELECTRUM_SERVERS).' });
+    }
+    return fundingSessions;
+  };
+
+  app.post('/api/v1/contracts/:address/funding/inputs', async (req: Request, res: Response) => {
+    const sessions = requireSessions(res);
+    if (!sessions) return;
+    try {
+      const contract = await sessions.submitInputs(
+        String(req.params.address ?? ''),
+        req.body as SubmitFundingInputsRequest,
+      );
+      res.json({ contract });
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : 'Inputs rejected.' });
+    }
+  });
+
+  app.post('/api/v1/contracts/:address/funding/signature', async (req: Request, res: Response) => {
+    const sessions = requireSessions(res);
+    if (!sessions) return;
+    try {
+      const contract = await sessions.submitSignature(
+        String(req.params.address ?? ''),
+        req.body as SubmitFundingSignatureRequest,
+      );
+      res.json({ contract });
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : 'Signature rejected.' });
+    }
+  });
+
   app.post(
     '/api/v1/contracts/:address/settle',
     async (req: Request, res: Response) => {
@@ -437,6 +524,60 @@ export async function createOptnHedgeApp(
       }
     },
   );
+
+  const requireAuction = (res: Response): BatchAuctionService | null => {
+    if (!batchAuction) {
+      res.status(503).json({ error: `Batch auction unavailable: ${batchAuctionUnavailable}.` });
+    }
+    return batchAuction;
+  };
+
+  app.get('/api/v1/series', (_req: Request, res: Response) => {
+    const auction = requireAuction(res);
+    if (auction) res.json({ series: auction.listSeries() });
+  });
+
+  app.post('/api/v1/orders', async (req: Request, res: Response) => {
+    const auction = requireAuction(res);
+    if (!auction) return;
+    try {
+      const order = await auction.submitOrder(req.body as SubmitOrderRequest);
+      res.status(201).json({ order });
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : 'Order rejected.' });
+    }
+  });
+
+  app.get('/api/v1/orders/:id', (req: Request, res: Response) => {
+    const auction = requireAuction(res);
+    if (!auction) return;
+    const order = auction.getOrder(String(req.params.id ?? ''));
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    res.json({ order });
+  });
+
+  app.delete('/api/v1/orders/:id', async (req: Request, res: Response) => {
+    const auction = requireAuction(res);
+    if (!auction) return;
+    try {
+      const signature = String((req.body as { signature?: unknown } | undefined)?.signature ?? '');
+      const order = await auction.cancelOrder(String(req.params.id ?? ''), signature);
+      res.json({ order });
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : 'Cancel failed.' });
+    }
+  });
+
+  app.get('/api/v1/batches', (req: Request, res: Response) => {
+    const auction = requireAuction(res);
+    if (!auction) return;
+    const seriesId = typeof req.query.seriesId === 'string' ? req.query.seriesId : undefined;
+    const limit = Number.parseInt(String(req.query.limit ?? '20'), 10) || 20;
+    res.json({ batches: auction.listBatches(seriesId, limit) });
+  });
 
   if (fs.existsSync(config.docsArchiveDir)) {
     app.use('/docs/archive', express.static(config.docsArchiveDir));
@@ -465,6 +606,11 @@ export async function createOptnHedgeApp(
   const start = async (): Promise<void> => {
     oracleService.startPolling(config.oraclePollMs);
     settlementWatcher.start(config.settlementPollMs);
+    if (fundingSessions) {
+      fundingExpiryTimer = setInterval(() => {
+        void fundingSessions.expireSessions().catch(() => undefined);
+      }, 15_000);
+    }
     await new Promise<void>((resolve) => {
       server.listen(config.port, config.host, resolve);
     });
@@ -473,6 +619,7 @@ export async function createOptnHedgeApp(
   const stop = async (): Promise<void> => {
     oracleService.stopPolling();
     settlementWatcher.stop();
+    if (fundingExpiryTimer) clearInterval(fundingExpiryTimer);
     for (const ws of clients) {
       ws.close();
     }
@@ -491,6 +638,8 @@ export async function createOptnHedgeApp(
     anyhedgeService,
     orderbookService,
     settlementWatcher,
+    batchAuction,
+    fundingSessions,
     start,
     stop,
   };

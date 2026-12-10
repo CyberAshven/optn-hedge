@@ -133,7 +133,11 @@ What OPTN explicitly will **not** do: run a house market maker, seed a pool with
 
 ### 5.2 Phases
 
-Status (2026-12-10, branch `build/phase1-settlement-match`): Phase 1 is implemented in `apps/server` (on-chain funding check, ordered oracle scan, automatic payout broadcast, external-spend detection, standalone `settle` command). The Phase 2 engine core is implemented in `crates/optn-match`; signed-order verification against Fulcrum and the server integration are still to do.
+Status (2026-12-10, branch `build/phase1-settlement-match`):
+- Phase 1 done in `apps/server`: on-chain funding check, ordered oracle scan, automatic payout broadcast, external-spend detection, standalone `settle` command.
+- Phase 2 done: `crates/optn-match` engine, wired into the server (`BatchAuctionService`) with signed orders, Fulcrum proof of funds, per-tick batches and published transcripts.
+- Phase 3 server side done: one-transaction funding with WalletConnect `bch_signTransaction` requests, signing window, price-move guard, default handling and per-key reliability counters. Still to do: the WalletConnect client in `apps/web` (needs a WalletConnect project id) and the chipnet run.
+- Choices made where the plan was open: HEDGE uses low liquidation 0.50; LONG series use high liquidation 10; SHORT_2X uses low liquidation 0.50; 1 lot = 10 units of the oracle currency; premium is in bps of the contract's nominal value at the start price; marginal orders are rationed by time priority (not pro-rata); a key is suspended at 3 funding defaults when it has more defaults than completed fundings.
 
 | Phase | Deliverable | Depends on | Notes |
 | --- | --- | --- | --- |

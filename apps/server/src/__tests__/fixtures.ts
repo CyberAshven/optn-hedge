@@ -1,13 +1,22 @@
 import {
   CashAddressType,
+  SigningSerializationFlag,
   binToHex,
+  decodePrivateKeyWif,
+  decodeTransaction,
   encodeCashAddress,
+  encodeDataPush,
   encodePrivateKeyWif,
   encodeTransaction,
+  flattenBinArray,
+  generateSigningSerializationBCH,
   hash160,
+  hash256,
   hashTransaction,
   hexToBin,
+  lockingBytecodeToCashAddress,
   secp256k1,
+  type Output,
 } from '@bitauth/libauth';
 import { AnyHedgeManager } from '@generalprotocols/anyhedge';
 import { OracleData } from '@generalprotocols/price-oracle';
@@ -141,9 +150,126 @@ export class FakeChain implements ChainClient {
   async getBlockHeight(): Promise<number> {
     return 900_000;
   }
-  async sendRawTransaction(): Promise<string> {
-    throw new Error('FakeChain does not broadcast');
+  readonly broadcasts: string[] = [];
+
+  /** Records the tx and makes its outputs spendable, like a mempool accept. */
+  async sendRawTransaction(transactionHex: string): Promise<string> {
+    const tx = decodeTransaction(hexToBin(transactionHex));
+    if (typeof tx === 'string') throw new Error(tx);
+    const txid = hashTransaction(hexToBin(transactionHex));
+    for (const input of tx.inputs) {
+      const spentTxid = binToHex(input.outpointTransactionHash);
+      for (const [address, list] of this.utxos) {
+        this.utxos.set(
+          address,
+          list.filter((u) => !(u.txid === spentTxid && u.vout === input.outpointIndex)),
+        );
+      }
+    }
+    this.broadcasts.push(transactionHex);
+    this.addTransaction(txid, transactionHex, tx.outputs);
+    return txid;
   }
+
+  addTransaction(txid: string, hex: string, outputs: ReadonlyArray<Output>): void {
+    this.transactions.set(txid, hex);
+    outputs.forEach((output, vout) => {
+      const address = lockingBytecodeToCashAddress({
+        bytecode: output.lockingBytecode,
+        prefix: 'bitcoincash',
+      });
+      if (typeof address === 'string') return;
+      const list = this.utxos.get(address.address) ?? [];
+      list.push({ txid, vout, satoshis: output.valueSatoshis, height: 0 });
+      this.utxos.set(address.address, list);
+    });
+  }
+
+  /** Creates a tx paying `amounts` to `address` and returns the "txid:vout" outpoints. */
+  fund(address: string, amounts: ReadonlyArray<bigint>, salt: number): string[] {
+    const lockingBytecode = hexToBin(addressToLockingBytecodeHex(address));
+    const bin = encodeTransaction({
+      version: 2,
+      locktime: 0,
+      inputs: [
+        {
+          outpointTransactionHash: new Uint8Array(32).fill(salt & 0xff),
+          outpointIndex: salt,
+          sequenceNumber: 0xffffffff,
+          unlockingBytecode: new Uint8Array(),
+        },
+      ],
+      outputs: amounts.map((valueSatoshis) => ({ lockingBytecode, valueSatoshis })),
+    });
+    const txid = hashTransaction(bin);
+    const tx = decodeTransaction(bin);
+    if (typeof tx === 'string') throw new Error(tx);
+    this.addTransaction(txid, binToHex(bin), tx.outputs);
+    return amounts.map((_, vout) => `${txid}:${vout}`);
+  }
+}
+
+const SIGHASH_ALL_FORKID = SigningSerializationFlag.allOutputs | SigningSerializationFlag.forkId;
+
+/** Parser from the WalletConnect BCH spec (wc2-bch-bcr) for libauth `stringify` JSON. */
+export function parseWalletConnectJson(json: string): unknown {
+  return JSON.parse(json, (_key, value) => {
+    if (typeof value === 'string') {
+      const bigint = /^<bigint: (?<v>[0-9]*)n>$/.exec(value);
+      if (bigint?.groups) return BigInt(bigint.groups.v);
+      const bytes = /^<Uint8Array: 0x(?<hex>[0-9a-f]*)>$/u.exec(value);
+      if (bytes?.groups) return hexToBin(bytes.groups.hex);
+    }
+    return value;
+  });
+}
+
+/**
+ * Acts like a wallet answering `bch_signTransaction`: signs (Schnorr,
+ * SIGHASH_ALL|FORKID) every input with an empty unlocking bytecode whose
+ * source output is this key's P2PKH, and returns the signed tx hex.
+ */
+export function walletSignTransaction(walletConnectJson: string, wif: string): string {
+  const request = parseWalletConnectJson(walletConnectJson) as {
+    transaction: string;
+    sourceOutputs: Output[];
+  };
+  const key = decodePrivateKeyWif(wif);
+  if (typeof key === 'string') throw new Error(key);
+  const publicKey = secp256k1.derivePublicKeyCompressed(key.privateKey);
+  if (typeof publicKey === 'string') throw new Error(publicKey);
+  const ownLock = binToHex(flattenBinArray([hexToBin('76a914'), hash160(publicKey), hexToBin('88ac')]));
+  const transaction = decodeTransaction(hexToBin(request.transaction));
+  if (typeof transaction === 'string') throw new Error(transaction);
+  const inputs = transaction.inputs.map((input, index) => {
+    const source = request.sourceOutputs[index];
+    if (input.unlockingBytecode.length > 0 || binToHex(source.lockingBytecode) !== ownLock) {
+      return input;
+    }
+    const serialization = generateSigningSerializationBCH(
+      { inputIndex: index, sourceOutputs: request.sourceOutputs, transaction },
+      { coveredBytecode: source.lockingBytecode, signingSerializationType: Uint8Array.of(SIGHASH_ALL_FORKID) },
+    );
+    const signature = secp256k1.signMessageHashSchnorr(key.privateKey, hash256(serialization));
+    if (typeof signature === 'string') throw new Error(signature);
+    return {
+      ...input,
+      unlockingBytecode: flattenBinArray([
+        encodeDataPush(flattenBinArray([signature, Uint8Array.of(SIGHASH_ALL_FORKID)])),
+        encodeDataPush(publicKey),
+      ]),
+    };
+  });
+  return binToHex(encodeTransaction({ ...transaction, inputs }));
+}
+
+/** Schnorr signature (hex) over a 32-byte digest, as a bot or SDK would send. */
+export function signDigestSchnorr(digest: Uint8Array, wif: string): string {
+  const key = decodePrivateKeyWif(wif);
+  if (typeof key === 'string') throw new Error(key);
+  const signature = secp256k1.signMessageHashSchnorr(key.privateKey, digest);
+  if (typeof signature === 'string') throw new Error(signature);
+  return binToHex(signature);
 }
 
 export interface FundingTxOptions {
