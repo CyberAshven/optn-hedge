@@ -11,6 +11,7 @@ import {
   orderSigningDigest,
   type ContractSide,
   type MatchedContract,
+  type MutualCloseKind,
   type SeriesOrder,
 } from '@optn-hedge/shared';
 import { api } from '../api';
@@ -257,3 +258,58 @@ export async function signFunding(
   return (await api.submitFundingSignature(contract.contractAddress, { side, signedTransactionHex })).contract;
 }
 
+
+/** The side whose mutual-redeem key this wallet holds, and where that key lives. */
+export function walletSideForContract(
+  wallet: WizardConnectWallet,
+  contract: MatchedContract,
+): { side: ContractSide; key: WalletAddress } | null {
+  for (const key of wallet.addresses()) {
+    if (key.publicKeyHex === contract.shortMutualRedeemPublicKey) return { side: 'short', key };
+    if (key.publicKeyHex === contract.longMutualRedeemPublicKey) return { side: 'long', key };
+  }
+  return null;
+}
+
+/**
+ * Signs a mutual early close with the wallet and submits it. With `terms`,
+ * this proposes new terms; without, it signs the open proposal.
+ */
+export async function signMutualClose(
+  wallet: WizardConnectWallet,
+  contract: MatchedContract,
+  terms?: { kind: MutualCloseKind; settlementPrice?: string },
+): Promise<MatchedContract> {
+  const mine = walletSideForContract(wallet, contract);
+  if (!mine) throw new Error("This wallet does not hold either side's key for this contract.");
+  let json: string;
+  let settlementPrice = terms?.settlementPrice;
+  if (terms) {
+    const { preview } = await api.mutualClosePreview(contract.contractAddress, terms.kind, terms.settlementPrice);
+    json = preview.walletConnectRequests[mine.side];
+    settlementPrice = preview.settlementPrice;
+  } else {
+    const open = contract.mutualClose;
+    if (!open || open.status !== 'collecting_signatures') throw new Error('There is no open close proposal.');
+    json = open.walletConnectRequests[mine.side];
+  }
+  const { parseExtendedJson } = await import('@wizardconnect/core');
+  const request = parseExtendedJson(json) as {
+    transaction: string;
+    sourceOutputs: Array<Record<string, unknown>>;
+    userPrompt?: string;
+  };
+  const signedTransactionHex = await wallet.signTransaction({
+    transactionHex: request.transaction,
+    sourceOutputs: request.sourceOutputs,
+    inputPaths: [[0, mine.key.path, mine.key.index]],
+    userPrompt: request.userPrompt ?? 'Close OPTN Hedge contract early',
+  });
+  return (
+    await api.submitMutualClose(contract.contractAddress, {
+      side: mine.side,
+      ...(terms ? { kind: terms.kind, settlementPrice } : {}),
+      signedTransactionHex,
+    })
+  ).contract;
+}

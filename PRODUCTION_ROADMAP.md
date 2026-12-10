@@ -19,7 +19,7 @@ This document tracks everything required to take **OPTN Hedge** from its current
 | Web dApp (`apps/web`) | MVP | Live simulator, 9-oracle tickers, orderbook, contracts view, docs/audit PDFs |
 | Atomic Collaborative P2P Funding + WalletConnect v2 | **Not Started** | **Mainnet blocker** — currently manual CashAddress/TXID entry |
 | Electrum/Fulcrum UTXO Verification & Auto-Broadcast Settlement | **Not Started** | **Mainnet blocker** — currently evaluates oracle triggers without broadcasting |
-| Mutual Early Redemption (Cooperative Close) | **Not Started** | Required for full AnyHedge v0.12 parity |
+| Mutual Early Redemption (Cooperative Close) | Done (TypeScript) | Server + wallet panel; verified on chipnet; real-wallet contract-input signing still to test |
 | Production Hardening & Chipnet E2E On-Chain Verification | **Not Started** | Required before mainnet launch |
 
 ---

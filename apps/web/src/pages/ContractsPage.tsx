@@ -3,7 +3,14 @@ import QRCode from 'qrcode';
 import { expectedContractOutputSatoshis, type MatchedContract } from '@optn-hedge/shared';
 import { api } from '../api';
 import { FeeBreakdown } from '../components/FeeBreakdown';
-import { commitFundingInputs, loadOrderRecords, mySide, signFunding } from '../wallet/walletActions';
+import {
+  commitFundingInputs,
+  loadOrderRecords,
+  mySide,
+  signFunding,
+  signMutualClose,
+  walletSideForContract,
+} from '../wallet/walletActions';
 import type { WalletStatus, WizardConnectWallet } from '../wallet/wizardConnect';
 
 interface ContractsPageProps {
@@ -111,6 +118,123 @@ function WalletFunding({
         and the deal is cancelled if either side misses its deadline.
       </p>
       {step}
+      {error && <div className="alert alert-error">{error}</div>}
+    </div>
+  );
+}
+
+const satsToBch = (sats: string | undefined): string =>
+  sats === undefined ? '—' : `${(Number(sats) / 1e8).toFixed(8)} BCH`;
+
+function MutualClose({
+  contract,
+  wallet,
+  walletStatus,
+  onOpenWallet,
+  onContractUpdated,
+}: {
+  contract: MatchedContract;
+  wallet: WizardConnectWallet | null;
+  walletStatus: WalletStatus;
+  onOpenWallet: () => void;
+  onContractUpdated: (contract: MatchedContract) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const close = contract.mutualClose;
+  const live = contract.status === 'funded' || contract.status === 'settlement_ready';
+  if (!live && close?.status !== 'broadcast') return null;
+
+  const connected = walletStatus.state === 'connected' && wallet !== null;
+  const mine = connected ? walletSideForContract(wallet!, contract) : null;
+  const open = close?.status === 'collecting_signatures' && close.expiresAtMs > Date.now() ? close : undefined;
+  const priceScale = Number(contract.startPrice) > 0 ? contract.humanStartPrice / Number(contract.startPrice) : 0;
+  const humanPrice = (raw?: string) =>
+    raw === undefined ? '' : ` at ${(Number(raw) * priceScale).toFixed(2)} ${contract.unitCode}`;
+
+  const run = async (action: () => Promise<MatchedContract>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      onContractUpdated(await action());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  let body: JSX.Element;
+  if (close?.status === 'broadcast') {
+    body = (
+      <div className="alert alert-success">
+        Closed early in transaction <span className="mono">{close.txId}</span>.
+      </div>
+    );
+  } else if (!connected) {
+    body = (
+      <button type="button" className="btn btn-sm" onClick={onOpenWallet}>
+        Connect the wallet that holds this contract&apos;s key
+      </button>
+    );
+  } else if (!mine) {
+    body = <div className="alert alert-info">This wallet is not a party to this contract.</div>;
+  } else if (open) {
+    const signedByMe = mine.side === 'short' ? open.shortSigned : open.longSigned;
+    body = (
+      <>
+        <div className="alert alert-info">
+          {open.proposedBy === mine.side ? 'You proposed' : `The ${open.proposedBy} side proposed`}{' '}
+          {open.kind === 'refund' ? 'a refund' : `an early close${humanPrice(open.settlementPrice)}`}: short receives{' '}
+          {satsToBch(open.shortPayoutSatoshis)}, long receives {satsToBch(open.longPayoutSatoshis)}. Open until{' '}
+          {new Date(open.expiresAtMs).toLocaleTimeString()}.
+        </div>
+        {signedByMe ? (
+          <div className="alert alert-info">You signed. Waiting for the other side.</div>
+        ) : (
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={busy}
+            onClick={() => void run(() => signMutualClose(wallet!, contract))}
+          >
+            Sign and close now
+          </button>
+        )}
+        {open.error && <div className="alert alert-error">{open.error}</div>}
+      </>
+    );
+  } else {
+    body = (
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <button
+          type="button"
+          className="btn btn-primary btn-sm"
+          disabled={busy}
+          onClick={() => void run(() => signMutualClose(wallet!, contract, { kind: 'early_maturation' }))}
+        >
+          Propose early close at the current price
+        </button>
+        <button
+          type="button"
+          className="btn btn-sm"
+          disabled={busy}
+          onClick={() => void run(() => signMutualClose(wallet!, contract, { kind: 'refund' }))}
+        >
+          Propose refund
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="card-subtle" style={{ marginTop: 16 }}>
+      <h4 style={{ margin: '0 0 6px' }}>Close early{mine ? ` (${mine.side} side)` : ''}</h4>
+      <p style={{ color: 'var(--text-muted)', fontSize: '0.84rem', marginTop: 0 }}>
+        Both sides can agree to end the contract before maturity. One side proposes and signs, the other signs the
+        same transaction, and it pays out immediately to both payout addresses.
+      </p>
+      {body}
       {error && <div className="alert alert-error">{error}</div>}
     </div>
   );
@@ -370,6 +494,14 @@ export function ContractsPage({
               />
 
               <WalletFunding
+                contract={selected}
+                wallet={wallet}
+                walletStatus={walletStatus}
+                onOpenWallet={onOpenWallet}
+                onContractUpdated={onContractUpdated}
+              />
+
+              <MutualClose
                 contract={selected}
                 wallet={wallet}
                 walletStatus={walletStatus}

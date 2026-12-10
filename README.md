@@ -67,6 +67,8 @@ npm run dev:oracle   # Optional self-hosted Price Oracle on :7080
 | POST | `/api/v1/contracts/:address/funding/inputs` | A side commits its coins and change address (signed) |
 | POST | `/api/v1/contracts/:address/funding/signature` | A side returns its wallet-signed funding tx |
 | POST | `/api/v1/contracts/:address/settle` | Broadcast a ready settlement |
+| GET | `/api/v1/contracts/:address/mutual-close/preview` | Terms and unsigned tx for an early close (`kind=early_maturation` or `refund`, optional `settlementPrice`) |
+| POST | `/api/v1/contracts/:address/mutual-close` | Propose an early close (with `kind`) or sign the open one; broadcasts once both sides signed |
 
 Signing digests (`orderSigningDigest`, `cancelSigningDigest`, `fundingInputsSigningDigest`) are in `packages/shared/src/series.ts` and match `crates/optn-match`. A signature can be:
 

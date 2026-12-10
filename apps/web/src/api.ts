@@ -4,6 +4,8 @@ import type {
   SeriesSummaryDto,
   SubmitFundingInputsRequest,
   SubmitFundingSignatureRequest,
+  MutualCloseKind,
+  SubmitMutualCloseRequest,
   SubmitOrderRequest,
   CreateOfferRequest,
   EnrichedP2POffer,
@@ -25,6 +27,15 @@ export type OracleWithTick = OracleCatalogEntry & {
   /** Latest maturity (unix seconds) that can still settle against this oracle. */
   latestSafeMaturityTimestamp: number;
 };
+
+export interface MutualClosePreview {
+  kind: MutualCloseKind;
+  settlementPrice?: string;
+  shortPayoutSatoshis: string;
+  longPayoutSatoshis: string;
+  unsignedTransactionHex: string;
+  walletConnectRequests: { short: string; long: string };
+}
 
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -127,6 +138,16 @@ export const api = {
   submitFundingSignature: (contractAddress: string, body: SubmitFundingSignatureRequest) =>
     jsonFetch<{ contract: MatchedContract }>(
       `/api/v1/contracts/${encodeURIComponent(contractAddress)}/funding/signature`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  mutualClosePreview: (contractAddress: string, kind: MutualCloseKind, settlementPrice?: string) =>
+    jsonFetch<{ preview: MutualClosePreview }>(
+      `/api/v1/contracts/${encodeURIComponent(contractAddress)}/mutual-close/preview?kind=${kind}` +
+        (settlementPrice ? `&settlementPrice=${encodeURIComponent(settlementPrice)}` : ''),
+    ),
+  submitMutualClose: (contractAddress: string, body: SubmitMutualCloseRequest) =>
+    jsonFetch<{ contract: MatchedContract }>(
+      `/api/v1/contracts/${encodeURIComponent(contractAddress)}/mutual-close`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
   settle: (contractAddress: string) =>

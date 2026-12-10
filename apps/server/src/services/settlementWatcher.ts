@@ -208,6 +208,18 @@ export class SettlementWatcher {
     });
   }
 
+  /**
+   * Runs `work` while no watcher step touches the contract, waiting briefly
+   * for a running step to finish. Used by other broadcasters (mutual close).
+   */
+  async withContractLock<T>(contractAddress: string, work: () => Promise<T>): Promise<T> {
+    const address = contractAddress.trim();
+    for (let attempt = 0; attempt < 50 && this.inFlight.has(address); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return this.exclusive(address, work);
+  }
+
   /** Broadcasts the payout for a settlement-ready contract (API trigger). */
   async settle(contractAddress: string): Promise<MatchedContract> {
     const address = contractAddress.trim();
@@ -248,7 +260,7 @@ export class SettlementWatcher {
       ...contract,
       status: 'settled',
       settlementTxId: spendingTxId,
-      settlementType: 'external',
+      settlementType: contract.mutualClose?.txId === spendingTxId ? 'mutual' : 'external',
       settlementError: undefined,
       settledAtMs: this.now(),
     });

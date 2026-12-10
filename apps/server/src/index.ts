@@ -25,6 +25,8 @@ import {
   type SimulationResponse,
   type SubmitFundingInputsRequest,
   type SubmitFundingSignatureRequest,
+  type MutualCloseKind,
+  type SubmitMutualCloseRequest,
   type SubmitOrderRequest,
   type TakeOfferRequest,
 } from '@optn-hedge/shared';
@@ -42,6 +44,7 @@ import {
 import { SettlementWatcher } from './services/settlementWatcher.js';
 import { BatchAuctionService } from './services/batchAuctionService.js';
 import { FundingSessionService } from './services/fundingSessionService.js';
+import { MutualCloseService } from './services/mutualCloseService.js';
 import { RustMatchEngine } from './services/matchEngine.js';
 import { StateStore } from './store.js';
 
@@ -57,6 +60,7 @@ export interface OptnHedgeAppContext {
   settlementWatcher: SettlementWatcher;
   batchAuction: BatchAuctionService | null;
   fundingSessions: FundingSessionService | null;
+  mutualClose: MutualCloseService | null;
   start: () => Promise<void>;
   stop: () => Promise<void>;
 }
@@ -187,6 +191,17 @@ export async function createOptnHedgeApp(
         onVoided: async (contract, defaultedSides) => {
           await batchAuction?.handleVoidedContract(contract, defaultedSides);
         },
+        onContractUpdated: (contract) => broadcast({ type: 'contract_updated', contract }),
+      })
+    : null;
+  const mutualClose = chain
+    ? new MutualCloseService({
+        store,
+        chain,
+        anyhedgeService,
+        oracleService,
+        settlementWatcher,
+        proposalWindowMs: config.mutualCloseWindowMs,
         onContractUpdated: (contract) => broadcast({ type: 'contract_updated', contract }),
       })
     : null;
@@ -537,6 +552,43 @@ export async function createOptnHedgeApp(
     },
   );
 
+  const requireMutualClose = (res: Response): MutualCloseService | null => {
+    if (!mutualClose) {
+      res.status(503).json({ error: 'Mutual close needs chain access (ELECTRUM_SERVERS).' });
+    }
+    return mutualClose;
+  };
+
+  app.get('/api/v1/contracts/:address/mutual-close/preview', async (req: Request, res: Response) => {
+    const service = requireMutualClose(res);
+    if (!service) return;
+    try {
+      const kind = String(req.query.kind ?? 'early_maturation') as MutualCloseKind;
+      if (kind !== 'early_maturation' && kind !== 'refund') {
+        res.status(400).json({ error: "kind must be 'early_maturation' or 'refund'." });
+        return;
+      }
+      const price = req.query.settlementPrice === undefined ? undefined : String(req.query.settlementPrice);
+      res.json({ preview: await service.preview(String(req.params.address ?? ''), kind, price) });
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : 'Preview failed.' });
+    }
+  });
+
+  app.post('/api/v1/contracts/:address/mutual-close', async (req: Request, res: Response) => {
+    const service = requireMutualClose(res);
+    if (!service) return;
+    try {
+      const contract = await service.submit(
+        String(req.params.address ?? ''),
+        (req.body ?? {}) as SubmitMutualCloseRequest,
+      );
+      res.json({ contract });
+    } catch (error) {
+      res.status(400).json({ error: error instanceof Error ? error.message : 'Mutual close rejected.' });
+    }
+  });
+
   const requireAuction = (res: Response): BatchAuctionService | null => {
     if (!batchAuction) {
       res.status(503).json({ error: `Batch auction unavailable: ${batchAuctionUnavailable}.` });
@@ -701,6 +753,7 @@ export async function createOptnHedgeApp(
     settlementWatcher,
     batchAuction,
     fundingSessions,
+    mutualClose,
     start,
     stop,
   };

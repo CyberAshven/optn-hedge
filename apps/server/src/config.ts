@@ -35,6 +35,8 @@ export interface ServerConfig {
   seriesUnitCodes: string[];
   fundingInputsWindowMs: number;
   fundingSigningWindowMs: number;
+  /** How long a mutual early close proposal stays open for the counterparty. */
+  mutualCloseWindowMs: number;
   fundingMaxPriceMoveBps: number;
   docsArchiveDir: string;
   webDistDir: string;
@@ -125,6 +127,8 @@ export function loadServerConfig(): ServerConfig {
       Number.parseInt(process.env.FUNDING_INPUTS_WINDOW_MS ?? '', 10) || 10 * 60_000,
     fundingSigningWindowMs:
       Number.parseInt(process.env.FUNDING_SIGNING_WINDOW_MS ?? '', 10) || 120_000,
+    mutualCloseWindowMs:
+      Number.parseInt(process.env.MUTUAL_CLOSE_WINDOW_MS ?? '', 10) || 30 * 60_000,
     fundingMaxPriceMoveBps:
       Number.parseInt(process.env.FUNDING_MAX_PRICE_MOVE_BPS ?? '', 10) || 100,
     docsArchiveDir: path.join(repoRoot, 'docs', 'archive'),
