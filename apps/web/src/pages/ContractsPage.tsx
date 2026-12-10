@@ -1,14 +1,119 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type JSX } from 'react';
 import QRCode from 'qrcode';
 import { expectedContractOutputSatoshis, type MatchedContract } from '@optn-hedge/shared';
 import { api } from '../api';
 import { FeeBreakdown } from '../components/FeeBreakdown';
+import { commitFundingInputs, loadOrderRecords, mySide, signFunding } from '../wallet/walletActions';
+import type { WalletStatus, WizardConnectWallet } from '../wallet/wizardConnect';
 
 interface ContractsPageProps {
   contracts: MatchedContract[];
   selectedAddress: string | null;
   onSelectAddress: (address: string) => void;
   onContractUpdated: (contract: MatchedContract) => void;
+  wallet: WizardConnectWallet | null;
+  walletStatus: WalletStatus;
+  onOpenWallet: () => void;
+}
+
+function WalletFunding({
+  contract,
+  wallet,
+  walletStatus,
+  onOpenWallet,
+  onContractUpdated,
+}: {
+  contract: MatchedContract;
+  wallet: WizardConnectWallet | null;
+  walletStatus: WalletStatus;
+  onOpenWallet: () => void;
+  onContractUpdated: (contract: MatchedContract) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const mine = mySide(contract, loadOrderRecords());
+  if (!mine) return null;
+  const { side, record } = mine;
+  const other = side === 'short' ? 'long' : 'short';
+  const session = contract.fundingSession;
+  const connected = walletStatus.state === 'connected' && wallet !== null;
+
+  const run = async (action: () => Promise<MatchedContract>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      onContractUpdated(await action());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  let step: JSX.Element;
+  if (contract.status === 'voided') {
+    step = <div className="alert alert-error">{session?.error ?? 'This contract was not funded in time.'}</div>;
+  } else if (contract.status !== 'awaiting_funding' || session?.status === 'broadcast') {
+    step = (
+      <div className="alert alert-success">
+        Funded in transaction <span className="mono">{contract.fundingTxId ?? session?.fundingTxId}</span>.
+      </div>
+    );
+  } else if (!connected) {
+    step = (
+      <button type="button" className="btn btn-primary btn-sm" onClick={onOpenWallet}>
+        Connect the wallet that placed this order
+      </button>
+    );
+  } else if (!session?.[side]) {
+    step = (
+      <button
+        type="button"
+        className="btn btn-primary btn-sm"
+        disabled={busy}
+        onClick={() => void run(() => commitFundingInputs(wallet!, contract, side, record))}
+      >
+        Step 1: commit my coins
+      </button>
+    );
+  } else if (session.status === 'collecting_inputs') {
+    step = (
+      <div className="alert alert-info">
+        Coins committed. Waiting for the {other} side until{' '}
+        {new Date(session.inputsDeadlineMs).toLocaleTimeString()}.
+      </div>
+    );
+  } else if (!session[side]?.signedTransactionHex) {
+    step = (
+      <button
+        type="button"
+        className="btn btn-primary btn-sm"
+        disabled={busy}
+        onClick={() => void run(() => signFunding(wallet!, contract, side, record))}
+      >
+        Step 2: sign the funding transaction
+      </button>
+    );
+  } else {
+    step = (
+      <div className="alert alert-info">
+        Signed. Waiting for the {other} side to sign until{' '}
+        {session.signingDeadlineMs ? new Date(session.signingDeadlineMs).toLocaleTimeString() : '—'}.
+      </div>
+    );
+  }
+
+  return (
+    <div className="card-subtle" style={{ marginTop: 16 }}>
+      <h4 style={{ margin: '0 0 6px' }}>Fund with your wallet ({side} side)</h4>
+      <p style={{ color: 'var(--text-muted)', fontSize: '0.84rem', marginTop: 0 }}>
+        Both traders fund this contract in one transaction. Nothing is sent until both wallets have signed,
+        and the deal is cancelled if either side misses its deadline.
+      </p>
+      {step}
+      {error && <div className="alert alert-error">{error}</div>}
+    </div>
+  );
 }
 
 export function ContractsPage({
@@ -16,6 +121,9 @@ export function ContractsPage({
   selectedAddress,
   onSelectAddress,
   onContractUpdated,
+  wallet,
+  walletStatus,
+  onOpenWallet,
 }: ContractsPageProps) {
   const selected =
     contracts.find((c) => c.contractAddress === selectedAddress) ??
@@ -259,6 +367,14 @@ export function ContractsPage({
               <FeeBreakdown
                 outputs={selected.devFeeOutputs}
                 totalSats={selected.totalDevFeeSatoshis}
+              />
+
+              <WalletFunding
+                contract={selected}
+                wallet={wallet}
+                walletStatus={walletStatus}
+                onOpenWallet={onOpenWallet}
+                onContractUpdated={onContractUpdated}
               />
 
               <div className="card-subtle" style={{ marginTop: 16 }}>

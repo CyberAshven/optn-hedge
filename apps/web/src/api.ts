@@ -1,4 +1,10 @@
 import type {
+  BatchRecord,
+  SeriesOrder,
+  SeriesSummaryDto,
+  SubmitFundingInputsRequest,
+  SubmitFundingSignatureRequest,
+  SubmitOrderRequest,
   CreateOfferRequest,
   EnrichedP2POffer,
   FeeConfigSummaryDto,
@@ -87,6 +93,41 @@ export const api = {
     jsonFetch<{ contract: MatchedContract }>(
       `/api/v1/contracts/${encodeURIComponent(contractAddress)}/check-settlement`,
       { method: 'POST' },
+    ),
+  health: () =>
+    jsonFetch<{ network: 'mainnet' | 'chipnet'; batchAuction?: boolean; chainVerification?: boolean }>(
+      '/api/v1/health',
+    ),
+  getSeries: () => jsonFetch<{ series: SeriesSummaryDto[] }>('/api/v1/series'),
+  requiredFunds: (seriesId: string, side: string, lots: number, limitPremiumBps: number) =>
+    jsonFetch<{ satoshis: string }>(
+      `/api/v1/series/${encodeURIComponent(seriesId)}/required-funds?side=${side}&lots=${lots}&limitPremiumBps=${limitPremiumBps}`,
+    ),
+  getBatches: (seriesId?: string, limit = 10) =>
+    jsonFetch<{ batches: BatchRecord[] }>(
+      `/api/v1/batches?limit=${limit}${seriesId ? `&seriesId=${encodeURIComponent(seriesId)}` : ''}`,
+    ),
+  submitOrder: (body: SubmitOrderRequest) =>
+    jsonFetch<{ order: SeriesOrder }>('/api/v1/orders', { method: 'POST', body: JSON.stringify(body) }),
+  getOrder: (id: string) => jsonFetch<{ order: SeriesOrder }>(`/api/v1/orders/${encodeURIComponent(id)}`),
+  cancelOrder: (id: string, signature: string) =>
+    jsonFetch<{ order: SeriesOrder }>(`/api/v1/orders/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ signature }),
+    }),
+  chainUtxos: (addresses: string[]) =>
+    jsonFetch<{
+      utxos: Array<{ address: string; txid: string; vout: number; satoshis: string; height: number }>;
+    }>('/api/v1/chain/utxos', { method: 'POST', body: JSON.stringify({ addresses }) }),
+  submitFundingInputs: (contractAddress: string, body: SubmitFundingInputsRequest) =>
+    jsonFetch<{ contract: MatchedContract }>(
+      `/api/v1/contracts/${encodeURIComponent(contractAddress)}/funding/inputs`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  submitFundingSignature: (contractAddress: string, body: SubmitFundingSignatureRequest) =>
+    jsonFetch<{ contract: MatchedContract }>(
+      `/api/v1/contracts/${encodeURIComponent(contractAddress)}/funding/signature`,
+      { method: 'POST', body: JSON.stringify(body) },
     ),
   settle: (contractAddress: string) =>
     jsonFetch<{ contract: MatchedContract }>(

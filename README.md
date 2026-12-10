@@ -12,6 +12,7 @@ Non-custodial, peer-to-peer derivatives for **Bitcoin Cash**. Open hedged positi
 - **Settle Without OPTN:** `npm --workspace @optn-hedge/server run settle -- /abs/path/contract.json --broadcast` settles a contract from its exported JSON using any Electrum server and oracle relay, so traders never depend on OPTN's server to get paid.
 - **Rust Matching Engine (`crates/optn-match`):** Deterministic batch auction for premium series, cleared once per oracle price update. Anyone can re-run a published batch and get the same fills and hashes.
 - **Signed Orders with Proof of Funds:** Orders are signed by the trader's key and must point at unspent coins locked to that key that cover the order. Each fill becomes its own contract, started at the oracle price published after the batch closed.
+- **Wallet Connection with WizardConnect:** Pair Paytaca, Selene or any WizardConnect wallet by QR code or `wiz://` link (Nostr relay, no account or API key). The wallet shares its public keys; it signs each order and funding transaction, and keys never leave it.
 - **One-Transaction Funding:** Both traders' coins fund a contract in a single transaction. The server builds it, each wallet signs only its own inputs (WalletConnect `bch_signTransaction`), and nothing is broadcast unless both signatures check out and the price stayed within `FUNDING_MAX_PRICE_MOVE_BPS`. A side that misses its deadline loses the match; the other side's order goes back on the book.
 
 ## Repository Structure
@@ -67,7 +68,13 @@ npm run dev:oracle   # Optional self-hosted Price Oracle on :7080
 | POST | `/api/v1/contracts/:address/funding/signature` | A side returns its wallet-signed funding tx |
 | POST | `/api/v1/contracts/:address/settle` | Broadcast a ready settlement |
 
-Signing digests (`orderSigningDigest`, `cancelSigningDigest`, `fundingInputsSigningDigest`) are in `packages/shared/src/series.ts` and match `crates/optn-match`. Signatures may be hex Schnorr or DER over the digest, or a base64 signed message (`bch_signMessage`) of the digest's hex.
+Signing digests (`orderSigningDigest`, `cancelSigningDigest`, `fundingInputsSigningDigest`) are in `packages/shared/src/series.ts` and match `crates/optn-match`. A signature can be:
+
+- hex Schnorr or DER over the digest (bots and SDKs);
+- a base64 signed message of the digest's hex (`bch_signMessage`);
+- `proof:<tx hex>` for wallets that only sign transactions (WizardConnect): a transaction spending the order's coins (the first on the trader key) to an `OP_RETURN` of `OPTN-HEDGE-PROOF` + digest, change back to the trader key, locktime 2100-01-01 and non-final sequences, so it can never be mined. See `packages/shared/src/proof.ts`; the server checks every input in the BCH VM and requires `SIGHASH_ALL`. A proof may spend coins on several keys of one wallet.
+
+Supporting endpoints: `GET /api/v1/series/:id/required-funds` and `POST /api/v1/chain/utxos` (unspent plain-BCH coins for up to 60 addresses).
 
 ## Server Deployment (Docker Compose)
 

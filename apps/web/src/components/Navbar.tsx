@@ -2,13 +2,14 @@ import { Wallet, ShieldCheck } from 'lucide-react';
 import type { OracleRelayStatusDto } from '@optn-hedge/shared';
 import type { OracleWithTick } from '../api';
 
-export type PageTab = 'home' | 'trade' | 'orderbook' | 'contracts' | 'docs';
+export type PageTab = 'home' | 'trade' | 'auction' | 'orderbook' | 'contracts' | 'docs';
 
 export interface UserIdentity {
   address: string;
   publicKey: string;
   label: string;
-  isLocalTestKey?: boolean;
+  /** How the identity was set: a paired WizardConnect wallet, typed in, or a browser test key. */
+  source: 'wizardconnect' | 'manual' | 'test';
 }
 
 interface NavbarProps {
@@ -40,6 +41,7 @@ export function Navbar({
   const tabs: Array<{ id: PageTab; label: string }> = [
     { id: 'home', label: 'Home' },
     { id: 'trade', label: 'Trade' },
+    { id: 'auction', label: 'Auction' },
     { id: 'orderbook', label: 'Orderbook' },
     { id: 'contracts', label: 'Contracts' },
     { id: 'docs', label: 'Docs & Audit' },
@@ -90,7 +92,7 @@ export function Navbar({
               <>
                 <ShieldCheck size={16} color="#26de81" />
                 <span className="mono">
-                  {identity.address.replace('bitcoincash:', '').slice(0, 8)}...
+                  {identity.address.replace(/^(bitcoincash|bchtest):/, '').slice(0, 8)}...
                 </span>
               </>
             ) : (
