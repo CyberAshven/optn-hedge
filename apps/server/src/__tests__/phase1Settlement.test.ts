@@ -19,6 +19,7 @@ import {
   type SettlementWindow,
   type SignedPriceMessage,
 } from '../services/settlementScanner.js';
+import { validateCashAddress } from '../services/orderbookService.js';
 import { SettlementWatcher } from '../services/settlementWatcher.js';
 import {
   FakeChain,
@@ -446,5 +447,16 @@ describe('SettlementWatcher (Phase 1)', () => {
       });
     expect(await at(watchMs - 1).pollOnce()).toBe(1);
     expect(await at(watchMs).pollOnce()).toBe(0);
+  });
+});
+
+describe('offer addresses follow the server network', () => {
+  it('accepts bchtest: only on chipnet and bitcoincash: only on mainnet', () => {
+    const chipnet = 'bchtest:qratgty2xnum0adzje8h7pyat6pf8ccdpsfuv5vqws';
+    const mainnet = 'bitcoincash:qqg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zye3kwllue';
+    expect(validateCashAddress(chipnet, 'bchtest')).toBe(chipnet);
+    expect(() => validateCashAddress(chipnet, 'bitcoincash')).toThrow(/bitcoincash:/);
+    expect(validateCashAddress(mainnet)).toBe(mainnet);
+    expect(() => validateCashAddress(mainnet, 'bchtest')).toThrow(/bchtest:/);
   });
 });

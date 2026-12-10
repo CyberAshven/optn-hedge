@@ -57,8 +57,10 @@ order is reported once, with the reason of the first stage that dropped it.
    - `fundingOutpoints` is empty, an entry is not
      `<64 lowercase hex txid>:<vout>` with `vout` a `u32` in decimal
      without leading zeros, or an entry repeats within the order;
-   - `signature` is not non-empty, even-length, lowercase hex. The engine
-     does not verify the signature; the server does.
+   - `signature` is empty, longer than 65536 bytes, or contains anything
+     but printable ASCII without spaces. The engine does not verify the
+     signature (the server does, and accepts hex, base64 signed messages
+     and `proof:<tx hex>`), so it is treated as an opaque token.
 2. `wrongSeries`: the series parses but is not the batch series.
 3. `duplicateSeq`: all orders sharing a `seq` are dropped.
 4. `duplicateId`: for each `id`, the lowest `seq` is kept, the rest are

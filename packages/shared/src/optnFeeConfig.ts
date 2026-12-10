@@ -164,7 +164,7 @@ export function resolveActiveOptnHedgeRecipients(
     if (!trimmed || trimmed === OPTN_HEDGE_FEE_ADDRESS_PLACEHOLDER) {
       continue;
     }
-    if (!trimmed.toLowerCase().startsWith('bitcoincash:')) {
+    if (!/^(bitcoincash|bchtest|bchreg):/i.test(trimmed)) {
       continue;
     }
 

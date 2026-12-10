@@ -46,17 +46,29 @@ pub fn is_valid_outpoint(s: &str) -> bool {
         && vout.parse::<u32>().is_ok()
 }
 
+/// Longest accepted signature token (a proof transaction can be several KiB).
+pub const MAX_SIGNATURE_LEN: usize = 65_536;
+
+/// The engine never verifies signatures (the server does, and they come in
+/// several encodings: hex, base64 signed messages, `proof:<tx hex>`), so a
+/// signature only has to be a non-empty run of printable ASCII without spaces.
+pub fn is_valid_signature_token(signature: &str) -> bool {
+    !signature.is_empty()
+        && signature.len() <= MAX_SIGNATURE_LEN
+        && signature.bytes().all(|c| (0x21..=0x7e).contains(&c))
+}
+
 /// Every field-level check behind the `invalidField` rejection:
 /// id format, series id parses, `lots > 0`, pubkey format, at least one
 /// funding outpoint, every outpoint well formed, no outpoint repeated
-/// within the order, and the signature is lowercase hex.
+/// within the order, and the signature is a valid opaque token.
 pub fn order_fields_valid(order: &Order) -> bool {
     if !is_valid_order_id(&order.id)
         || order.series_id.parse::<SeriesId>().is_err()
         || order.lots == 0
         || !is_valid_pubkey(&order.trader_pubkey)
         || order.funding_outpoints.is_empty()
-        || !is_lower_hex(&order.signature)
+        || !is_valid_signature_token(&order.signature)
     {
         return false;
     }
@@ -70,6 +82,23 @@ pub fn order_fields_valid(order: &Order) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signature_tokens_accept_all_server_encodings() {
+        assert!(is_valid_signature_token("00ff"));
+        assert!(is_valid_signature_token("IDy0bW+/f3z8d2Ty0Q=="));
+        assert!(is_valid_signature_token("proof:0200000001ab"));
+        assert!(is_valid_signature_token("!"));
+        assert!(is_valid_signature_token("~"));
+        assert!(!is_valid_signature_token(""));
+        assert!(!is_valid_signature_token("has space"));
+        assert!(!is_valid_signature_token("tab\there"));
+        assert!(!is_valid_signature_token("caf\u{e9}"));
+        assert!(is_valid_signature_token(&"a".repeat(MAX_SIGNATURE_LEN)));
+        assert!(!is_valid_signature_token(
+            &"a".repeat(MAX_SIGNATURE_LEN + 1)
+        ));
+    }
 
     const TXID: &str = "aa00000000000000000000000000000000000000000000000000000000000001";
 

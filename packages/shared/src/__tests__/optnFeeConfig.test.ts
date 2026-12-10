@@ -195,4 +195,15 @@ describe('OPTN Hedge local settlement fee engine', () => {
     expect(active).toHaveLength(1);
     expect(active[0].id).toBe('A');
   });
+
+  it('keeps chipnet (bchtest:) recipients active and drops unknown prefixes', () => {
+    const cfg: OptnHedgeFeeConfig = {
+      ...OPTN_HEDGE_FEE_CONFIG,
+      recipients: [
+        { id: 'T', address: 'bchtest:qratgty2xnum0adzje8h7pyat6pf8ccdpsfuv5vqws' },
+        { id: 'X', address: 'ecash:qqg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zye3kwllue' },
+      ],
+    };
+    expect(resolveActiveOptnHedgeRecipients(cfg, false).map((r) => r.id)).toEqual(['T']);
+  });
 });

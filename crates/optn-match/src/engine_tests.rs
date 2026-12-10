@@ -159,7 +159,7 @@ fn invalid_fields_are_rejected() {
     o.funding_outpoints = vec![outpoint(99), outpoint(99)];
     cases.push(o);
     o = short("badsig", 1, 0, 6, 1);
-    o.signature = "0".to_string();
+    o.signature = "has space".to_string();
     cases.push(o);
     o = short("bad id", 1, 0, 7, 1);
     cases.push(o);

@@ -69,6 +69,16 @@ export async function createOptnHedgeApp(
     ...customConfig,
   };
 
+  const expectedFeePrefix = config.bchNetwork === 'chipnet' ? 'bchtest:' : 'bitcoincash:';
+  const wrongNetworkFee = resolveActiveOptnHedgeRecipients(config.feeConfig, false).find(
+    (recipient) => !recipient.address.toLowerCase().startsWith(expectedFeePrefix),
+  );
+  if (wrongNetworkFee) {
+    throw new Error(
+      `Fee recipient ${wrongNetworkFee.id} is not a ${expectedFeePrefix} address but BCH_NETWORK is ${config.bchNetwork}.`,
+    );
+  }
+
   const store = new StateStore(config.dataDir);
   await store.init();
 
@@ -126,6 +136,7 @@ export async function createOptnHedgeApp(
     anyhedgeService,
     feeConfig: config.feeConfig,
     oracleCatalog,
+    network: config.bchNetwork,
     onEvent: (event: OrderbookEvent) => broadcast(event),
   });
   const chain = networkProvider ? new ElectrumChainClient(networkProvider) : null;

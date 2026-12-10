@@ -397,6 +397,14 @@ describe('BatchAuctionService', () => {
     await expect(
       fx.auction.submitOrder({ ...terms, signature: proofFor(outpoints) }),
     ).resolves.toMatchObject({ status: 'open', fundingOutpoints: outpoints });
+
+    // Regression (found on chipnet): the engine must take proof signatures as opaque tokens.
+    const longCoins = fx.chain.fund(fx.long.address, [100_000_000n], 3);
+    await fx.auction.submitOrder(fx.order(fx.long, 'long', 10, 10, longCoins));
+    await publishNext(fx, fx.start);
+    const [batch] = await fx.auction.runDueBatches();
+    expect(batch.result.rejected).toEqual([]);
+    expect(batch.result.matchedLots).toBe(10);
   });
 
   it('cancels only with the trader key', async () => {
