@@ -29,9 +29,9 @@ const ADDR_C = makeSyntheticCashAddress(0x33);
 const TWO_RECIPIENT_CONFIG: OptnHedgeFeeConfig = {
   ...OPTN_HEDGE_FEE_CONFIG,
   recipients: [
-    { id: 'CyberAshven', address: ADDR_A },
-    { id: 'Lightswarm', address: ADDR_B },
-    { id: 'SayoshiNakamario', address: OPTN_HEDGE_FEE_ADDRESS_PLACEHOLDER },
+    { id: 'recipient1', address: ADDR_A },
+    { id: 'recipient2', address: ADDR_B },
+    { id: 'recipient3', address: OPTN_HEDGE_FEE_ADDRESS_PLACEHOLDER },
   ],
 };
 
@@ -107,7 +107,7 @@ describe('OPTN Hedge local settlement fee engine', () => {
     });
 
     expect(outputs).toHaveLength(2);
-    expect(outputs.map((o) => o.id)).toEqual(['CyberAshven', 'Lightswarm']);
+    expect(outputs.map((o) => o.id)).toEqual(['recipient1', 'recipient2']);
     // 1 day hedge on 1 BCH -> 110,000 sats split 55,000 / 55,000
     expect(outputs[0].valueSatoshis).toBe(55_000n);
     expect(outputs[1].valueSatoshis).toBe(55_000n);
@@ -117,13 +117,13 @@ describe('OPTN Hedge local settlement fee engine', () => {
     expect(anyhedgeFees[1].name).toBe('OPTN Settlement Service Fee');
   });
 
-  it('splits across all 3 recipients with remainder preservation once SayoshiNakamario is set', () => {
+  it('splits across all 3 recipients with remainder preservation once the third is set', () => {
     const threeConfig: OptnHedgeFeeConfig = {
       ...OPTN_HEDGE_FEE_CONFIG,
       recipients: [
-        { id: 'CyberAshven', address: ADDR_A },
-        { id: 'Lightswarm', address: ADDR_B },
-        { id: 'SayoshiNakamario', address: ADDR_C },
+        { id: 'recipient1', address: ADDR_A },
+        { id: 'recipient2', address: ADDR_B },
+        { id: 'recipient3', address: ADDR_C },
       ],
     };
     const outputs = buildOptnHedgeFeeOutputs({
@@ -133,9 +133,9 @@ describe('OPTN Hedge local settlement fee engine', () => {
       useEnvOverrides: false,
     });
     expect(outputs.map((o) => o.id)).toEqual([
-      'CyberAshven',
-      'Lightswarm',
-      'SayoshiNakamario',
+      'recipient1',
+      'recipient2',
+      'recipient3',
     ]);
     expect(outputs[0].valueSatoshis).toBe(33_334n);
     expect(outputs[1].valueSatoshis).toBe(33_334n);

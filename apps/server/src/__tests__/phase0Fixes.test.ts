@@ -33,7 +33,7 @@ const TEST_FEE_CONFIG = {
   ...OPTN_HEDGE_FEE_CONFIG,
   recipients: [
     {
-      id: 'CyberAshven',
+      id: 'recipient1',
       address: 'bitcoincash:qqg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zye3kwllue',
     },
   ],

@@ -23,15 +23,15 @@ const TEST_FEE_CONFIG = {
   ...OPTN_HEDGE_FEE_CONFIG,
   recipients: [
     {
-      id: 'CyberAshven',
+      id: 'recipient1',
       address: 'bitcoincash:qqg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zye3kwllue',
     },
     {
-      id: 'Lightswarm',
+      id: 'recipient2',
       address: 'bitcoincash:qq3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygrg4dtdzf',
     },
     {
-      id: 'SayoshiNakamario',
+      id: 'recipient3',
       address: 'DELETE_THIS_SECTION_PUT_ADDRESS_HERE',
     },
   ],
@@ -58,7 +58,7 @@ function makeTestIdentity(seedByte: number) {
 }
 
 describe('P2P Orderbook + Real AnyHedge v0.12 Compilation + Multi-Output OPTN Fee', () => {
-  it('matches maker & taker, compiles mainnet P2SH32 AnyHedge v0.12 contract, attaches CyberAshven + Lightswarm fees, and checks settlement', async () => {
+  it('matches maker & taker, compiles mainnet P2SH32 AnyHedge v0.12 contract, attaches fee outputs for the first two recipients, and checks settlement', async () => {
     const oracleId = makeTestIdentity(7);
     const makerId = makeTestIdentity(11);
     const takerId = makeTestIdentity(22);

@@ -56,19 +56,19 @@ export const OPTN_HEDGE_FEE_CONFIG: OptnHedgeFeeConfig = {
   feeMultiplier: 1,
   recipients: [
     {
-      id: 'CyberAshven',
+      id: 'recipient1',
       address: OPTN_HEDGE_FEE_ADDRESS_PLACEHOLDER,
-      envKey: 'OPTN_HEDGE_FEE_RECIPIENT_CYBERASHVEN',
+      envKey: 'OPTN_HEDGE_FEE_RECIPIENT_1',
     },
     {
-      id: 'Lightswarm',
+      id: 'recipient2',
       address: OPTN_HEDGE_FEE_ADDRESS_PLACEHOLDER,
-      envKey: 'OPTN_HEDGE_FEE_RECIPIENT_LIGHTSWARM',
+      envKey: 'OPTN_HEDGE_FEE_RECIPIENT_2',
     },
     {
-      id: 'SayoshiNakamario',
+      id: 'recipient3',
       address: OPTN_HEDGE_FEE_ADDRESS_PLACEHOLDER,
-      envKey: 'OPTN_HEDGE_FEE_RECIPIENT_SAYOSHINAKAMARIO',
+      envKey: 'OPTN_HEDGE_FEE_RECIPIENT_3',
     },
   ],
 };
