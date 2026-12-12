@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/optn-match"]
+members = ["crates/optn-match", "crates/optn-mm"]
 resolver = "2"
 
 [workspace.package]
