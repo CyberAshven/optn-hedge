@@ -70,14 +70,16 @@ impl std::error::Error for EngineError {}
 ///    `orderId` drops the order. Cancels at or after `tickMs` are ignored.
 ///    Cancels for unknown ids are ignored. Cancels win over matching
 ///    because they are applied before it.
-/// 7. `selfTrade`: walk orders in ascending `seq`. For each trader
-///    (`traderPubkey`), the first order fixes that trader's side for the
-///    batch. The first order of that trader on the opposite side is the
-///    conflict point `c`; every order of the trader with `seq >= c` is
-///    dropped, on either side. Equivalently: an order is dropped when its
-///    `seq` is greater than the `seq` of the trader's first order on the
-///    opposite side. The trader keeps only the one-sided prefix of their
-///    orders.
+/// 7. `selfTrade`: walk orders in ascending `seq`, keeping per trader
+///    (`traderPubkey`) the highest limit of their kept shorts and the
+///    lowest limit of their kept longs. A short is dropped when its limit
+///    is `>=` that trader's lowest kept long limit; a long is dropped when
+///    its limit is `<=` that trader's highest kept short limit. So a
+///    trader may quote both sides (as a market maker does) as long as the
+///    quotes do not cross; an order that would cross the trader's own
+///    earlier order is dropped. Two orders of one trader can both fill
+///    only if `short.limit >= p >= long.limit`, which requires them to
+///    cross, so no fill pairs a trader with themselves.
 /// 8. `fundingOutpointReused`: walk orders in ascending `seq`; an order
 ///    that uses any outpoint already used by a kept lower-`seq` order is
 ///    dropped and its outpoints are not reserved.
@@ -202,18 +204,28 @@ pub fn clear_batch(input: &BatchInput) -> Result<BatchResult, EngineError> {
         }
     }
 
-    // 7. Self-trade: (first side, conflict seen) per trader.
-    let mut traders: BTreeMap<&str, (Side, bool)> = BTreeMap::new();
+    // 7. Self-trade: (highest kept short limit, lowest kept long limit) per trader.
+    let mut traders: BTreeMap<&str, (Option<i32>, Option<i32>)> = BTreeMap::new();
     for i in by_seq(&status) {
         let o = &orders[i];
-        match traders.get_mut(o.trader_pubkey.as_str()) {
-            None => {
-                traders.insert(o.trader_pubkey.as_str(), (o.side, false));
-            }
-            Some((first_side, conflict)) => {
-                if *conflict || o.side != *first_side {
-                    *conflict = true;
-                    status[i] = Some(RejectReason::SelfTrade);
+        let (max_short, min_long) = traders
+            .entry(o.trader_pubkey.as_str())
+            .or_insert((None, None));
+        let crosses_own = match o.side {
+            Side::Short => min_long.is_some_and(|l| o.limit_premium_bps >= l),
+            Side::Long => max_short.is_some_and(|s| o.limit_premium_bps <= s),
+        };
+        if crosses_own {
+            status[i] = Some(RejectReason::SelfTrade);
+        } else {
+            match o.side {
+                Side::Short => {
+                    *max_short =
+                        Some(max_short.map_or(o.limit_premium_bps, |s| s.max(o.limit_premium_bps)))
+                }
+                Side::Long => {
+                    *min_long =
+                        Some(min_long.map_or(o.limit_premium_bps, |l| l.min(o.limit_premium_bps)))
                 }
             }
         }

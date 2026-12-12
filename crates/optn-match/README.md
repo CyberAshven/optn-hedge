@@ -70,10 +70,13 @@ order is reported once, with the reason of the first stage that dropped it.
 6. `cancelled`: a cancel with `receivedAtMs < tickMs` drops the order with
    that id. Cancels at or after `tickMs`, and cancels for unknown ids, are
    ignored. Cancels are applied before matching, so they always win.
-7. `selfTrade`: walking orders by ascending `seq`, a trader's first order
-   sets their side for the batch. From that trader's first order on the
-   opposite side onward, every later order of that trader is dropped, on
-   either side. The trader keeps the one-sided prefix of their orders.
+7. `selfTrade`: walking orders by ascending `seq`, an order is dropped when
+   it would cross an earlier kept order of the same trader: a short whose
+   limit is `>=` one of their kept long limits, or a long whose limit is
+   `<=` one of their kept short limits. Non-crossing quotes on both sides
+   (a market maker's bid and ask) are kept, and since two orders of one
+   trader can only both fill when they cross, no fill pairs a trader with
+   themselves.
 8. `fundingOutpointReused`: walking by ascending `seq`, an order that uses
    an outpoint already used by a kept lower-`seq` order is dropped. A
    dropped order does not reserve its outpoints.

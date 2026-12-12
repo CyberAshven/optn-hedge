@@ -100,7 +100,7 @@
     "clearingOracleSequence": 101,
     "clearingOracleMessageHex": "3cd2496b6500000065000000c8af0000",
     "clearingPremiumBps": 0,
-    "matchedLots": 5,
+    "matchedLots": 8,
     "fills": [
       {
         "shortOrderId": "a1",
@@ -109,12 +109,20 @@
         "longTraderPubkey": "02c3c8a66d610f328260c51151def22f31899306d5baf3fd57b7d3c1dce5b4317b",
         "lots": 5,
         "premiumBps": 0
+      },
+      {
+        "shortOrderId": "a3",
+        "longOrderId": "c1",
+        "shortTraderPubkey": "0252b89ba672e963d2bb19426c79acda7c056ac71026777f60d97f2392bc13e54b",
+        "longTraderPubkey": "02e95f2c14fcd716b40e149cb8c5e3e86ea5548d4095d9b813e8cf4ce28a0af432",
+        "lots": 3,
+        "premiumBps": 0
       }
     ],
     "remaining": [
       {
-        "orderId": "c1",
-        "lots": 3
+        "orderId": "a3",
+        "lots": 2
       }
     ],
     "rejected": [
@@ -123,15 +131,11 @@
         "reason": "selfTrade"
       },
       {
-        "orderId": "a3",
-        "reason": "selfTrade"
-      },
-      {
         "orderId": "c2",
         "reason": "selfTrade"
       }
     ],
     "inputHash": "8c38739f41fde79429e9e3dd54522245c37fe0f5f4cee338ca8608764b16a396",
-    "resultHash": "a37b8cdd83e5163bdad9f36a7fbda0ae26e42c1b96717f484035d4ea4fc09c74"
+    "resultHash": "3e541619fe4d7be6d47c9f589086511e33227909d05458622cdc887337fcd6fa"
   }
 }

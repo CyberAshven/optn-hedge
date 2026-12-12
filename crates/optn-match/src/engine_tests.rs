@@ -309,26 +309,72 @@ fn cancel_applies_before_matching() {
 // Rule 4: self-trade prevention.
 
 #[test]
-fn self_trade_drops_orders_from_first_conflict_on() {
+fn self_trade_drops_only_orders_that_cross_the_traders_own_kept_orders() {
     let r = run(vec![
         short("x1", 5, 10, 1, 1),
-        long("x2", 5, 0, 2, 1),
-        short("x3", 5, 10, 3, 1),
+        long("x2", 5, 0, 2, 1),   // crosses x1 (0 <= 10): dropped
+        short("x3", 5, 10, 3, 1), // x2 was dropped, so nothing to cross: kept
         long("y1", 5, 0, 4, 2),
         long("z1", 3, 0, 5, 3),
-        short("z2", 3, 10, 6, 3),
+        short("z2", 3, 10, 6, 3), // crosses z1 (10 >= 0): dropped
     ]);
     assert_eq!(
         rejected(&r),
         vec![
             ("x2", RejectReason::SelfTrade),
-            ("x3", RejectReason::SelfTrade),
-            ("z2", RejectReason::SelfTrade),
+            ("z2", RejectReason::SelfTrade)
         ]
     );
-    assert_eq!(fills(&r), vec![("x1", "y1", 5)]);
-    assert_eq!(remaining(&r), vec![("z1", 3)]);
+    assert_eq!(fills(&r), vec![("x1", "y1", 5), ("x3", "z1", 3)]);
+    assert_eq!(remaining(&r), vec![("x3", 2)]);
     assert_invariants(&r);
+}
+
+#[test]
+fn self_trade_keeps_a_market_makers_non_crossing_quotes() {
+    // Market maker 1 quotes short at -25 and long at +25; taker 2 hits the long.
+    let r = run(vec![
+        short("mm-bid", 1, -25, 1, 1),
+        long("mm-ask", 1, 25, 2, 1),
+        short("taker", 1, 25, 3, 2),
+    ]);
+    assert!(r.rejected.is_empty());
+    assert_eq!(fills(&r), vec![("taker", "mm-ask", 1)]);
+    assert_eq!(r.clearing_premium_bps, Some(25));
+    assert_eq!(remaining(&r), vec![("mm-bid", 1)]);
+    assert_invariants(&r);
+}
+
+#[test]
+fn self_trade_boundary_equal_limits_cross() {
+    // Long after short: limit 10 (= short) crosses, 11 does not.
+    let r = run(vec![
+        short("s", 1, 10, 1, 1),
+        long("l-eq", 1, 10, 2, 1),
+        long("l-up", 1, 11, 3, 1),
+    ]);
+    assert_eq!(rejected(&r), vec![("l-eq", RejectReason::SelfTrade)]);
+    // Short after long: limit 5 (= long) crosses, 4 does not.
+    let r = run(vec![
+        long("l", 1, 5, 1, 1),
+        short("s-eq", 1, 5, 2, 1),
+        short("s-down", 1, 4, 3, 1),
+    ]);
+    assert_eq!(rejected(&r), vec![("s-eq", RejectReason::SelfTrade)]);
+    assert!(r.fills.is_empty());
+}
+
+#[test]
+fn self_trade_checks_against_the_best_kept_quote() {
+    // Shorts at 0 and 20 are kept; a long must be above 20 (the highest), not just above 0.
+    let r = run(vec![
+        short("s0", 1, 0, 1, 1),
+        short("s20", 1, 20, 2, 1),
+        long("l20", 1, 20, 3, 1),
+        long("l21", 1, 21, 4, 1),
+    ]);
+    assert_eq!(rejected(&r), vec![("l20", RejectReason::SelfTrade)]);
+    assert!(r.fills.is_empty());
 }
 
 #[test]
