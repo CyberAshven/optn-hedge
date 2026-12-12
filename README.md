@@ -101,6 +101,17 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
+To try it on chipnet (test coins) on your own computer, with Docker installed:
+
+```bash
+git clone https://github.com/CyberAshven/optn-hedge.git
+cd optn-hedge
+git checkout build/phase1-settlement-match
+BCH_NETWORK=chipnet ELECTRUM_SERVERS= OPTN_HEDGE_FEE_RECIPIENT_1=bchtest:your-chipnet-address WEB_PORT=8088 docker compose up -d --build
+```
+
+Then open http://localhost:8088. Stop it with `docker compose down`.
+
 A public chipnet test deployment (server, web app and the reference market maker, each in a locked-down container) is described in [deploy/chipnet-demo](deploy/chipnet-demo/README.md).
 
 ### 2. Full self-hosted deployment with OPTN Price Oracle + automatic fallback
