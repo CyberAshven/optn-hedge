@@ -101,16 +101,19 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-To try it on chipnet (test coins) on your own computer, with Docker installed:
+To try it on chipnet (test coins) on your own computer, install Docker and run this one line (macOS or Linux). It downloads, builds, starts and opens the site at http://localhost:8088:
 
 ```bash
-git clone https://github.com/CyberAshven/optn-hedge.git
-cd optn-hedge
-git checkout build/phase1-settlement-match
-BCH_NETWORK=chipnet ELECTRUM_SERVERS= OPTN_HEDGE_FEE_RECIPIENT_1=bchtest:your-chipnet-address WEB_PORT=8088 docker compose up -d --build
+git clone -b build/phase1-settlement-match https://github.com/CyberAshven/optn-hedge.git && cd optn-hedge && BCH_NETWORK=chipnet ELECTRUM_SERVERS= WEB_PORT=8088 docker compose up -d --build && until curl -sf http://localhost:8088/api/v1/health >/dev/null; do sleep 2; done && (open http://localhost:8088 || xdg-open http://localhost:8088)
 ```
 
-Then open http://localhost:8088. Stop it with `docker compose down`.
+Windows (PowerShell):
+
+```powershell
+git clone -b build/phase1-settlement-match https://github.com/CyberAshven/optn-hedge.git; cd optn-hedge; $env:BCH_NETWORK="chipnet"; $env:ELECTRUM_SERVERS=" "; $env:WEB_PORT="8088"; docker compose up -d --build; Start-Process http://localhost:8088
+```
+
+Stop it with `docker compose down` in the `optn-hedge` folder.
 
 A public chipnet test deployment (server, web app and the reference market maker, each in a locked-down container) is described in [deploy/chipnet-demo](deploy/chipnet-demo/README.md).
 
