@@ -101,6 +101,8 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
+A public chipnet test deployment (server, web app and the reference market maker, each in a locked-down container) is described in [deploy/chipnet-demo](deploy/chipnet-demo/README.md).
+
 ### 2. Full self-hosted deployment with OPTN Price Oracle + automatic fallback
 
 Set `PRIMARY_ORACLE_RELAY_URL=http://oracle:7080` in `.env` (and optionally `OPTN_ORACLE_PRIVATE_KEY_WIF` to sign OPTN's own BCH/USD feed), then run:
