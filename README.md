@@ -98,6 +98,20 @@ docker compose --profile oracle up -d --build
 
 If `oracle` ever goes down, `server` automatically fails over to `FALLBACK_ORACLE_RELAY_URL` and automatically switches back once `oracle` recovers.
 
+### 3. Public HTTPS
+
+Point a domain's DNS at the server and open ports 80 and 443. In `.env` set `DOMAIN=your.domain`, `WEB_BIND=127.0.0.1` and `WEB_PORT=8081`, then:
+
+```bash
+docker compose --profile https up -d --build
+```
+
+Caddy (`Caddyfile`) obtains and renews the certificate itself, redirects HTTP to HTTPS, and adds HSTS and the usual security headers.
+
+### Abuse limits
+
+Each client IP gets a token bucket per class of request: reads 600/min, writes 60/min, and 30/min for the endpoints that query the chain or run simulations (`/api/v1/chain/utxos`, `/api/v1/simulate`). Over the limit the API answers `429` with `Retry-After`. WebSocket connections are capped at 20 per IP. All limits are set in `.env` (`RATE_LIMIT_*`, `WS_MAX_PER_IP`; `0` turns one off), and `RATE_LIMIT_EXEMPT_IPS` lifts them for trusted bots such as a market maker running next to the server. The client IP comes from `X-Forwarded-For` only through proxies matched by `TRUST_PROXY` (default: loopback and private networks, which covers the bundled nginx and Caddy).
+
 ### Data and backups
 
 The server keeps all state in one SQLite database, `DATA_DIR/optn-hedge.db`, using Node's built-in `node:sqlite` (Node 22.16 or later; no extra package). Every change is written in a transaction with `synchronous=FULL` before the API answers, and a cleared batch is stored together with its orders, contracts and series state or not at all. On first start, a `optn-hedge-state.json` from an older version is imported once and renamed to `optn-hedge-state.json.imported`.

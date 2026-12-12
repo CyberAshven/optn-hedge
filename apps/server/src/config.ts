@@ -1,6 +1,7 @@
 import path from 'node:path';
 import type { BchNetwork } from './services/chainClient.js';
 import { findMatchEngineBinary } from './services/matchEngine.js';
+import { parseTrustProxy, type RateLimitConfig } from './services/rateLimiter.js';
 import {
   DEFAULT_ORACLE_RELAY_URL,
   resolveOptnHedgeFeeConfig,
@@ -46,6 +47,11 @@ export interface ServerConfig {
   backupIntervalMs: number;
   /** Number of backup files kept; older ones are deleted. */
   backupKeep: number;
+  /** Express `trust proxy` value; decides which X-Forwarded-For hop is the client. */
+  trustProxy: boolean | number | string;
+  rateLimit: RateLimitConfig;
+  /** Open WebSocket connections allowed per client IP (0 = unlimited). */
+  wsMaxPerIp: number;
 }
 
 function normalizeOptionalUrl(value: string | undefined): string | null {
@@ -143,7 +149,25 @@ export function loadServerConfig(): ServerConfig {
     backupIntervalMs:
       Number.parseInt(process.env.BACKUP_INTERVAL_MS ?? '', 10) || 6 * 60 * 60_000,
     backupKeep: Math.max(1, Number.parseInt(process.env.BACKUP_KEEP ?? '', 10) || 28),
+    trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
+    rateLimit: {
+      readPerMinute: readLimit(process.env.RATE_LIMIT_READ_PER_MIN, 600),
+      writePerMinute: readLimit(process.env.RATE_LIMIT_WRITE_PER_MIN, 60),
+      heavyPerMinute: readLimit(process.env.RATE_LIMIT_HEAVY_PER_MIN, 30),
+      exemptIps: (process.env.RATE_LIMIT_EXEMPT_IPS ?? '')
+        .split(',')
+        .map((ip) => ip.trim())
+        .filter(Boolean),
+    },
+    wsMaxPerIp: readLimit(process.env.WS_MAX_PER_IP, 20),
   };
+}
+
+/** Non-negative integer from env; unset or invalid gives the default, `0` disables. */
+export function readLimit(value: string | undefined, fallback: number): number {
+  const trimmed = value?.trim();
+  if (!trimmed || !/^\d+$/.test(trimmed)) return fallback;
+  return Number(trimmed);
 }
 
 /** BACKUP_DIR unset: `<DATA_DIR>/backups`; `off`: disabled; otherwise that path. */

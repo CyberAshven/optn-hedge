@@ -48,6 +48,11 @@ import { MutualCloseService } from './services/mutualCloseService.js';
 import { RustMatchEngine } from './services/matchEngine.js';
 import { StateStore } from './store.js';
 import { BackupScheduler } from './services/backupScheduler.js';
+import {
+  ConnectionLimiter,
+  clientIpFromHeaders,
+  createRateLimitMiddleware,
+} from './services/rateLimiter.js';
 
 export interface OptnHedgeAppContext {
   app: express.Express;
@@ -217,6 +222,20 @@ export async function createOptnHedgeApp(
   let fundingExpiryTimer: NodeJS.Timeout | null = null;
 
   const app = express();
+  app.set('trust proxy', config.trustProxy);
+  app.disable('x-powered-by');
+  app.use((_req: Request, res: Response, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Frame-Options', 'DENY');
+    next();
+  });
+  const rateLimit = createRateLimitMiddleware(config.rateLimit);
+  app.use(rateLimit);
+  const rateLimitPruneTimer = setInterval(() => {
+    for (const limiter of Object.values(rateLimit.limiters)) limiter?.pruneIdle();
+  }, 60_000);
+  rateLimitPruneTimer.unref();
   app.use(cors());
   app.use(express.json({ limit: '256kb' }));
 
@@ -713,8 +732,24 @@ export async function createOptnHedgeApp(
   }
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws' });
-  wss.on('connection', (ws) => {
+  // Clients only receive on /ws; anything they send is ignored, so keep frames tiny.
+  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 4096 });
+  const wsConnections = new ConnectionLimiter(config.wsMaxPerIp);
+  const trustProxyFn = app.get('trust proxy fn') as (address: string, hop: number) => boolean;
+  wss.on('connection', (ws, req) => {
+    const ip = clientIpFromHeaders(
+      req.socket.remoteAddress,
+      req.headers['x-forwarded-for'],
+      trustProxyFn,
+    );
+    if (!config.rateLimit.exemptIps.includes(ip) && !wsConnections.tryOpen(ip)) {
+      ws.close(1008, 'Too many connections from this address.');
+      return;
+    }
+    const exempt = config.rateLimit.exemptIps.includes(ip);
+    ws.on('close', () => {
+      if (!exempt) wsConnections.close(ip);
+    });
     clients.add(ws);
     ws.send(
       JSON.stringify({
@@ -743,6 +778,7 @@ export async function createOptnHedgeApp(
     oracleService.stopPolling();
     settlementWatcher.stop();
     if (fundingExpiryTimer) clearInterval(fundingExpiryTimer);
+    clearInterval(rateLimitPruneTimer);
     for (const ws of clients) {
       ws.close();
     }
