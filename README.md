@@ -98,6 +98,12 @@ docker compose --profile oracle up -d --build
 
 If `oracle` ever goes down, `server` automatically fails over to `FALLBACK_ORACLE_RELAY_URL` and automatically switches back once `oracle` recovers.
 
+### Data and backups
+
+The server keeps all state in one SQLite database, `DATA_DIR/optn-hedge.db`, using Node's built-in `node:sqlite` (Node 22.16 or later; no extra package). Every change is written in a transaction with `synchronous=FULL` before the API answers, and a cleared batch is stored together with its orders, contracts and series state or not at all. On first start, a `optn-hedge-state.json` from an older version is imported once and renamed to `optn-hedge-state.json.imported`.
+
+A consistent online copy is written to `BACKUP_DIR` (default `DATA_DIR/backups`) at start-up and every `BACKUP_INTERVAL_MS` (default 6 hours); the newest `BACKUP_KEEP` copies (default 28) are kept. To restore, stop the server and copy a backup over `optn-hedge.db`. Copy the backup directory to another machine as well.
+
 ### Single-process Node hosting (without Nginx)
 
 ```bash

@@ -14,13 +14,13 @@ This document tracks everything required to take **OPTN Hedge** from its current
 | --- | --- | --- |
 | Vendored AnyHedge v0.12 & PriceOracle assets (`vendor/`, `docs/archive/`) | Complete | 100% self-contained, zero external Git dependencies (`npm run check:vendor`) |
 | Local duration-based settlement fee schedule (`packages/shared`) | Complete | Deterministic local math, zero external fee API calls, env-driven recipients |
-| Matching engine (`crates/optn-match`) + order API (`apps/server`) | Done | Rust batch auction per oracle tick, signed orders, proof of funds, published batch transcripts; storage still a flat JSON file (SQLite next), rate limiting still to add |
+| Matching engine (`crates/optn-match`) + order API (`apps/server`) | Done | Rust batch auction per oracle tick, signed orders, proof of funds, published batch transcripts; stored in SQLite since 2026-12-12; rate limiting still to add |
 | Price Oracle Primary → Fallback failover (`apps/server`, `apps/oracle`) | MVP | Automatic failover and recovery tested; ready to port to Rust binary |
 | Web dApp (`apps/web`) | MVP | Live simulator, 9-oracle tickers, orderbook, contracts view, docs/audit PDFs |
 | Atomic Collaborative P2P Funding + WizardConnect | Done | Both traders fund one transaction from their wallets; signing window, price-move guard, default handling; verified on chipnet. Real Paytaca/Selene run still to do |
 | Electrum/Fulcrum UTXO Verification & Auto-Broadcast Settlement | Done (TypeScript) | Funding checked on chain; liquidation/maturation payouts broadcast automatically; verified on chipnet (maturation payout tx `d1059588…1475`) |
 | Mutual Early Redemption (Cooperative Close) | Done (TypeScript) | Server + wallet panel; verified on chipnet; real-wallet contract-input signing still to test |
-| Production Hardening (SQLite, rate limits, HTTPS, backups) | **Not Started** | Next; required before mainnet launch. Chipnet end-to-end runs done |
+| Production Hardening (SQLite, rate limits, HTTPS, backups) | In progress | SQLite store with transactions, one-time JSON import and scheduled online backups done 2026-12-12 (TypeScript, built-in `node:sqlite`, plain SQL schema portable to `crates/optn-store`). Rate limits and HTTPS next. Chipnet end-to-end runs done |
 
 ---
 

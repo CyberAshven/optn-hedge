@@ -30,7 +30,7 @@ import {
   type SubmitOrderRequest,
   type TakeOfferRequest,
 } from '@optn-hedge/shared';
-import { loadServerConfig, type ServerConfig } from './config.js';
+import { loadServerConfig, resolveBackupDir, type ServerConfig } from './config.js';
 import { AnyHedgeService } from './services/anyhedgeService.js';
 import {
   ElectrumChainClient,
@@ -47,6 +47,7 @@ import { FundingSessionService } from './services/fundingSessionService.js';
 import { MutualCloseService } from './services/mutualCloseService.js';
 import { RustMatchEngine } from './services/matchEngine.js';
 import { StateStore } from './store.js';
+import { BackupScheduler } from './services/backupScheduler.js';
 
 export interface OptnHedgeAppContext {
   app: express.Express;
@@ -61,6 +62,7 @@ export interface OptnHedgeAppContext {
   batchAuction: BatchAuctionService | null;
   fundingSessions: FundingSessionService | null;
   mutualClose: MutualCloseService | null;
+  backups: BackupScheduler | null;
   start: () => Promise<void>;
   stop: () => Promise<void>;
 }
@@ -72,6 +74,9 @@ export async function createOptnHedgeApp(
     ...loadServerConfig(),
     ...customConfig,
   };
+  if (customConfig?.dataDir !== undefined && customConfig.backupDir === undefined) {
+    config.backupDir = resolveBackupDir(process.env.BACKUP_DIR, config.dataDir);
+  }
 
   const expectedFeePrefix = config.bchNetwork === 'chipnet' ? 'bchtest:' : 'bitcoincash:';
   const wrongNetworkFee = resolveActiveOptnHedgeRecipients(config.feeConfig, false).find(
@@ -85,6 +90,10 @@ export async function createOptnHedgeApp(
 
   const store = new StateStore(config.dataDir);
   await store.init();
+  const backups =
+    config.backupDir && store.databasePath
+      ? new BackupScheduler(store, config.backupDir, config.backupIntervalMs, config.backupKeep)
+      : null;
 
   const clients = new Set<WebSocket>();
   const broadcast = (payload: unknown): void => {
@@ -724,6 +733,7 @@ export async function createOptnHedgeApp(
         void fundingSessions.expireSessions().catch(() => undefined);
       }, 15_000);
     }
+    backups?.start();
     await new Promise<void>((resolve) => {
       server.listen(config.port, config.host, resolve);
     });
@@ -739,6 +749,8 @@ export async function createOptnHedgeApp(
     await new Promise<void>((resolve, reject) => {
       server.close((err) => (err ? reject(err) : resolve()));
     });
+    await backups?.stop();
+    store.close();
   };
 
   return {
@@ -754,6 +766,7 @@ export async function createOptnHedgeApp(
     batchAuction,
     fundingSessions,
     mutualClose,
+    backups,
     start,
     stop,
   };
@@ -771,6 +784,21 @@ if (isEntryPoint) {
       console.log(
         `OPTN Hedge server listening on http://${ctx.config.host}:${ctx.config.port}`,
       );
+      let stopping = false;
+      const shutdown = (signal: string) => {
+        if (stopping) return;
+        stopping = true;
+        console.log(`${signal} received, shutting down.`);
+        ctx
+          .stop()
+          .then(() => process.exit(0))
+          .catch((err) => {
+            console.error('Shutdown failed:', err);
+            process.exit(1);
+          });
+      };
+      process.on('SIGTERM', () => shutdown('SIGTERM'));
+      process.on('SIGINT', () => shutdown('SIGINT'));
     })
     .catch((err) => {
       console.error('Failed to start OPTN Hedge server:', err);

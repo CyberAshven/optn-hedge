@@ -41,6 +41,11 @@ export interface ServerConfig {
   docsArchiveDir: string;
   webDistDir: string;
   feeConfig: OptnHedgeFeeConfig;
+  /** Directory for scheduled database backups; null disables them. */
+  backupDir: string | null;
+  backupIntervalMs: number;
+  /** Number of backup files kept; older ones are deleted. */
+  backupKeep: number;
 }
 
 function normalizeOptionalUrl(value: string | undefined): string | null {
@@ -134,5 +139,18 @@ export function loadServerConfig(): ServerConfig {
     docsArchiveDir: path.join(repoRoot, 'docs', 'archive'),
     webDistDir: path.join(repoRoot, 'apps', 'web', 'dist'),
     feeConfig: resolveOptnHedgeFeeConfig(undefined, true),
+    backupDir: resolveBackupDir(process.env.BACKUP_DIR, dataDir),
+    backupIntervalMs:
+      Number.parseInt(process.env.BACKUP_INTERVAL_MS ?? '', 10) || 6 * 60 * 60_000,
+    backupKeep: Math.max(1, Number.parseInt(process.env.BACKUP_KEEP ?? '', 10) || 28),
   };
+}
+
+/** BACKUP_DIR unset: `<DATA_DIR>/backups`; `off`: disabled; otherwise that path. */
+export function resolveBackupDir(value: string | undefined, dataDir: string): string | null {
+  const trimmed = value?.trim();
+  if (trimmed?.toLowerCase() === 'off') return null;
+  if (trimmed) return path.resolve(trimmed);
+  if (dataDir === ':memory:') return null;
+  return path.join(path.resolve(dataDir), 'backups');
 }
