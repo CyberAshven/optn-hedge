@@ -61,6 +61,7 @@ npm run dev:oracle   # Optional self-hosted Price Oracle on :7080
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/api/v1/series` | Series list with aggregated book levels and last clearing premium |
+| GET | `/api/v1/orders?seriesId=&status=&limit=` | Public order book: full signed orders (default `status=open`, time priority, up to 2000) |
 | POST | `/api/v1/orders` | Submit a signed order (`SubmitOrderRequest`) |
 | GET / DELETE | `/api/v1/orders/:id` | Order status / signed cancel (`{ "signature" }`) |
 | GET | `/api/v1/batches?seriesId=&limit=` | Batch transcripts (input, result, hashes) for independent re-runs |
@@ -77,6 +78,17 @@ Signing digests (`orderSigningDigest`, `cancelSigningDigest`, `fundingInputsSign
 - `proof:<tx hex>` for wallets that only sign transactions (WizardConnect): a transaction spending the order's coins (the first on the trader key) to an `OP_RETURN` of `OPTN-HEDGE-PROOF` + digest, change back to the trader key, locktime 2100-01-01 and non-final sequences, so it can never be mined. See `packages/shared/src/proof.ts`; the server checks every input in the BCH VM and requires `SIGHASH_ALL`. A proof may spend coins on several keys of one wallet.
 
 Supporting endpoints: `GET /api/v1/series/:id/required-funds` and `POST /api/v1/chain/utxos` (unspent plain-BCH coins for up to 60 addresses).
+
+### Open order book: build your own frontend, bot or checker
+
+The order book is public and the API allows any origin (CORS), so any wallet, dashboard or bot can use it without asking:
+
+- **Read** every open order with its signature and funding coins from `GET /api/v1/orders`, the book levels from `GET /api/v1/series`, and live updates from the `/ws` WebSocket.
+- **Post** orders signed by the trader's own key with `POST /api/v1/orders`; the signing digests are in `packages/shared/src/series.ts`.
+- **Check** every match: `GET /api/v1/batches` returns each batch's exact input and result, and running the input through `crates/optn-match` must give the same fills and hashes.
+- **Settle** without this server: the `settle` command above pays out any contract from its JSON.
+
+Today each match is made by the batch auction on the server and then funded by both traders from their own wallets. The next step (offer covenants, see `MATCHING_ENGINE_PLAN.md` §1.0 and Phase 7) moves matching on chain: traders lock funds once with their terms, and anyone can match two offers and broadcast the funding transaction.
 
 ## Server Deployment (Docker Compose)
 

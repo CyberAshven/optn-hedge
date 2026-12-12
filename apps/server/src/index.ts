@@ -27,6 +27,7 @@ import {
   type SubmitFundingSignatureRequest,
   type MutualCloseKind,
   type SubmitMutualCloseRequest,
+  type SeriesOrderStatus,
   type SubmitOrderRequest,
   type TakeOfferRequest,
 } from '@optn-hedge/shared';
@@ -689,6 +690,23 @@ export async function createOptnHedgeApp(
     }
   });
 
+  app.get('/api/v1/orders', (req: Request, res: Response) => {
+    const auction = requireAuction(res);
+    if (!auction) return;
+    const status = typeof req.query.status === 'string' ? req.query.status : 'open';
+    if (!['open', 'filled', 'cancelled', 'rejected'].includes(status)) {
+      res.status(400).json({ error: 'status must be open, filled, cancelled or rejected.' });
+      return;
+    }
+    const limit = Number.parseInt(String(req.query.limit ?? ''), 10);
+    res.json({
+      orders: auction.listOrders({
+        seriesId: typeof req.query.seriesId === 'string' ? req.query.seriesId : undefined,
+        status: status as SeriesOrderStatus,
+        limit: Number.isFinite(limit) ? limit : undefined,
+      }),
+    });
+  });
   app.get('/api/v1/orders/:id', (req: Request, res: Response) => {
     const auction = requireAuction(res);
     if (!auction) return;

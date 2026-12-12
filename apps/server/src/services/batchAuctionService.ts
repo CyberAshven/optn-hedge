@@ -16,6 +16,7 @@ import {
   type OracleCatalogEntry,
   type SeriesBookLevel,
   type SeriesOrder,
+  type SeriesOrderStatus,
   type SeriesSpec,
   type SeriesSummaryDto,
   type SubmitOrderRequest,
@@ -34,6 +35,8 @@ export const MAX_FUNDING_OUTPOINTS = 20;
 /** Keys with at least this many funding defaults, and more defaults than completed fundings, are refused. */
 export const MAX_FUNDING_DEFAULTS = 3;
 /** Collateral headroom for price moves between order time and the clearing tick. */
+/** Most orders one book request returns. */
+export const MAX_LISTED_ORDERS = 2_000;
 const COLLATERAL_HEADROOM_BPS = 500n;
 const FUNDING_MINER_MARGIN_SATS = 3_000n;
 
@@ -148,6 +151,21 @@ export class BatchAuctionService {
 
   getOrder(id: string): SeriesOrder | undefined {
     return this.store.getOrder(id);
+  }
+
+  /**
+   * The public order book: full signed orders (signature and funding outpoints
+   * included) so anyone can verify them, show them in their own frontend, or
+   * re-run a batch. Sorted by arrival sequence (time priority).
+   */
+  listOrders(filter: { seriesId?: string; status?: SeriesOrderStatus; limit?: number } = {}): SeriesOrder[] {
+    const status = filter.status ?? 'open';
+    const limit = Math.max(1, Math.min(filter.limit ?? MAX_LISTED_ORDERS, MAX_LISTED_ORDERS));
+    return this.store
+      .getOrders()
+      .filter((o) => o.status === status && (!filter.seriesId || o.seriesId === filter.seriesId))
+      .sort((a, b) => a.seq - b.seq)
+      .slice(0, limit);
   }
 
   listBatches(seriesId?: string, limit = 20): BatchRecord[] {
