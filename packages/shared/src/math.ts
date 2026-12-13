@@ -1,9 +1,24 @@
 import { ANYHEDGE_DUST_LIMIT } from './optnFeeConfig.js';
-import type { ContractMode, ContractSide, PayoutCurvePoint } from './types.js';
+import type { ContractMode, ContractSide, MatchedContract, PayoutCurvePoint } from './types.js';
 
 export const SATS_PER_BCH = 100_000_000n;
 /** Estimated payout transaction miner cost (bytes * 1.0 sat/B for AnyHedge v0.12). */
 export const DEFAULT_ESTIMATED_MINER_FEE_SATS = 600n;
+
+/** Value of the contract output in the funding tx: short + long inputs + payout miner cost + dust. */
+export function expectedContractOutputSatoshis(
+  contract: Pick<
+    MatchedContract,
+    'shortInputSatoshis' | 'longInputSatoshis' | 'minerCostInSatoshis'
+  >,
+): bigint {
+  return (
+    BigInt(contract.shortInputSatoshis) +
+    BigInt(contract.longInputSatoshis) +
+    BigInt(contract.minerCostInSatoshis) +
+    ANYHEDGE_DUST_LIMIT
+  );
+}
 
 function bigIntMin(a: bigint, b: bigint): bigint {
   return a < b ? a : b;

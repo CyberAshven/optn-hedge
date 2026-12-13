@@ -1,0 +1,25 @@
+{
+  "name": "01-empty-book",
+  "input": {
+    "seriesId": "USD-HEDGE-7D",
+    "openOracleSequence": 100,
+    "clearingOracleSequence": 101,
+    "clearingOracleTimestamp": 1800000060,
+    "clearingOracleMessageHex": "3cd2496b6500000065000000c8af0000",
+    "previousClearingPremiumBps": null,
+    "orders": [],
+    "cancels": []
+  },
+  "expected": {
+    "seriesId": "USD-HEDGE-7D",
+    "clearingOracleSequence": 101,
+    "clearingOracleMessageHex": "3cd2496b6500000065000000c8af0000",
+    "clearingPremiumBps": null,
+    "matchedLots": 0,
+    "fills": [],
+    "remaining": [],
+    "rejected": [],
+    "inputHash": "5862a94f2b5e03b2592d048cb8dafb6d5800e0ffe99529a1b054198d0f7e121a",
+    "resultHash": "8e2f00b65059b5ec2ae38399a175136ad39579428628f59f756e264d0109d9a6"
+  }
+}

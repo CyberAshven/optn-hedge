@@ -33,10 +33,13 @@ export type OrderbookEvent =
   | { type: 'offer_matched'; offerId: string; contract: MatchedContract }
   | { type: 'contract_updated'; contract: MatchedContract };
 
-export function validateCashAddress(address: string): string {
+export function validateCashAddress(
+  address: string,
+  prefix: 'bitcoincash' | 'bchtest' = 'bitcoincash',
+): string {
   const trimmed = address.trim();
-  if (!trimmed.toLowerCase().startsWith('bitcoincash:')) {
-    throw new Error('Address must start with bitcoincash:');
+  if (!trimmed.toLowerCase().startsWith(`${prefix}:`)) {
+    throw new Error(`Address must start with ${prefix}:`);
   }
   const decoded = cashAddressToLockingBytecode(trimmed);
   if (typeof decoded === 'string' || decoded.bytecode.length === 0) {
@@ -92,6 +95,7 @@ export class OrderbookService {
   private readonly onEvent?: (event: OrderbookEvent) => void;
   private readonly matchingLocks = new Set<string>();
   private readonly now: () => number;
+  private readonly addressPrefix: 'bitcoincash' | 'bchtest';
 
   constructor(args: {
     store: StateStore;
@@ -102,7 +106,9 @@ export class OrderbookService {
     onEvent?: (event: OrderbookEvent) => void;
     /** Wall clock in milliseconds (injectable for tests). */
     now?: () => number;
+    network?: 'mainnet' | 'chipnet';
   }) {
+    this.addressPrefix = args.network === 'chipnet' ? 'bchtest' : 'bitcoincash';
     this.now = args.now ?? Date.now;
     this.store = args.store;
     this.oracleService = args.oracleService;
@@ -212,7 +218,7 @@ export class OrderbookService {
     req: CreateOfferRequest,
   ): Promise<{ offer: EnrichedP2POffer; cancelToken: string }> {
     const entry = this.resolveOracle(req.oraclePublicKey);
-    const makerAddress = validateCashAddress(req.makerAddress);
+    const makerAddress = validateCashAddress(req.makerAddress, this.addressPrefix);
     const makerPubkey = validateCompressedPubkey(
       req.makerMutualRedeemPublicKey,
     );
@@ -382,7 +388,7 @@ export class OrderbookService {
         throw new Error(`Offer ${offerId} has expired.`);
       }
 
-      const takerAddress = validateCashAddress(req.takerAddress);
+      const takerAddress = validateCashAddress(req.takerAddress, this.addressPrefix);
       const takerPubkey = validateCompressedPubkey(
         req.takerMutualRedeemPublicKey,
       );

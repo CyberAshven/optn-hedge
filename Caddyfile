@@ -1,0 +1,15 @@
+# HTTPS edge for OPTN Hedge. Caddy obtains and renews the certificate itself.
+# Set DOMAIN in .env, point the domain's DNS at this host, open ports 80 and
+# 443, then: docker compose --profile https up -d --build
+
+{$DOMAIN} {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		X-Frame-Options "DENY"
+		-Server
+	}
+	reverse_proxy web:80
+}

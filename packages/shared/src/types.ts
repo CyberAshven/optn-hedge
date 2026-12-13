@@ -174,7 +174,95 @@ export type ContractLifecycleStatus =
   | 'awaiting_funding'
   | 'funded'
   | 'settlement_ready'
-  | 'settled';
+  | 'settled'
+  /** Never funded: a side missed its funding deadline or the price moved too far. */
+  | 'voided';
+
+export interface FundingSideInput {
+  txid: string;
+  vout: number;
+  satoshis: string;
+  lockingBytecodeHex: string;
+}
+
+export interface FundingSideState {
+  inputs: FundingSideInput[];
+  changeAddress: string;
+  submittedAtMs: number;
+  signedTransactionHex?: string;
+}
+
+/** Two-party funding of one contract in a single transaction. */
+export interface FundingSessionState {
+  status: 'collecting_inputs' | 'collecting_signatures' | 'broadcast' | 'failed';
+  inputsDeadlineMs: number;
+  signingDeadlineMs?: number;
+  short?: FundingSideState;
+  long?: FundingSideState;
+  unsignedTransactionHex?: string;
+  /** WalletConnect `bch_signTransaction` params per side (libauth `stringify` JSON). */
+  walletConnectRequests?: { short: string; long: string };
+  fundingTxId?: string;
+  error?: string;
+  /** Side that missed a deadline, if any. */
+  defaultedSide?: ContractSide;
+}
+
+export interface SubmitFundingInputsRequest {
+  side: ContractSide;
+  /** "txid:vout" list of P2PKH coins the side's wallet will sign. */
+  outpoints: string[];
+  changeAddress: string;
+  /** Over fundingInputsSigningDigest() by the side's mutual-redeem key. */
+  signature: string;
+}
+
+export interface SubmitFundingSignatureRequest {
+  side: ContractSide;
+  /** `signedTransaction` from the wallet's bch_signTransaction response. */
+  signedTransactionHex: string;
+}
+
+/**
+ * `early_maturation`: pay out as if the contract matured now at `settlementPrice`.
+ * `refund`: return each side's original contract input.
+ */
+export type MutualCloseKind = 'early_maturation' | 'refund';
+
+/** A mutual early close: one fixed transaction both mutual-redeem keys must sign. */
+export interface MutualCloseState {
+  status: 'collecting_signatures' | 'broadcast' | 'failed';
+  kind: MutualCloseKind;
+  /** Oracle-scaled price used for `early_maturation`. */
+  settlementPrice?: string;
+  shortPayoutSatoshis: string;
+  longPayoutSatoshis: string;
+  unsignedTransactionHex: string;
+  /** WalletConnect `bch_signTransaction` params per side (libauth `stringify` JSON). */
+  walletConnectRequests: { short: string; long: string };
+  proposedBy: ContractSide;
+  proposedAtMs: number;
+  expiresAtMs: number;
+  shortSigned: boolean;
+  longSigned: boolean;
+  /** 65-byte Schnorr signatures (with sighash byte), hex. */
+  shortSignatureHex?: string;
+  longSignatureHex?: string;
+  txId?: string;
+  error?: string;
+}
+
+export interface SubmitMutualCloseRequest {
+  side: ContractSide;
+  /** Set to propose new terms; omit to sign the open proposal. */
+  kind?: MutualCloseKind;
+  /** For `early_maturation`; defaults to the oracle's latest price. */
+  settlementPrice?: string;
+  /** A 65-byte Schnorr signature over the close tx (CLI/WIF holders)... */
+  signatureHex?: string;
+  /** ...or the wallet's `signedTransaction` from bch_signTransaction. */
+  signedTransactionHex?: string;
+}
 
 export interface SettlementEvaluation {
   ready: boolean;
@@ -230,8 +318,31 @@ export interface MatchedContract {
   fundingTxId?: string;
   fundingOutputIndex?: number;
   fundingSatoshis?: string;
+  /** Set once the funding tx was checked on-chain (exact contract output + fee outputs). */
+  fundingVerifiedAtMs?: number;
+  /** Block height of the funding tx; 0 while unconfirmed. */
+  fundingHeight?: number;
+  /** Last reason an on-chain funding candidate was rejected. */
+  fundingIssue?: string;
+  /** Full AnyHedge ContractData in the library's extended-JSON encoding. */
+  contractDataJson?: string;
+  /** Oracle priceSequence the settlement scan resumes from. */
+  settlementScanSequence?: number;
   settlementEvaluation?: SettlementEvaluation;
   settlementTxId?: string;
+  /** `external`: the contract UTXO was spent by someone else (e.g. the counterparty). */
+  settlementType?: 'liquidation' | 'maturation' | 'mutual' | 'external';
+  settlementError?: string;
+  settledAtMs?: number;
+  /** Set for contracts created by the batch auction. */
+  batchId?: string;
+  seriesId?: string;
+  shortOrderId?: string;
+  longOrderId?: string;
+  premiumBps?: number;
+  fundingSession?: FundingSessionState;
+  /** Open or finished mutual early close (both parties sign the covenant's mutualRedeem path). */
+  mutualClose?: MutualCloseState;
 }
 
 export interface RegisterFundingRequest {

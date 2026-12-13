@@ -9,42 +9,10 @@ import {
   type OraclePriceTick,
   type OracleRelayStatusDto,
 } from '@optn-hedge/shared';
+import { parsePriceMessageHex } from './priceMessage.js';
+import { toSignedPriceMessage, type SignedPriceMessage } from './settlementScanner.js';
 
-export interface ParsedPriceMessage {
-  messageTimestamp: number;
-  messageSequence: number;
-  priceSequence: number;
-  priceValue: number;
-}
-
-/**
- * Decode a 16-byte PriceOracle binary price message according to the
- * PriceOracle Specification:
- *   0..3   uint32 LE  messageTimestamp
- *   4..7   uint32 LE  messageSequence
- *   8..11  int32  LE  priceSequence (> 0 for price messages)
- *   12..15 int32  LE  priceValue
- */
-export function parsePriceMessageHex(hex: string): ParsedPriceMessage {
-  const clean = hex.trim();
-  if (!/^[0-9a-fA-F]{32}$/.test(clean)) {
-    throw new Error(`Invalid 16-byte PriceOracle message hex: ${hex}`);
-  }
-  const buf = Buffer.from(clean, 'hex');
-  const messageTimestamp = buf.readUInt32LE(0);
-  const messageSequence = buf.readUInt32LE(4);
-  const priceSequence = buf.readInt32LE(8);
-  const priceValue = buf.readInt32LE(12);
-  if (priceSequence <= 0) {
-    throw new Error(
-      `Expected positive priceSequence in price message, got ${priceSequence}`,
-    );
-  }
-  if (priceValue <= 0) {
-    throw new Error(`Expected positive priceValue, got ${priceValue}`);
-  }
-  return { messageTimestamp, messageSequence, priceSequence, priceValue };
-}
+export { parsePriceMessageHex, type ParsedPriceMessage } from './priceMessage.js';
 
 interface RelayOracleMessageDto {
   message: string;
@@ -91,6 +59,16 @@ export async function filterVerifiedOracleMessages(
   return verified;
 }
 
+/** Optional relay query filters from the PriceOracle specification. */
+export interface RelayMessageFilters {
+  minMessageTimestamp?: number;
+  maxMessageTimestamp?: number;
+  minDataSequence?: number;
+  maxDataSequence?: number;
+}
+
+const MAX_HISTORY_PER_ORACLE = 20_000;
+
 interface RelayOracleMessagesResponse {
   oracleMessages?: RelayOracleMessageDto[];
 }
@@ -120,6 +98,7 @@ export class OracleService {
   private readonly backupUrl: string | null;
   private readonly timeoutMs: number;
   private readonly cache = new Map<string, OraclePriceTick>();
+  private readonly history = new Map<string, Map<number, SignedPriceMessage>>();
   private readonly catalog: ReadonlyArray<OracleCatalogEntry>;
   private pollTimer: NodeJS.Timeout | null = null;
   private onUpdate?: (ticks: OraclePriceTick[]) => void;
@@ -171,6 +150,92 @@ export class OracleService {
 
   seedTick(tick: OraclePriceTick): void {
     this.cache.set(tick.publicKey.toLowerCase(), tick);
+    const known: RelayOracleMessageDto[] = [
+      { message: tick.rawMessageHex, publicKey: tick.publicKey, signature: tick.signatureHex },
+    ];
+    if (tick.previousMessageHex && tick.previousSignatureHex) {
+      known.push({
+        message: tick.previousMessageHex,
+        publicKey: tick.publicKey,
+        signature: tick.previousSignatureHex,
+      });
+    }
+    this.rememberMessages(tick.publicKey, known);
+  }
+
+  /** Stores verified price messages by priceSequence for settlement scans. */
+  private rememberMessages(
+    publicKey: string,
+    messages: ReadonlyArray<RelayOracleMessageDto>,
+  ): void {
+    const key = publicKey.trim().toLowerCase();
+    let bySequence = this.history.get(key);
+    if (!bySequence) {
+      bySequence = new Map();
+      this.history.set(key, bySequence);
+    }
+    for (const item of messages) {
+      try {
+        const signed = toSignedPriceMessage(item.message, item.signature);
+        bySequence.set(signed.priceSequence, signed);
+      } catch {
+        // Metadata messages have no price sequence; they are not needed here.
+      }
+    }
+    if (bySequence.size > MAX_HISTORY_PER_ORACLE) {
+      const sorted = Array.from(bySequence.keys()).sort((a, b) => a - b);
+      for (const sequence of sorted.slice(0, bySequence.size - MAX_HISTORY_PER_ORACLE)) {
+        bySequence.delete(sequence);
+      }
+    }
+  }
+
+  private contiguousFrom(
+    publicKey: string,
+    fromSequence: number,
+    maxCount: number,
+  ): SignedPriceMessage[] {
+    const bySequence = this.history.get(publicKey.trim().toLowerCase());
+    const out: SignedPriceMessage[] = [];
+    if (!bySequence) return out;
+    for (let sequence = fromSequence; out.length < maxCount; sequence += 1) {
+      const message = bySequence.get(sequence);
+      if (!message) break;
+      out.push(message);
+    }
+    return out;
+  }
+
+  /**
+   * Verified price messages in ascending priceSequence, starting at
+   * `fromSequence` and stopping at the first gap. Served from the local
+   * history when it already reaches the latest known tick; otherwise the
+   * relays are queried by data-sequence range (with the usual failover).
+   */
+  async getPriceMessagesFrom(
+    publicKey: string,
+    fromSequence: number,
+    maxCount = 50,
+  ): Promise<SignedPriceMessage[]> {
+    const latestKnown = this.getCachedTick(publicKey)?.priceSequence;
+    const local = this.contiguousFrom(publicKey, fromSequence, maxCount);
+    const last = local[local.length - 1];
+    if (
+      local.length === maxCount ||
+      (last !== undefined && latestKnown !== undefined && last.priceSequence >= latestKnown)
+    ) {
+      return local;
+    }
+    try {
+      const fetched = await this.fetchOracleMessages(publicKey, maxCount, {
+        minDataSequence: fromSequence,
+        maxDataSequence: fromSequence + maxCount - 1,
+      });
+      this.rememberMessages(publicKey, fetched);
+    } catch {
+      // Use whatever is already known; the scan stops at the first gap.
+    }
+    return this.contiguousFrom(publicKey, fromSequence, maxCount);
   }
 
   getCachedTick(publicKey: string): OraclePriceTick | undefined {
@@ -190,13 +255,16 @@ export class OracleService {
     baseUrl: string,
     publicKey: string,
     count: number,
+    filters: RelayMessageFilters = {},
   ): Promise<RelayOracleMessageDto[]> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
-      const url = `${baseUrl}/api/v1/oracleMessages?publicKey=${encodeURIComponent(
-        publicKey,
-      )}&count=${count}`;
+      const params = new URLSearchParams({ publicKey, count: String(count) });
+      for (const [name, value] of Object.entries(filters)) {
+        if (value !== undefined) params.set(name, String(value));
+      }
+      const url = `${baseUrl}/api/v1/oracleMessages?${params.toString()}`;
       const res = await fetch(url, { signal: controller.signal });
       if (!res.ok) {
         throw new Error(`Oracle relay HTTP ${res.status} (${baseUrl})`);
@@ -209,6 +277,7 @@ export class OracleService {
           `Oracle relay ${baseUrl} returned messages with invalid signatures for ${publicKey}`,
         );
       }
+      this.rememberMessages(publicKey, verified);
       return verified;
     } finally {
       clearTimeout(timeout);
@@ -218,6 +287,7 @@ export class OracleService {
   async fetchOracleMessages(
     publicKey: string,
     count = 2,
+    filters: RelayMessageFilters = {},
   ): Promise<RelayOracleMessageDto[]> {
     let primaryErr: string | null = null;
 
@@ -227,6 +297,7 @@ export class OracleService {
           this.primaryUrl,
           publicKey,
           count,
+          filters,
         );
         if (messages.length > 0) {
           this.primaryHealthy = true;
@@ -244,7 +315,7 @@ export class OracleService {
     // OPTN backup oracle host: serves the backup key (and mirrors), tried before GP.
     if (this.backupUrl) {
       try {
-        const messages = await this.fetchFromRelay(this.backupUrl, publicKey, count);
+        const messages = await this.fetchFromRelay(this.backupUrl, publicKey, count, filters);
         if (messages.length > 0) {
           this.activeSource = 'backup';
           if (primaryErr) this.lastFailoverAt = Date.now();
@@ -263,6 +334,7 @@ export class OracleService {
           this.fallbackUrl,
           publicKey,
           count,
+          filters,
         );
         this.fallbackHealthy = true;
         this.activeSource = 'fallback';

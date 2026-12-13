@@ -1,0 +1,27 @@
+{
+  "secretHex": "1111111111111111111111111111111111111111111111111111111111111111",
+  "wifChipnet": "cN9spWsvaxA8taS7DFMxnk1yJD2gaF2PX1npuTpy3vuZFJdwavaw",
+  "wifMainnet": "KwntMbt59tTsj8xqpqYqRRWufyjGunvhSyeMo3NTYpFYzZbXJ5Hp",
+  "publicKeyHex": "034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+  "addressChipnet": "bchtest:qr78y59zz80dm3cwuk388r097pupwdguaugjl6473v",
+  "addressMainnet": "bitcoincash:qr78y59zz80dm3cwuk388r097pupwdguauvqmahfks",
+  "unsignedTxHex": "0200000003abababababababababababababababababababababababababababababababab010000000000000000cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd000000000151ffffffffefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef07000000000000000003400d03000000000023aa209c12cfdc04c74584d787ac3d23772132c18524bc7ab28dec4219b8fc5b425f7087409c0000000000001976a914fc7250a211deddc70ee5a2738de5f07817351cef88ac0000000000000000066a046f70746e00000000",
+  "inputValues": [
+    "150000",
+    "90000",
+    "7777"
+  ],
+  "sighashInput0Hex": "87adc655a26dbfcfa1a2199471ad34a5303203ed1e047038f934e0dfee5fab12",
+  "sighashInput2Hex": "f8dabf33cf58905511ce5b0943ae21fd3cf5f16ae74411b4cf3c9bcd0106a066",
+  "signedTxHex": "0200000003abababababababababababababababababababababababababababababababab010000006b483045022100c0a7621d0f0e0d2aa1baf9f9c64c3a94562bbd6c336a346775b21feda3171387022063d0958648a7ea58698a8a7dff0b315648b58ccd140caed05b92ca1ae9f5401a4121034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa00000000cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd000000000151ffffffffefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef070000006b48304502210094929f18e72067e78fb8b38d10444560a78a68ff12e5e502831ee656a2e11df0022024039ec5407724d805e3d027c7823ccd5d12ac02a54caaf05ea003cd0f84c3ec4121034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa0000000003400d03000000000023aa209c12cfdc04c74584d787ac3d23772132c18524bc7ab28dec4219b8fc5b425f7087409c0000000000001976a914fc7250a211deddc70ee5a2738de5f07817351cef88ac0000000000000000066a046f70746e00000000",
+  "funding": {
+    "contractAddress": "bchtest:pvfgn990khpq50qf2zky779d6psx7szm4njt6pew22amta975wptk8uu7ayd5",
+    "side": "long",
+    "outpoints": [
+      "abababababababababababababababababababababababababababababababab:1",
+      "efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef:7"
+    ],
+    "changeAddress": "bchtest:qr78y59zz80dm3cwuk388r097pupwdguaugjl6473v",
+    "digestHex": "a28bbb9376dd56189acb892b03f7523dd3f9d02e47872b0b29b2596c7793bd70"
+  }
+}

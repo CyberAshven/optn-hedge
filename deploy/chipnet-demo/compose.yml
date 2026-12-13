@@ -1,0 +1,98 @@
+# Public chipnet demo: server + web + reference market maker, locked down.
+# Only the web container is published, and only on 127.0.0.1; put a tunnel
+# (for example `tailscale funnel`) in front of it. See README.md here.
+name: optn-chipnet-demo
+
+x-hardening: &hardening
+  read_only: true
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  pids_limit: 256
+  tmpfs:
+    - /tmp:size=16m
+
+services:
+  server:
+    <<: *hardening
+    build:
+      context: ../..
+      dockerfile: Dockerfile.server
+    mem_limit: 1g
+    environment:
+      BCH_NETWORK: chipnet
+      ELECTRUM_SERVERS: ""
+      DATA_DIR: /data
+      OPTN_HEDGE_FEE_RECIPIENT_1: "${DEMO_FEE_ADDRESS:?Set DEMO_FEE_ADDRESS (a bchtest: address) in .env}"
+      SERIES_UNITS: USD
+      # People sign by hand from phone wallets: give them more time than a bot needs.
+      FUNDING_INPUTS_WINDOW_MS: "1800000"
+      FUNDING_SIGNING_WINDOW_MS: "600000"
+      RATE_LIMIT_READ_PER_MIN: "3000"
+      RATE_LIMIT_WRITE_PER_MIN: "120"
+      RATE_LIMIT_EXEMPT_IPS: 172.31.250.10
+      BACKUP_KEEP: "8"
+    volumes:
+      - "${DEMO_DATA_DIR:?Set DEMO_DATA_DIR in .env}:/data"
+    networks:
+      demo:
+        ipv4_address: 172.31.250.2
+
+  web:
+    <<: *hardening
+    build:
+      context: ../..
+      dockerfile: Dockerfile.web
+    mem_limit: 128m
+    depends_on:
+      - server
+    # nginx's master binds port 80 and switches to the nginx user.
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+      - NET_BIND_SERVICE
+    tmpfs:
+      - /tmp:size=16m
+      - /var/cache/nginx:size=32m
+      - /var/run:size=1m
+    ports:
+      - "127.0.0.1:${DEMO_PORT:-18100}:80"
+    networks:
+      demo:
+        ipv4_address: 172.31.250.3
+
+  mm:
+    <<: *hardening
+    build:
+      context: ../..
+      dockerfile: Dockerfile.mm
+    mem_limit: 64m
+    depends_on:
+      - server
+    # Same uid as the owner of the key file so the read-only secret is readable.
+    user: "${DEMO_UID:-1000}:${DEMO_GID:-1000}"
+    environment:
+      OPTN_API_URL: http://server:8080
+      MM_NETWORK: chipnet
+      MM_WIF_FILE: /run/secrets/mm_wallet
+      MM_SERIES: "${MM_SERIES:-USD-HEDGE-1D,USD-LONG_2X-1D,USD-HEDGE-7D,USD-SHORT_2X-1D}"
+      MM_LOTS: "${MM_LOTS:-1}"
+      MM_HALF_SPREAD_BPS: "${MM_HALF_SPREAD_BPS:-25}"
+    secrets:
+      - mm_wallet
+    networks:
+      demo:
+        ipv4_address: 172.31.250.10
+
+secrets:
+  mm_wallet:
+    file: "${MM_WALLET_FILE:?Set MM_WALLET_FILE to the bot's chipnet key file}"
+
+networks:
+  demo:
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24

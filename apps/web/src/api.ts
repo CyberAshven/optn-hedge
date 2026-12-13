@@ -1,4 +1,12 @@
 import type {
+  BatchRecord,
+  SeriesOrder,
+  SeriesSummaryDto,
+  SubmitFundingInputsRequest,
+  SubmitFundingSignatureRequest,
+  MutualCloseKind,
+  SubmitMutualCloseRequest,
+  SubmitOrderRequest,
   CreateOfferRequest,
   EnrichedP2POffer,
   FeeConfigSummaryDto,
@@ -19,6 +27,15 @@ export type OracleWithTick = OracleCatalogEntry & {
   /** Latest maturity (unix seconds) that can still settle against this oracle. */
   latestSafeMaturityTimestamp: number;
 };
+
+export interface MutualClosePreview {
+  kind: MutualCloseKind;
+  settlementPrice?: string;
+  shortPayoutSatoshis: string;
+  longPayoutSatoshis: string;
+  unsignedTransactionHex: string;
+  walletConnectRequests: { short: string; long: string };
+}
 
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -86,6 +103,56 @@ export const api = {
   checkSettlement: (contractAddress: string) =>
     jsonFetch<{ contract: MatchedContract }>(
       `/api/v1/contracts/${encodeURIComponent(contractAddress)}/check-settlement`,
+      { method: 'POST' },
+    ),
+  health: () =>
+    jsonFetch<{ network: 'mainnet' | 'chipnet'; batchAuction?: boolean; chainVerification?: boolean }>(
+      '/api/v1/health',
+    ),
+  getSeries: () => jsonFetch<{ series: SeriesSummaryDto[] }>('/api/v1/series'),
+  requiredFunds: (seriesId: string, side: string, lots: number, limitPremiumBps: number) =>
+    jsonFetch<{ satoshis: string }>(
+      `/api/v1/series/${encodeURIComponent(seriesId)}/required-funds?side=${side}&lots=${lots}&limitPremiumBps=${limitPremiumBps}`,
+    ),
+  getBatches: (seriesId?: string, limit = 10) =>
+    jsonFetch<{ batches: BatchRecord[] }>(
+      `/api/v1/batches?limit=${limit}${seriesId ? `&seriesId=${encodeURIComponent(seriesId)}` : ''}`,
+    ),
+  submitOrder: (body: SubmitOrderRequest) =>
+    jsonFetch<{ order: SeriesOrder }>('/api/v1/orders', { method: 'POST', body: JSON.stringify(body) }),
+  getOrder: (id: string) => jsonFetch<{ order: SeriesOrder }>(`/api/v1/orders/${encodeURIComponent(id)}`),
+  cancelOrder: (id: string, signature: string) =>
+    jsonFetch<{ order: SeriesOrder }>(`/api/v1/orders/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ signature }),
+    }),
+  chainUtxos: (addresses: string[]) =>
+    jsonFetch<{
+      utxos: Array<{ address: string; txid: string; vout: number; satoshis: string; height: number }>;
+    }>('/api/v1/chain/utxos', { method: 'POST', body: JSON.stringify({ addresses }) }),
+  submitFundingInputs: (contractAddress: string, body: SubmitFundingInputsRequest) =>
+    jsonFetch<{ contract: MatchedContract }>(
+      `/api/v1/contracts/${encodeURIComponent(contractAddress)}/funding/inputs`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  submitFundingSignature: (contractAddress: string, body: SubmitFundingSignatureRequest) =>
+    jsonFetch<{ contract: MatchedContract }>(
+      `/api/v1/contracts/${encodeURIComponent(contractAddress)}/funding/signature`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  mutualClosePreview: (contractAddress: string, kind: MutualCloseKind, settlementPrice?: string) =>
+    jsonFetch<{ preview: MutualClosePreview }>(
+      `/api/v1/contracts/${encodeURIComponent(contractAddress)}/mutual-close/preview?kind=${kind}` +
+        (settlementPrice ? `&settlementPrice=${encodeURIComponent(settlementPrice)}` : ''),
+    ),
+  submitMutualClose: (contractAddress: string, body: SubmitMutualCloseRequest) =>
+    jsonFetch<{ contract: MatchedContract }>(
+      `/api/v1/contracts/${encodeURIComponent(contractAddress)}/mutual-close`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  settle: (contractAddress: string) =>
+    jsonFetch<{ contract: MatchedContract }>(
+      `/api/v1/contracts/${encodeURIComponent(contractAddress)}/settle`,
       { method: 'POST' },
     ),
 };

@@ -1,14 +1,243 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type JSX } from 'react';
 import QRCode from 'qrcode';
-import type { MatchedContract } from '@optn-hedge/shared';
+import { expectedContractOutputSatoshis, type MatchedContract } from '@optn-hedge/shared';
 import { api } from '../api';
 import { FeeBreakdown } from '../components/FeeBreakdown';
+import {
+  commitFundingInputs,
+  loadOrderRecords,
+  mySide,
+  signFunding,
+  signMutualClose,
+  walletSideForContract,
+} from '../wallet/walletActions';
+import type { WalletStatus, WizardConnectWallet } from '../wallet/wizardConnect';
 
 interface ContractsPageProps {
   contracts: MatchedContract[];
   selectedAddress: string | null;
   onSelectAddress: (address: string) => void;
   onContractUpdated: (contract: MatchedContract) => void;
+  wallet: WizardConnectWallet | null;
+  walletStatus: WalletStatus;
+  onOpenWallet: () => void;
+}
+
+function WalletFunding({
+  contract,
+  wallet,
+  walletStatus,
+  onOpenWallet,
+  onContractUpdated,
+}: {
+  contract: MatchedContract;
+  wallet: WizardConnectWallet | null;
+  walletStatus: WalletStatus;
+  onOpenWallet: () => void;
+  onContractUpdated: (contract: MatchedContract) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const mine = mySide(contract, loadOrderRecords());
+  if (!mine) return null;
+  const { side, record } = mine;
+  const other = side === 'short' ? 'long' : 'short';
+  const session = contract.fundingSession;
+  const connected = walletStatus.state === 'connected' && wallet !== null;
+
+  const run = async (action: () => Promise<MatchedContract>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      onContractUpdated(await action());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  let step: JSX.Element;
+  if (contract.status === 'voided') {
+    step = <div className="alert alert-error">{session?.error ?? 'This contract was not funded in time.'}</div>;
+  } else if (contract.status !== 'awaiting_funding' || session?.status === 'broadcast') {
+    step = (
+      <div className="alert alert-success">
+        Funded in transaction <span className="mono">{contract.fundingTxId ?? session?.fundingTxId}</span>.
+      </div>
+    );
+  } else if (!connected) {
+    step = (
+      <button type="button" className="btn btn-primary btn-sm" onClick={onOpenWallet}>
+        Connect the wallet that placed this order
+      </button>
+    );
+  } else if (!session?.[side]) {
+    step = (
+      <button
+        type="button"
+        className="btn btn-primary btn-sm"
+        disabled={busy}
+        onClick={() => void run(() => commitFundingInputs(wallet!, contract, side, record))}
+      >
+        Step 1: commit my coins
+      </button>
+    );
+  } else if (session.status === 'collecting_inputs') {
+    step = (
+      <div className="alert alert-info">
+        Coins committed. Waiting for the {other} side until{' '}
+        {new Date(session.inputsDeadlineMs).toLocaleTimeString()}.
+      </div>
+    );
+  } else if (!session[side]?.signedTransactionHex) {
+    step = (
+      <button
+        type="button"
+        className="btn btn-primary btn-sm"
+        disabled={busy}
+        onClick={() => void run(() => signFunding(wallet!, contract, side, record))}
+      >
+        Step 2: sign the funding transaction
+      </button>
+    );
+  } else {
+    step = (
+      <div className="alert alert-info">
+        Signed. Waiting for the {other} side to sign until{' '}
+        {session.signingDeadlineMs ? new Date(session.signingDeadlineMs).toLocaleTimeString() : '—'}.
+      </div>
+    );
+  }
+
+  return (
+    <div className="card-subtle" style={{ marginTop: 16 }}>
+      <h4 style={{ margin: '0 0 6px' }}>Fund with your wallet ({side} side)</h4>
+      <p style={{ color: 'var(--text-muted)', fontSize: '0.84rem', marginTop: 0 }}>
+        Both traders fund this contract in one transaction. Nothing is sent until both wallets have signed,
+        and the deal is cancelled if either side misses its deadline.
+      </p>
+      {step}
+      {error && <div className="alert alert-error">{error}</div>}
+    </div>
+  );
+}
+
+const satsToBch = (sats: string | undefined): string =>
+  sats === undefined ? '—' : `${(Number(sats) / 1e8).toFixed(8)} BCH`;
+
+function MutualClose({
+  contract,
+  wallet,
+  walletStatus,
+  onOpenWallet,
+  onContractUpdated,
+}: {
+  contract: MatchedContract;
+  wallet: WizardConnectWallet | null;
+  walletStatus: WalletStatus;
+  onOpenWallet: () => void;
+  onContractUpdated: (contract: MatchedContract) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const close = contract.mutualClose;
+  const live = contract.status === 'funded' || contract.status === 'settlement_ready';
+  if (!live && close?.status !== 'broadcast') return null;
+
+  const connected = walletStatus.state === 'connected' && wallet !== null;
+  const mine = connected ? walletSideForContract(wallet!, contract) : null;
+  const open = close?.status === 'collecting_signatures' && close.expiresAtMs > Date.now() ? close : undefined;
+  const priceScale = Number(contract.startPrice) > 0 ? contract.humanStartPrice / Number(contract.startPrice) : 0;
+  const humanPrice = (raw?: string) =>
+    raw === undefined ? '' : ` at ${(Number(raw) * priceScale).toFixed(2)} ${contract.unitCode}`;
+
+  const run = async (action: () => Promise<MatchedContract>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      onContractUpdated(await action());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  let body: JSX.Element;
+  if (close?.status === 'broadcast') {
+    body = (
+      <div className="alert alert-success">
+        Closed early in transaction <span className="mono">{close.txId}</span>.
+      </div>
+    );
+  } else if (!connected) {
+    body = (
+      <button type="button" className="btn btn-sm" onClick={onOpenWallet}>
+        Connect the wallet that holds this contract&apos;s key
+      </button>
+    );
+  } else if (!mine) {
+    body = <div className="alert alert-info">This wallet is not a party to this contract.</div>;
+  } else if (open) {
+    const signedByMe = mine.side === 'short' ? open.shortSigned : open.longSigned;
+    body = (
+      <>
+        <div className="alert alert-info">
+          {open.proposedBy === mine.side ? 'You proposed' : `The ${open.proposedBy} side proposed`}{' '}
+          {open.kind === 'refund' ? 'a refund' : `an early close${humanPrice(open.settlementPrice)}`}: short receives{' '}
+          {satsToBch(open.shortPayoutSatoshis)}, long receives {satsToBch(open.longPayoutSatoshis)}. Open until{' '}
+          {new Date(open.expiresAtMs).toLocaleTimeString()}.
+        </div>
+        {signedByMe ? (
+          <div className="alert alert-info">You signed. Waiting for the other side.</div>
+        ) : (
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={busy}
+            onClick={() => void run(() => signMutualClose(wallet!, contract))}
+          >
+            Sign and close now
+          </button>
+        )}
+        {open.error && <div className="alert alert-error">{open.error}</div>}
+      </>
+    );
+  } else {
+    body = (
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <button
+          type="button"
+          className="btn btn-primary btn-sm"
+          disabled={busy}
+          onClick={() => void run(() => signMutualClose(wallet!, contract, { kind: 'early_maturation' }))}
+        >
+          Propose early close at the current price
+        </button>
+        <button
+          type="button"
+          className="btn btn-sm"
+          disabled={busy}
+          onClick={() => void run(() => signMutualClose(wallet!, contract, { kind: 'refund' }))}
+        >
+          Propose refund
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="card-subtle" style={{ marginTop: 16 }}>
+      <h4 style={{ margin: '0 0 6px' }}>Close early{mine ? ` (${mine.side} side)` : ''}</h4>
+      <p style={{ color: 'var(--text-muted)', fontSize: '0.84rem', marginTop: 0 }}>
+        Both sides can agree to end the contract before maturity. One side proposes and signs, the other signs the
+        same transaction, and it pays out immediately to both payout addresses.
+      </p>
+      {body}
+      {error && <div className="alert alert-error">{error}</div>}
+    </div>
+  );
 }
 
 export function ContractsPage({
@@ -16,6 +245,9 @@ export function ContractsPage({
   selectedAddress,
   onSelectAddress,
   onContractUpdated,
+  wallet,
+  walletStatus,
+  onOpenWallet,
 }: ContractsPageProps) {
   const selected =
     contracts.find((c) => c.contractAddress === selectedAddress) ??
@@ -24,7 +256,6 @@ export function ContractsPage({
 
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [txIdInput, setTxIdInput] = useState('');
-  const [voutInput, setVoutInput] = useState('0');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -51,11 +282,11 @@ export function ContractsPage({
     try {
       const res = await api.registerFunding(selected.contractAddress, {
         fundingTxId: txIdInput.trim(),
-        fundingOutputIndex: Number.parseInt(voutInput, 10) || 0,
-        fundingSatoshis: selected.payoutSats,
+        fundingOutputIndex: 0,
+        fundingSatoshis: expectedContractOutputSatoshis(selected).toString(),
       });
       onContractUpdated(res.contract);
-      setMsg('Funding TXID recorded! Self-hosted Settlement Watcher is now tracking this contract.');
+      setMsg('Funding confirmed on-chain. The settlement watcher is now tracking this contract.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Funding registration failed');
     } finally {
@@ -71,14 +302,41 @@ export function ContractsPage({
     try {
       const res = await api.checkSettlement(selected.contractAddress);
       onContractUpdated(res.contract);
-      const ev = res.contract.settlementEvaluation;
-      setMsg(
-        ev?.ready
-          ? `Settlement Triggered (${ev.reason}): Short=${ev.shortPayoutSatoshis} sats, Long=${ev.longPayoutSatoshis} sats.`
-          : `Checked live oracle (${ev?.oraclePriceValue}): contract remains active inside boundaries.`,
-      );
+      const c = res.contract;
+      const ev = c.settlementEvaluation;
+      if (c.status === 'settled') {
+        setMsg(`Settled (${c.settlementType}) in transaction ${c.settlementTxId}.`);
+      } else if (ev?.ready) {
+        setMsg(
+          `Ready to settle (${ev.reason}): short ${ev.shortPayoutSatoshis} sats, long ${ev.longPayoutSatoshis} sats.`,
+        );
+      } else if (c.status === 'awaiting_funding') {
+        setMsg('Funding transaction not found on-chain yet.');
+      } else {
+        setMsg('No settlement price yet: the contract is still open.');
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Settlement check failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSettle = async () => {
+    if (!selected) return;
+    setBusy(true);
+    setError(null);
+    setMsg(null);
+    try {
+      const res = await api.settle(selected.contractAddress);
+      onContractUpdated(res.contract);
+      if (res.contract.status === 'settled') {
+        setMsg(`Settlement broadcast: ${res.contract.settlementTxId}`);
+      } else {
+        setError(res.contract.settlementError ?? 'Settlement was not broadcast.');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Settlement failed');
     } finally {
       setBusy(false);
     }
@@ -235,6 +493,22 @@ export function ContractsPage({
                 totalSats={selected.totalDevFeeSatoshis}
               />
 
+              <WalletFunding
+                contract={selected}
+                wallet={wallet}
+                walletStatus={walletStatus}
+                onOpenWallet={onOpenWallet}
+                onContractUpdated={onContractUpdated}
+              />
+
+              <MutualClose
+                contract={selected}
+                wallet={wallet}
+                walletStatus={walletStatus}
+                onOpenWallet={onOpenWallet}
+                onContractUpdated={onContractUpdated}
+              />
+
               <div className="card-subtle" style={{ marginTop: 16 }}>
                 <h4 style={{ margin: '0 0 8px' }}>
                   Collaborative Funding &amp; Watcher Registration
@@ -246,34 +520,38 @@ export function ContractsPage({
                     marginTop: 0,
                   }}
                 >
-                  Once both peers collaboratively fund{' '}
+                  Once both peers fund{' '}
                   <span className="mono">{selected.contractAddress}</span>,
-                  submit the funding TXID so OPTN&apos;s self-hosted watcher
-                  tracks liquidation and maturation.
+                  the watcher finds the funding transaction on-chain, checks
+                  the exact amounts, and settles the contract automatically at
+                  liquidation or maturity.
                 </p>
 
-                <div className="grid-2">
-                  <div className="field" style={{ marginTop: 0 }}>
-                    <label htmlFor="funding-txid">Funding TXID (64 hex)</label>
-                    <input
-                      id="funding-txid"
-                      className="input mono"
-                      value={txIdInput}
-                      onChange={(e) => setTxIdInput(e.target.value)}
-                      placeholder="64-character hex transaction id"
-                    />
-                  </div>
-                  <div className="field" style={{ marginTop: 0 }}>
-                    <label htmlFor="funding-vout">Contract Output Index</label>
-                    <input
-                      id="funding-vout"
-                      className="input mono"
-                      value={voutInput}
-                      onChange={(e) => setVoutInput(e.target.value)}
-                    />
-                  </div>
+                <div className="field" style={{ marginTop: 0 }}>
+                  <label htmlFor="funding-txid">Funding TXID (optional)</label>
+                  <input
+                    id="funding-txid"
+                    className="input mono"
+                    value={txIdInput}
+                    onChange={(e) => setTxIdInput(e.target.value)}
+                    placeholder="Leave empty to search the contract address"
+                  />
                 </div>
 
+                {selected.fundingIssue && selected.status === 'awaiting_funding' && (
+                  <div className="alert alert-error">{selected.fundingIssue}</div>
+                )}
+                {selected.settlementError && selected.status !== 'settled' && (
+                  <div className="alert alert-error">{selected.settlementError}</div>
+                )}
+                {selected.status === 'settled' && selected.settlementTxId && (
+                  <div className="alert alert-success">
+                    Settled ({selected.settlementType}):{' '}
+                    <span className="mono" style={{ wordBreak: 'break-all' }}>
+                      {selected.settlementTxId}
+                    </span>
+                  </div>
+                )}
                 {error && <div className="alert alert-error">{error}</div>}
                 {msg && <div className="alert alert-success">{msg}</div>}
 
@@ -284,7 +562,7 @@ export function ContractsPage({
                     disabled={busy}
                     onClick={handleRegisterFunding}
                   >
-                    Register Funding TXID
+                    Verify Funding
                   </button>
                   <button
                     type="button"
@@ -292,8 +570,18 @@ export function ContractsPage({
                     disabled={busy}
                     onClick={handleCheckSettlement}
                   >
-                    Check Live Settlement Trigger
+                    Check Settlement
                   </button>
+                  {selected.status === 'settlement_ready' && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={busy}
+                      onClick={handleSettle}
+                    >
+                      Broadcast Settlement
+                    </button>
+                  )}
                 </div>
               </div>
             </div>

@@ -12,6 +12,8 @@ import {
   type UserIdentity,
 } from './components/Navbar';
 import { WalletModal } from './components/WalletModal';
+import { AuctionPage } from './pages/AuctionPage';
+import { WizardConnectWallet, type WalletStatus } from './wallet/wizardConnect';
 import { ContractsPage } from './pages/ContractsPage';
 import { DocsPage } from './pages/DocsPage';
 import { LandingPage } from './pages/LandingPage';
@@ -33,11 +35,21 @@ export function App() {
     string | null
   >(null);
   const [walletOpen, setWalletOpen] = useState(false);
+  const [wallet, setWallet] = useState<WizardConnectWallet | null>(null);
+  const [walletStatus, setWalletStatus] = useState<WalletStatus>({ state: 'disconnected' });
 
   const [identity, setIdentity] = useState<UserIdentity | null>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_IDENTITY_KEY);
-      return raw ? (JSON.parse(raw) as UserIdentity) : null;
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<UserIdentity> & { isLocalTestKey?: boolean };
+      if (!parsed.address || !parsed.publicKey) return null;
+      return {
+        address: parsed.address,
+        publicKey: parsed.publicKey,
+        label: parsed.label ?? 'My wallet',
+        source: parsed.source ?? (parsed.isLocalTestKey ? 'test' : 'manual'),
+      };
     } catch {
       return null;
     }
@@ -82,6 +94,42 @@ export function App() {
   useEffect(() => {
     void refreshAll();
   }, [refreshAll]);
+
+  // One WizardConnect wallet per page load, on the server's network.
+  useEffect(() => {
+    let unsubscribe: (() => void) | undefined;
+    let cancelled = false;
+    api
+      .health()
+      .catch(() => ({ network: 'mainnet' as const }))
+      .then((health) => {
+        if (cancelled) return;
+        const instance = new WizardConnectWallet(health.network === 'chipnet' ? 'bchtest' : 'bitcoincash');
+        unsubscribe = instance.subscribe(setWalletStatus);
+        setWallet(instance);
+        void instance.resume();
+      });
+    return () => {
+      cancelled = true;
+      unsubscribe?.();
+    };
+  }, []);
+
+  // A paired wallet becomes the identity for offers and contracts.
+  useEffect(() => {
+    if (walletStatus.state === 'connected' && wallet) {
+      const main = wallet.identity();
+      saveIdentity({
+        address: main.address,
+        publicKey: main.publicKeyHex,
+        label: walletStatus.walletName ?? 'WizardConnect wallet',
+        source: 'wizardconnect',
+      });
+    } else if (walletStatus.state === 'disconnected' && identity?.source === 'wizardconnect') {
+      saveIdentity(null);
+    }
+    // Reacts to wallet changes only; identity and saveIdentity are deliberately left out.
+  }, [walletStatus.state, walletStatus.walletName, wallet]);
 
   useEffect(() => {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -128,14 +176,14 @@ export function App() {
               (c) => c.contractAddress !== msg.contract!.contractAddress,
             ),
           ]);
-        } else if (msg.type === 'contract_updated' && msg.contract) {
-          setContracts((prev) =>
-            prev.map((c) =>
-              c.contractAddress === msg.contract!.contractAddress
-                ? msg.contract!
-                : c,
-            ),
-          );
+        } else if (
+          (msg.type === 'contract_updated' || msg.type === 'contract_created') &&
+          msg.contract
+        ) {
+          setContracts((prev) => [
+            msg.contract!,
+            ...prev.filter((c) => c.contractAddress !== msg.contract!.contractAddress),
+          ]);
         }
       } catch {
         // Ignore malformed socket frames
@@ -207,6 +255,13 @@ export function App() {
             onContractMatched={handleContractMatched}
           />
         )}
+        {activeTab === 'auction' && (
+          <AuctionPage
+            wallet={wallet}
+            walletStatus={walletStatus}
+            onOpenWallet={() => setWalletOpen(true)}
+          />
+        )}
         {activeTab === 'orderbook' && (
           <OrderbookPage
             oracles={oracles}
@@ -225,6 +280,9 @@ export function App() {
             selectedAddress={selectedContractAddr}
             onSelectAddress={setSelectedContractAddr}
             onContractUpdated={handleContractUpdated}
+            wallet={wallet}
+            walletStatus={walletStatus}
+            onOpenWallet={() => setWalletOpen(true)}
           />
         )}
         {activeTab === 'docs' && (
@@ -268,6 +326,8 @@ export function App() {
       {walletOpen && (
         <WalletModal
           identity={identity}
+          wallet={wallet}
+          walletStatus={walletStatus}
           onSave={saveIdentity}
           onClose={() => setWalletOpen(false)}
         />

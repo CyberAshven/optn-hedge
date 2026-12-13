@@ -494,3 +494,15 @@ th {
   color: var(--text-muted);
   font-size: 0.86rem;
 }
+
+.startup-error {
+  max-width: 36rem;
+  margin: 15vh auto 0;
+  padding: 1.5rem;
+  line-height: 1.5;
+}
+
+.startup-error h1 {
+  font-size: 1.25rem;
+  margin-bottom: 0.75rem;
+}
