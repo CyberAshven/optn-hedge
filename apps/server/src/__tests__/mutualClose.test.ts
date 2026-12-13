@@ -19,6 +19,9 @@ import type { MatchedContract } from '@optn-hedge/shared';
 import { describe, expect, it } from 'vitest';
 import { addressToLockingBytecodeHex, expectedContractOutputSatoshis } from '../services/fundingVerifier.js';
 import { planMutualClose, signMutualClose } from '../services/mutualClose.js';
+import { parseExtendedJson } from '@wizardconnect/core';
+import { sourceOutputToRelay } from '@wizardconnect/core/hdwalletv1-serialize';
+import { relayContractFields } from '../../../web/src/wallet/relaySourceOutput.js';
 import { MutualCloseService } from '../services/mutualCloseService.js';
 import { SettlementWatcher } from '../services/settlementWatcher.js';
 import {
@@ -193,6 +196,69 @@ describe('mutual early close', () => {
     ]);
     expect(binToHex(tx.outputs[0].lockingBytecode)).toBe(addressToLockingBytecodeHex(contract.shortPayoutAddress));
     expect(binToHex(tx.outputs[1].lockingBytecode)).toBe(addressToLockingBytecodeHex(contract.longPayoutAddress));
+  }, 30_000);
+
+  it('a Selene-style wallet signs through the web relay form, and the close is VM-valid', async () => {
+    // Selene only signs a contract input when the relayed source output names
+    // the contract and carries its redeem script, replaces just the FIRST
+    // 65-byte placeholder, and always uses SIGHASH_ALL|UTXOS|FORKID.
+    const seleneSign = (json: string, wif: string): string => {
+      const request = parseExtendedJson(json) as { transaction: string; sourceOutputs: Array<Record<string, unknown>> };
+      const relayed = JSON.parse(
+        JSON.stringify(
+          request.sourceOutputs.map((so) => ({
+            ...sourceOutputToRelay(so as unknown as Parameters<typeof sourceOutputToRelay>[0]),
+            ...relayContractFields(so),
+          })),
+        ),
+      ) as Array<{ unlockingBytecode: string; lockingBytecode: string; valueSatoshis: string; contract?: { redeemScript?: string; artifact?: { contractName?: string } } }>;
+      const so = relayed[0];
+      if (!so.contract?.artifact?.contractName) throw new Error('Source output does not belong to derivation path');
+      if (!so.contract.redeemScript) throw new Error('please include contract redeemScript');
+      const transaction = decodeTransaction(hexToBin(request.transaction));
+      if (typeof transaction === 'string') throw new Error(transaction);
+      const sourceOutputs = [
+        {
+          ...transaction.inputs[0],
+          lockingBytecode: hexToBin(so.lockingBytecode),
+          valueSatoshis: BigInt(so.valueSatoshis.replace(/[^0-9]/g, '')),
+        },
+      ];
+      const serialization = generateSigningSerializationBCH(
+        { inputIndex: 0, sourceOutputs, transaction },
+        { coveredBytecode: hexToBin(so.contract.redeemScript), signingSerializationType: Uint8Array.of(SIGHASH_ALL_UTXOS_FORKID) },
+      );
+      const schnorr = secp256k1.signMessageHashSchnorr(privateKeyOf(wif), hash256(serialization));
+      if (typeof schnorr === 'string') throw new Error(schnorr);
+      const placeholder = `41${'00'.repeat(65)}`;
+      const unlocking = so.unlockingBytecode.replace(placeholder, `41${binToHex(schnorr)}61`);
+      return binToHex(
+        encodeTransaction({ ...transaction, inputs: [{ ...transaction.inputs[0], unlockingBytecode: hexToBin(unlocking) }] }),
+      );
+    };
+
+    const setup = await fundedSetup();
+    const { contract } = setup;
+    const preview = await setup.service.preview(contract.contractAddress, 'early_maturation', contract.startPrice);
+    const proposed = await setup.service.submit(contract.contractAddress, {
+      side: 'short',
+      kind: 'early_maturation',
+      settlementPrice: contract.startPrice,
+      signedTransactionHex: seleneSign(preview.walletConnectRequests.short, SHORT.wif),
+    });
+    const closed = await setup.service.submit(contract.contractAddress, {
+      side: 'long',
+      signedTransactionHex: seleneSign(proposed.mutualClose!.walletConnectRequests.long, LONG.wif),
+    });
+    expect(closed.status).toBe('settled');
+    const tx = decodeTransaction(hexToBin(setup.chain.broadcasts[0]));
+    if (typeof tx === 'string') throw new Error(tx);
+    expect(createVirtualMachineBCH2023().verify({ transaction: tx, sourceOutputs: [sourceOutputOf(setup)] })).toBe(true);
+
+    // Without the contract fields (what the relay sent before) Selene refuses.
+    const bare = parseExtendedJson(preview.walletConnectRequests.short) as { sourceOutputs: Array<Record<string, unknown>> };
+    const bareRelayed = sourceOutputToRelay(bare.sourceOutputs[0] as unknown as Parameters<typeof sourceOutputToRelay>[0]);
+    expect('contract' in bareRelayed).toBe(false);
   }, 30_000);
 
   it('refund pays each side its original contract input', async () => {

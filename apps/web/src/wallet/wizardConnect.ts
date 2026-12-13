@@ -5,6 +5,7 @@ import {
   hash160,
 } from '@bitauth/libauth';
 import type { DappConnectionManager } from '@wizardconnect/dapp';
+import { relayContractFields } from './relaySourceOutput';
 import type { DappRelayResult } from '@wizardconnect/core';
 
 /** Riften Labs relay used by WizardConnect wallets (Paytaca, Selene). */
@@ -193,9 +194,10 @@ export class WizardConnectWallet {
     const response = await manager.signTransaction({
       transaction: {
         transaction: args.transactionHex,
-        sourceOutputs: args.sourceOutputs.map((so) =>
-          sourceOutputToRelay(so as unknown as Parameters<typeof sourceOutputToRelay>[0]),
-        ),
+        sourceOutputs: args.sourceOutputs.map((so) => ({
+          ...sourceOutputToRelay(so as unknown as Parameters<typeof sourceOutputToRelay>[0]),
+          ...relayContractFields(so),
+        })),
         broadcast: false,
         userPrompt: args.userPrompt,
       },
