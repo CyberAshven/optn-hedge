@@ -35,8 +35,17 @@ use std::collections::BTreeSet;
 pub const MAX_FEE_BPS: i64 = 100;
 /// Miner fees, contract dust, payout miner fee and change too small to send back.
 const FIXED_ALLOWANCE: i128 = 4_600;
-/// A take whose start price is further than this from the price the taker sees is refused.
-const TAKE_MAX_PRICE_MOVE_BPS: i128 = 100;
+/// A contract whose start price is further than this from the current one is refused.
+const MAX_PRICE_MOVE_BPS: i128 = 100;
+
+/// `current` is the oracle price the signer sees, best one that passed [`check_signed_price`].
+fn check_price_move(start_price: i64, current: i64) -> Result<()> {
+    let (start, current) = (i128::from(start_price), i128::from(current));
+    if current <= 0 || (start - current).abs() * 10_000 > current * MAX_PRICE_MOVE_BPS {
+        bail!("The contract would start at a price more than 1% away from the current one; try again.");
+    }
+    Ok(())
+}
 
 /// The most `side` can end up paying into a contract of `amounts` when the
 /// premium is `premium_bps`, which the short side pays to the long side.
@@ -96,9 +105,8 @@ pub struct TakeCheck<'a> {
     pub coins: &'a [Coin],
     pub change_address: &'a str,
     pub oracle: &'a Oracle,
-    /// Oracle price the taker sees, in oracle units. A taker who sees none
-    /// relies on the age of the signed price alone.
-    pub current_price: Option<i64>,
+    /// Oracle price the taker sees, in oracle units.
+    pub current_price: i64,
     pub max_fee_bps: i64,
     pub now_seconds: i64,
 }
@@ -168,14 +176,7 @@ pub fn check_prepared_take(check: &TakeCheck) -> Result<CheckedTake> {
     // The covenant checks this signature too, but only if the offer really is
     // one: the signer cannot see that.
     check_signed_price(&start, &check.oracle.public_key, check.now_seconds)?;
-    let too_far = |current: i64| {
-        let current = i128::from(current);
-        let moved = (i128::from(plan.start.price) - current).abs();
-        current <= 0 || moved * 10_000 > current * TAKE_MAX_PRICE_MOVE_BPS
-    };
-    if check.current_price.is_some_and(too_far) {
-        bail!("The contract would start at a price more than 1% away from the current one; try again.");
-    }
+    check_price_move(plan.start.price, check.current_price)?;
     let taker_pays = plan.pays(taker_side(terms));
     let limit = take_cost_limit(terms, plan.start.price, lots, check.max_fee_bps);
     if taker_pays > limit {
@@ -202,9 +203,9 @@ pub fn check_prepared_cancel(
     Ok(unsigned)
 }
 
-/// Oldest start price of a matched order: ten minutes in which both sides name
-/// their coins, two in which they sign, and the age any price may have.
-pub const MAX_MATCHED_PRICE_AGE_SECONDS: i64 = 1_500;
+/// Oldest start price of a matched order. People need time to name their coins
+/// and to sign, so the limit is wide; the price also has to be near the current one.
+pub const MAX_MATCHED_PRICE_AGE_SECONDS: i64 = 3_600;
 
 /// The order a signer placed, as it signed it.
 #[derive(Debug, Clone, Copy)]
@@ -245,12 +246,14 @@ pub struct MatchedContract {
 }
 
 /// Checks that a contract the matcher made out of `order` has the terms of its
-/// series, starts at a recent price the oracle signed, is no larger than the
-/// order and pays out to the signer's own key.
+/// series, starts at a price the oracle signed that is recent and near
+/// `current_price`, is no larger than the order and pays out to the signer's
+/// own key.
 pub fn check_matched_contract(
     contract: &Contract,
     order: &OwnOrder,
     oracle: &Oracle,
+    current_price: i64,
     now_seconds: i64,
 ) -> Result<MatchedContract> {
     if contract.public_key(order.side) != order.public_key {
@@ -270,6 +273,7 @@ pub fn check_matched_contract(
         now_seconds,
         MAX_MATCHED_PRICE_AGE_SECONDS,
     )?;
+    check_price_move(start.price, current_price)?;
     let lots = contract.nominal_units / shape.nominal_units_per_lot as f64;
     if lots.fract() != 0.0 || !(1.0..=order.lots as f64).contains(&lots) {
         bail!(
@@ -324,9 +328,10 @@ pub fn check_prepared_funding(
     order: &OwnOrder,
     own: &OwnCoins,
     oracle: &Oracle,
+    current_price: i64,
     now_seconds: i64,
 ) -> Result<CheckedFunding> {
-    let matched = check_matched_contract(contract, order, oracle, now_seconds)?;
+    let matched = check_matched_contract(contract, order, oracle, current_price, now_seconds)?;
     let transaction = read_prepared(unsigned_transaction_hex)?;
 
     // The other half of the contract's coins may only be promised, so the
@@ -509,7 +514,7 @@ mod tests {
             coins,
             change_address: &own_address(&taker),
             oracle: &oracle(),
-            current_price: Some(price),
+            current_price: price,
             max_fee_bps: MAX_FEE_BPS,
             now_seconds: NOW + 30,
         })
@@ -651,7 +656,18 @@ mod tests {
                 coins: &self.coins,
                 change_address: &own_address(&self.short),
             };
-            check_prepared_funding(&self.contract, hex, order, &own, &oracle(), now)
+            self.check_at(hex, order, &own, PRICE.into(), now)
+        }
+
+        fn check_at(
+            &self,
+            hex: &str,
+            order: &OwnOrder,
+            own: &OwnCoins,
+            current: i64,
+            now: i64,
+        ) -> Result<CheckedFunding> {
+            check_prepared_funding(&self.contract, hex, order, own, &oracle(), current, now)
         }
     }
 
@@ -666,9 +682,23 @@ mod tests {
             lots: 4,
             limit_premium_bps: 25,
         };
-        let checked = good.check(&good.hex, &order, NOW + 1_500).unwrap();
+        let checked = good.check(&good.hex, &order, NOW + 3_600).unwrap();
         assert_eq!(checked.contract.lots, 4);
-        assert!(good.check(&good.hex, &order, NOW + 1_501).is_err());
+        assert!(good.check(&good.hex, &order, NOW + 3_601).is_err());
+        let own = OwnCoins {
+            coins: &good.coins,
+            change_address: &own_address(&good.short),
+        };
+        for (current, near) in [
+            (39_603, false),
+            (39_604, true),
+            (40_404, true),
+            (40_405, false),
+            (0, false),
+        ] {
+            let result = good.check_at(&good.hex, &order, &own, current, NOW);
+            assert_eq!(result.is_ok(), near, "current price {current}");
+        }
 
         let with = |change: &dyn Fn(&mut OwnOrder)| {
             let mut order = order;

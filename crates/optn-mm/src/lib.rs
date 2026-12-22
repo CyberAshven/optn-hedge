@@ -26,7 +26,7 @@ use optn_core::checks::{
 use optn_core::crypto::{hash160, Key};
 use optn_core::offer::{sign_coins, Coin};
 use optn_core::offer_series::{OnchainOffer, OnchainOfferStatus, PreparedOfferSpend};
-use optn_core::oracle::{public_oracles, Oracle};
+use optn_core::oracle::{check_signed_price, public_oracles, Oracle, SignedPrice};
 use optn_core::series::{funding_inputs_signing_digest, parse_series_id, Side};
 use optn_core::types::{Contract, ContractStatus, SessionStatus};
 use optn_match::types::Order;
@@ -276,7 +276,8 @@ impl Bot {
         let signed = order.signed();
         let own = OwnOrder::from_signed(&signed, &self.key.public_key_hex())?;
         let oracle = oracle_of(own.series_id)?;
-        check_matched_contract(contract, &own, &oracle, now_seconds)?;
+        let price = self.current_price(&oracle, now_seconds)?;
+        check_matched_contract(contract, &own, &oracle, price, now_seconds)?;
         let digest = funding_inputs_signing_digest(
             &contract.contract_address,
             side,
@@ -329,6 +330,7 @@ impl Bot {
                 Ok(self.coin(&input.txid, input.vout, input.satoshis))
             })
             .collect::<Result<Vec<Coin>, String>>()?;
+        let oracle = oracle_of(own.series_id)?;
         let checked = check_prepared_funding(
             contract,
             unsigned,
@@ -337,7 +339,8 @@ impl Bot {
                 coins: &coins,
                 change_address: &self.address,
             },
-            &oracle_of(own.series_id)?,
+            &oracle,
+            self.current_price(&oracle, now_seconds)?,
             now_seconds,
         )?;
         let mut transaction = checked.transaction;
@@ -364,6 +367,23 @@ impl Bot {
             satoshis,
             locking_bytecode: self.key.p2pkh_locking_bytecode(),
         }
+    }
+
+    /// The latest price the server has, if the oracle signed it a short while ago.
+    fn current_price(&self, oracle: &Oracle, now_seconds: i64) -> Result<i64, String> {
+        let value = self.call("GET", "/api/v1/oracles", None)?;
+        let tick = value["oracles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|entry| entry["publicKey"] == oracle.public_key.as_str())
+            .map(|entry| &entry["latestTick"])
+            .ok_or("the server has no price of this oracle")?;
+        let signed = SignedPrice {
+            message_hex: read(&tick["rawMessageHex"], "price message")?,
+            signature_hex: read(&tick["signatureHex"], "price signature")?,
+        };
+        Ok(check_signed_price(&signed, &oracle.public_key, now_seconds)?.price)
     }
 
     fn coins(&self) -> Result<Vec<Coin>, String> {
@@ -475,6 +495,7 @@ impl Bot {
             })),
         )?;
         let prepared: PreparedOfferSpend = read(&response["prepared"], "prepared take")?;
+        let oracle = oracle_of(&offer.series_id)?;
         let coins = std::slice::from_ref(coin);
         let checked = check_prepared_take(&TakeCheck {
             offer,
@@ -483,8 +504,8 @@ impl Bot {
             lots,
             coins,
             change_address: &self.address,
-            oracle: &oracle_of(&offer.series_id)?,
-            current_price: None,
+            oracle: &oracle,
+            current_price: self.current_price(&oracle, now_seconds)?,
             max_fee_bps: self.config.max_fee_bps.into(),
             now_seconds,
         })?;

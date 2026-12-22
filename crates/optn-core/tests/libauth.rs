@@ -201,7 +201,7 @@ fn check(take: &Take, hex: &str, now_seconds: i64) -> Result<i128, String> {
         coins: &take.coins,
         change_address: &p2pkh_address("bchtest", &hash160(&bot().public_key)),
         oracle: &oracle,
-        current_price: None,
+        current_price: 41_234,
         max_fee_bps: MAX_FEE_BPS,
         now_seconds,
     })?;
