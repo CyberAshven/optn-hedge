@@ -10,7 +10,7 @@ use crate::public_json::to_public;
 use crate::store::Store;
 use axum::extract::ws::Utf8Bytes;
 use optn_core::oracle::catalog_with;
-use optn_core::types::Contract;
+use optn_core::types::{Contract, ContractStatus};
 use optn_core::{Error, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -39,6 +39,9 @@ pub struct App {
     pub guard: PriceGuard,
     pub events: broadcast::Sender<Utf8Bytes>,
     pub locks: Locks,
+    /// Held while the set of contracts or the auction's orders change. The work
+    /// under it is local, so it never waits for the network.
+    pub book: Mutex<()>,
     clock: Clock,
 }
 
@@ -78,6 +81,7 @@ impl App {
             ),
             events: broadcast::channel(EVENT_BACKLOG).0,
             locks: Locks::default(),
+            book: Mutex::new(()),
             clock,
             config,
         })
@@ -102,6 +106,13 @@ impl App {
         contract
             .map(|contract| (*contract).clone())
             .ok_or_else(|| Error::new(format!("Contract not found: {address}")))
+    }
+
+    /// The same two keys, size and price message always give the same contract
+    /// address. A second such contract has to wait for the next price.
+    pub fn is_contract_in_use(&self, address: &str) -> bool {
+        let known = self.store.contract(address);
+        known.is_some_and(|contract| contract.status != ContractStatus::Voided)
     }
 
     /// Sends an event to every connected page.

@@ -123,7 +123,12 @@ impl Chain {
     pub async fn coins(&self, outpoints: &[String]) -> Result<Vec<Coin>> {
         let mut seen = HashSet::new();
         for outpoint in outpoints {
-            parse_outpoint(outpoint)?;
+            let (_, vout) = parse_outpoint(outpoint)?;
+            let (txid, _) = outpoint.split_once(':').expect("checked above");
+            // One coin has one spelling, or it could be named twice.
+            if *outpoint != format!("{}:{vout}", txid.to_lowercase()) {
+                bail!("Funding outpoint \"{outpoint}\" must be lowercase \"txid:vout\".");
+            }
             if !seen.insert(outpoint) {
                 bail!("Duplicate funding outpoint {outpoint}.");
             }

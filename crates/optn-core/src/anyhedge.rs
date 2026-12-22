@@ -342,11 +342,7 @@ pub fn create_contract(
         maker_premium_satoshis: to_i64(premium)?,
         short_required_funding_satoshis: to_i64(short_required)?,
         long_required_funding_satoshis: to_i64(long_required)?,
-        dev_fee_outputs: fees
-            .into_iter()
-            .zip(1..)
-            .map(|(fee, index)| fee_record(fee, index))
-            .collect::<Result<_>>()?,
+        dev_fee_outputs: fee_records(fees)?,
         total_dev_fee_satoshis: to_i64(total_fee)?,
         starting_oracle_message: terms.start.message_hex.clone(),
         starting_oracle_signature: terms.start.signature_hex.clone(),
@@ -378,14 +374,20 @@ pub fn create_contract(
     Ok(contract)
 }
 
-fn fee_record(fee: FeeOutput, index: usize) -> Result<FeeOutputRecord> {
-    Ok(FeeOutputRecord {
-        id: format!("settlement-fee-{index}"),
-        name: FEE_NAME.into(),
-        description: FEE_DESCRIPTION.into(),
-        address: Some(fee.address),
-        satoshis: to_i64(fee.satoshis)?,
-    })
+/// Fee outputs as contract records list them.
+pub fn fee_records(fees: impl IntoIterator<Item = FeeOutput>) -> Result<Vec<FeeOutputRecord>> {
+    let numbered = fees.into_iter().zip(1..);
+    numbered
+        .map(|(fee, index)| {
+            Ok(FeeOutputRecord {
+                id: format!("settlement-fee-{index}"),
+                name: FEE_NAME.into(),
+                description: FEE_DESCRIPTION.into(),
+                address: Some(fee.address),
+                satoshis: to_i64(fee.satoshis)?,
+            })
+        })
+        .collect()
 }
 
 /// A big integer as the AnyHedge library writes it into JSON.
