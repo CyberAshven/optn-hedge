@@ -15,7 +15,7 @@ use crate::Coin;
 use serde::Deserialize;
 
 /// AnyHedge v0.12 bytecode without constructor arguments, written by `contracts/build.mjs`.
-const ANYHEDGE_V012_CODE_HEX: &str = include_str!("anyhedge_v012.hex");
+const ANYHEDGE_V012_CODE_HEX: &str = include_str!("../../optn-core/src/anyhedge_v012.hex");
 const SATS_PER_BCH: i128 = 100_000_000;
 const BPS: i128 = 10_000;
 /// Dust the contract carries, returned to the sides at settlement.
