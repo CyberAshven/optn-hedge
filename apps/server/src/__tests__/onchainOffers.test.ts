@@ -15,9 +15,14 @@ import { AnyHedgeManager } from '@generalprotocols/anyhedge';
 import {
   ORACLE_CATALOG,
   SIGNATURE_PLACEHOLDER,
+  addressToLocking,
+  checkPreparedCancel,
+  checkPreparedOffer,
+  checkPreparedTake,
   hedgeAmounts,
   type OnchainOffer,
   type OracleCatalogEntry,
+  type PlainCoin,
   type PrepareOfferRequest,
 } from '@optn-hedge/shared';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -426,6 +431,136 @@ describe('taking an offer with own coins', () => {
     await expect(fx.service.submitSpend(offer.id, signed)).rejects.toThrow(/price moved/);
     await fx.nextPrice(40_404);
     await expect(fx.service.submitSpend(offer.id, signed)).resolves.toMatchObject({ terms: { lots: 7 } });
+  });
+});
+
+describe('what a signer checks before signing', () => {
+  const coinsOf = (chain: FakeChain, who: Identity, outpoints: string[]): PlainCoin[] =>
+    outpoints.map((outpoint) => {
+      const [txid, vout] = outpoint.split(':');
+      const coin = chain.utxos.get(who.address)!.find((u) => u.txid === txid && u.vout === Number(vout))!;
+      return { ...coin, lockingBytecode: addressToLocking(who.address) };
+    });
+
+  it('accepts the offer that was asked for and nothing else', async () => {
+    const fx = await createFixture();
+    const fundingOutpoints = fx.fund(fx.shorty);
+    const request: PrepareOfferRequest = {
+      seriesId: SERIES,
+      side: 'short',
+      ownerPubkey: fx.shorty.publicKeyHex,
+      lots: 10,
+      minFillLots: 2,
+      limitPremiumBps: 20,
+      validForSeconds: 3_600,
+      fundingOutpoints,
+      changeAddress: fx.shorty.address,
+    };
+    const prepared = await fx.service.prepareOffer(request);
+    const args = { request, prepared, coins: coinsOf(fx.chain, fx.shorty, fundingOutpoints), oracle: fx.entry };
+    expect(checkPreparedOffer(args).satoshis.toString()).toBe(prepared.satoshis);
+
+    const changes: Array<Partial<PrepareOfferRequest>> = [
+      { lots: 9 },
+      { minFillLots: 1 },
+      { limitPremiumBps: 19 },
+      { side: 'long' },
+      { ownerPubkey: fx.third.publicKeyHex },
+      { validForSeconds: 3_601 },
+      { seriesId: 'USD-HEDGE-1D' },
+      { changeAddress: fx.third.address },
+    ];
+    for (const change of changes) {
+      expect(() => checkPreparedOffer({ ...args, request: { ...request, ...change } }), JSON.stringify(change)).toThrow();
+    }
+    expect(() => checkPreparedOffer({ ...args, oracle: { ...fx.entry, publicKey: fx.third.publicKeyHex } })).toThrow(
+      /does not have the terms/,
+    );
+    expect(() => checkPreparedOffer({ ...args, prepared: { ...prepared, satoshis: '1' } })).toThrow(/different amount/);
+  });
+
+  for (const side of ['short', 'long'] as const) {
+    for (const lots of [4, 10]) {
+      it(`accepts a real take of ${lots} of 10 lots from a ${side} offer and rejects a changed one`, async () => {
+        const fx = await createFixture();
+        const offer = await fx.post(fx.shorty, side, 10, 15);
+        await fx.nextPrice();
+        const fundingOutpoints = fx.fund(fx.third);
+        const prepared = await fx.service.prepareTake(offer.id, {
+          takerPubkey: fx.third.publicKeyHex,
+          lots,
+          fundingOutpoints,
+          changeAddress: fx.third.address,
+        });
+        const args = {
+          offer,
+          prepared,
+          takerPubkey: fx.third.publicKeyHex,
+          lots,
+          coins: coinsOf(fx.chain, fx.third, fundingOutpoints),
+          changeAddress: fx.third.address,
+          oracle: fx.entry,
+          currentPrice: 40_000,
+        };
+        const checked = checkPreparedTake(args);
+        expect(checked.takerPays.toString()).toBe(prepared.takerPaysSatoshis);
+        expect(checked.contractAddress).toBe(prepared.contractAddress);
+        expect(checked.feeSatoshis).toBeGreaterThan(0n);
+
+        const transaction = decodeTransaction(hexToBin(prepared.unsignedTransactionHex));
+        if (typeof transaction === 'string') throw new Error(transaction);
+        const tampered = (index: number, delta: bigint): string =>
+          binToHex(
+            encodeTransaction({
+              ...transaction,
+              outputs: transaction.outputs.map((output, i) =>
+                i === index ? { ...output, valueSatoshis: output.valueSatoshis + delta } : output,
+              ),
+            }),
+          );
+        for (const index of [0, 1, 2]) {
+          expect(() =>
+            checkPreparedTake({ ...args, prepared: { ...prepared, unsignedTransactionHex: tampered(index, -1n) } }),
+          ).toThrow();
+        }
+        expect(() => checkPreparedTake({ ...args, takerPubkey: fx.longy.publicKeyHex })).toThrow();
+        expect(() => checkPreparedTake({ ...args, lots: lots - 1 })).toThrow();
+        expect(() => checkPreparedTake({ ...args, currentPrice: 40_404 })).not.toThrow();
+        expect(() => checkPreparedTake({ ...args, currentPrice: 40_405 })).toThrow(/more than 1% away/);
+        expect(() => checkPreparedTake({ ...args, currentPrice: Number.NaN })).toThrow(/more than 1% away/);
+        expect(() => checkPreparedTake({ ...args, changeAddress: fx.longy.address })).toThrow();
+      });
+    }
+  }
+
+  it('rejects a take whose settlement fee is out of line', async () => {
+    const fx = await createFixture();
+    const greedy = await fx.addOperator({ ...TEST_FEE_CONFIG, feeMultiplier: 20 });
+    const offer = await fx.post(fx.shorty, 'long', 10, 15);
+    await greedy.service.submitOffer({ txid: offer.txid });
+    await fx.nextPrice();
+    const fundingOutpoints = fx.fund(fx.third);
+    const take = { takerPubkey: fx.third.publicKeyHex, lots: 10, fundingOutpoints, changeAddress: fx.third.address };
+    const args = {
+      ...take,
+      offer,
+      coins: coinsOf(fx.chain, fx.third, fundingOutpoints),
+      oracle: fx.entry,
+      currentPrice: 40_000,
+    };
+    const fair = await fx.service.prepareTake(offer.id, take);
+    expect(() => checkPreparedTake({ ...args, prepared: fair })).not.toThrow();
+    const unfair = await greedy.service.prepareTake(offer.id, take);
+    expect(() => checkPreparedTake({ ...args, prepared: unfair })).toThrow(/at most \d+ is right/);
+  });
+
+  it('accepts a cancel that pays the owner and rejects any other', async () => {
+    const fx = await createFixture();
+    const offer = await fx.post(fx.shorty, 'short', 10, 20);
+    const prepared = fx.service.prepareCancel(offer.id);
+    expect(checkPreparedCancel(offer, prepared).transaction.outputs).toHaveLength(1);
+    const other = { ...offer, terms: { ...offer.terms, ownerPubkey: fx.third.publicKeyHex } };
+    expect(() => checkPreparedCancel(other, prepared)).toThrow(/different transaction/);
   });
 });
 

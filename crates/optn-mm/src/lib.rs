@@ -3,7 +3,8 @@
 //! Each round it keeps one short and one long order open in every configured
 //! series, priced `mid ± half_spread` basis points, each backed by one of its
 //! own coins. When an order is matched it commits that coin to the contract's
-//! funding and signs its inputs, so its fills fund without a human. It holds
+//! funding and signs its inputs, so its fills fund without a human. It also
+//! takes on-chain offers that are at least as good as its own quotes. It holds
 //! no one else's funds: it is just another trader with a key.
 //!
 //! Premium sign convention (same as the engine): a positive premium is paid
@@ -13,9 +14,11 @@
 //! taker who crosses either quote.
 
 pub mod bch;
+pub mod hedge;
 pub mod http;
 
 use bch::{hash160, outpoint_string, p2pkh_cash_address, Key, Transaction};
+use hedge::{check_take, lots_to_take, most_to_pay, OnchainOffer};
 use optn_match::types::{Order, Side};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -229,6 +232,10 @@ pub struct Config {
     pub lots: u64,
     pub mid_bps: i32,
     pub half_spread_bps: i32,
+    /// Most lots to take from one on-chain offer at a time; 0 takes none.
+    pub take_lots: u64,
+    /// Highest settlement fee accepted when taking as the short side.
+    pub max_fee_bps: u64,
     pub address_prefix: String,
 }
 
@@ -370,6 +377,121 @@ impl Bot {
         Ok(log)
     }
 
+    fn coins(&self) -> Result<Vec<Coin>, String> {
+        let utxos = self.call(
+            "POST",
+            "/api/v1/chain/utxos",
+            Some(json!({ "addresses": [self.address] })),
+        )?;
+        serde_json::from_value(utxos["utxos"].clone()).map_err(|e| format!("utxos: {e}"))
+    }
+
+    /// Coins behind the bot's open orders or already committed to a contract.
+    fn reserved_coins(&self, open: &[BookOrder]) -> Result<HashSet<String>, String> {
+        let mut reserved: HashSet<String> = HashSet::new();
+        for order in open {
+            reserved.extend(order.funding_outpoints.iter().cloned());
+        }
+        for contract in self.contracts()? {
+            if contract.status != "awaiting_funding" {
+                continue;
+            }
+            if let Some(session) = &contract.funding_session {
+                for side in [&session.short, &session.long].into_iter().flatten() {
+                    for input in &side.inputs {
+                        reserved.insert(format!("{}:{}", input.txid, input.vout));
+                    }
+                }
+            }
+        }
+        Ok(reserved)
+    }
+
+    /// Takes on-chain offers priced at least as well as the bot's own quotes.
+    pub fn take_offers(&self, now_ms: u64) -> Result<Vec<String>, String> {
+        let mut log = Vec::new();
+        if self.config.take_lots == 0 {
+            return Ok(log);
+        }
+        let value = self.call("GET", "/api/v1/onchain-offers?status=open", None)?;
+        let offers: Vec<OnchainOffer> = serde_json::from_value(value["offers"].clone())
+            .map_err(|e| format!("on-chain offers: {e}"))?;
+        let me = self.key.public_key_hex();
+        let limits = quote_limits(self.config.mid_bps, self.config.half_spread_bps);
+        let wanted: Vec<(OnchainOffer, u64)> = offers
+            .into_iter()
+            .filter_map(|offer| {
+                let lots = lots_to_take(
+                    &offer,
+                    &me,
+                    &self.config.series,
+                    limits,
+                    self.config.take_lots,
+                    now_ms / 1000,
+                )?;
+                Some((offer, lots))
+            })
+            .collect();
+        if wanted.is_empty() {
+            return Ok(log);
+        }
+        let coins = self.coins()?;
+        let mut reserved = self.reserved_coins(&self.my_open_orders()?)?;
+        for (offer, lots) in wanted {
+            // The lowest accepted price costs the most coins.
+            let price = offer.terms.min_start_price;
+            let Some(most) = most_to_pay(&offer.terms, price, lots, self.config.max_fee_bps) else {
+                continue;
+            };
+            let Some(coin) = choose_coin(&coins, &reserved, most) else {
+                log.push(format!("no free coin of {most} sats to take {}", offer.id));
+                continue;
+            };
+            reserved.insert(coin.outpoint());
+            match self.take_offer(&offer, lots, coin) {
+                Ok(pays) => log.push(format!(
+                    "took {lots} lot(s) of {} at {} bps, paid {pays} sats",
+                    offer.id, offer.terms.limit_premium_bps
+                )),
+                Err(e) => log.push(format!("take {} failed: {e}", offer.id)),
+            }
+        }
+        Ok(log)
+    }
+
+    fn take_offer(&self, offer: &OnchainOffer, lots: u64, coin: &Coin) -> Result<u64, String> {
+        let path = format!("/api/v1/onchain-offers/{}", offer.id);
+        let response = self.call(
+            "POST",
+            &format!("{path}/take"),
+            Some(json!({
+                "takerPubkey": self.key.public_key_hex(),
+                "lots": lots,
+                "fundingOutpoints": [coin.outpoint()],
+                "changeAddress": self.address,
+            })),
+        )?;
+        let unsigned = response["prepared"]["unsignedTransactionHex"]
+            .as_str()
+            .ok_or("the server sent no transaction")?;
+        let bytes = hex::decode(unsigned).map_err(|e| format!("unsigned tx hex: {e}"))?;
+        let tx = Transaction::decode(&bytes).map_err(|e| e.to_string())?;
+        let pays = check_take(&tx, offer, lots, &self.key, coin, self.config.max_fee_bps)?;
+        let mine = SideInput {
+            txid: coin.txid.clone(),
+            vout: coin.vout,
+            satoshis: coin.satoshis.clone(),
+            locking_bytecode_hex: hex::encode(self.key.p2pkh_locking_bytecode()),
+        };
+        let signed = sign_own_inputs(unsigned, &[mine], &self.key)?;
+        self.call(
+            "POST",
+            &format!("{path}/submit"),
+            Some(json!({ "signedTransactionHex": signed })),
+        )?;
+        Ok(pays)
+    }
+
     /// Cancels partly filled orders (their coin is going into a contract) and
     /// places any missing quotes.
     pub fn refresh_quotes(&mut self, now_ms: u64) -> Result<Vec<String>, String> {
@@ -391,30 +513,8 @@ impl Bot {
         }
         open.retain(|o| o.filled_lots == 0);
 
-        let utxos = self.call(
-            "POST",
-            "/api/v1/chain/utxos",
-            Some(json!({ "addresses": [self.address] })),
-        )?;
-        let coins: Vec<Coin> =
-            serde_json::from_value(utxos["utxos"].clone()).map_err(|e| format!("utxos: {e}"))?;
-        let mut reserved: HashSet<String> = HashSet::new();
-        for order in &open {
-            reserved.extend(order.funding_outpoints.iter().cloned());
-        }
-        for contract in self.contracts()? {
-            if contract.status != "awaiting_funding" {
-                continue;
-            }
-            if let Some(session) = &contract.funding_session {
-                for side in [&session.short, &session.long].into_iter().flatten() {
-                    for input in &side.inputs {
-                        reserved.insert(format!("{}:{}", input.txid, input.vout));
-                    }
-                }
-            }
-        }
-
+        let coins = self.coins()?;
+        let mut reserved = self.reserved_coins(&open)?;
         let (short_limit, long_limit) =
             quote_limits(self.config.mid_bps, self.config.half_spread_bps);
         let me = self.key.public_key_hex();

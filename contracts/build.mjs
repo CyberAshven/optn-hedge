@@ -12,6 +12,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..');
 const artifactPath = path.join(here, 'offer.artifact.json');
 const generatedPath = path.join(repo, 'packages/shared/src/generated/offerCovenant.ts');
+const botCodePath = path.join(repo, 'crates/optn-mm/src/anyhedge_v012.hex');
 const anyhedgePath = path.join(repo, 'vendor/anyhedge-contracts/contracts/v0.12/artifact.json');
 
 const anyhedge = JSON.parse(fs.readFileSync(anyhedgePath, 'utf8'));
@@ -41,6 +42,7 @@ export const ANYHEDGE_V012_CODE =
 const files = [
   [artifactPath, `${JSON.stringify(artifact, null, 2)}\n`],
   [generatedPath, generated],
+  [botCodePath, `${anyhedgeCode}\n`],
 ];
 
 if (process.argv.includes('--check')) {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { BatchRecord, ContractSide, SeriesOrder, SeriesSummaryDto } from '@optn-hedge/shared';
 import { api } from '../api';
+import { PRODUCTS, TENORS, formatBch, formatPremium } from '../products';
 import {
   cancelOrder,
   loadOrderRecords,
@@ -13,23 +14,6 @@ interface AuctionPageProps {
   wallet: WizardConnectWallet | null;
   walletStatus: WalletStatus;
   onOpenWallet: () => void;
-}
-
-const PRODUCTS: Array<{ id: string; label: string; short: string; long: string }> = [
-  { id: 'HEDGE', label: 'Hedge', short: 'Hedge (lock value)', long: 'Long 2x (takes the risk)' },
-  { id: 'LONG_2X', label: 'Long 2x', short: 'Short side', long: 'Long 2x' },
-  { id: 'LONG_4X', label: 'Long 4x', short: 'Short side', long: 'Long 4x' },
-  { id: 'SHORT_2X', label: 'Short 2x', short: 'Short 2x', long: 'Long side' },
-];
-const TENORS = ['1D', '7D', '30D', '90D'];
-
-function formatBch(sats: bigint): string {
-  return `${(Number(sats) / 1e8).toFixed(6)} BCH`;
-}
-
-function formatPremium(bps: number | null): string {
-  if (bps === null) return '—';
-  return `${bps > 0 ? '+' : ''}${(bps / 100).toFixed(2)}%`;
 }
 
 export function AuctionPage({ wallet, walletStatus, onOpenWallet }: AuctionPageProps) {

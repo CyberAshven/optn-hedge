@@ -19,7 +19,7 @@
     "prebuild": "node scripts/check-no-upstream.mjs",
     "typecheck": "npm --workspace @optn-hedge/shared run typecheck && npm --workspace @optn-hedge/server run typecheck && npm --workspace @optn-hedge/oracle run typecheck && npm --workspace @optn-hedge/web run typecheck",
     "test": "vitest run",
-    "pretest": "node scripts/check-no-upstream.mjs",
+    "pretest": "node scripts/check-no-upstream.mjs && npm --workspace @optn-hedge/shared run build",
     "start": "node apps/server/dist/index.js",
     "start:oracle": "node apps/oracle/dist/index.js",
     "check:vendor": "node scripts/check-no-upstream.mjs"
