@@ -1,13 +1,11 @@
 //! Everything the server sends passes through here: fee amounts are public,
 //! the addresses they go to are not.
 
-use serde::Serialize;
 use serde_json::Value;
 
-/// The value as JSON without the addresses of fee outputs. A contract carries
-/// its fees twice: as a list, and inside the contract data, which is JSON text.
-pub fn to_public(value: &impl Serialize) -> Value {
-    let mut json = serde_json::to_value(value).expect("API types are plain data");
+/// The value without the addresses of fee outputs. A contract carries its fees
+/// twice: as a list, and inside the contract data, which is JSON text.
+pub fn to_public(mut json: Value) -> Value {
     strip(&mut json);
     json
 }
@@ -62,7 +60,7 @@ mod tests {
             "contractDataJson": data.to_string(),
         });
         let sent = to_public(
-            &json!({"type": "contract_updated", "contract": contract, "list": [contract]}),
+            json!({"type": "contract_updated", "contract": contract, "list": [contract]}),
         );
         assert!(!sent.to_string().contains(secret));
         assert_eq!(sent["list"][0]["devFeeOutputs"][0]["satoshis"], "1332");
@@ -74,7 +72,7 @@ mod tests {
 
     #[test]
     fn contract_data_that_is_not_json_is_left_out() {
-        let sent = to_public(&json!({"contractDataJson": "bitcoincash:qsecret"}));
+        let sent = to_public(json!({"contractDataJson": "bitcoincash:qsecret"}));
         assert_eq!(sent["contractDataJson"], "{}");
     }
 }

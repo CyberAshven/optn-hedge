@@ -2,7 +2,6 @@
 //! earlier versions of the server wrote, so an existing database opens as is.
 
 use optn_core::number;
-use optn_core::offer::OfferCoin;
 use optn_core::offer_series::OnchainOffer;
 use optn_core::types::{Mode, Side};
 use optn_match::{BatchInput, BatchResult, Order};
@@ -205,10 +204,4 @@ pub struct StoredOffer {
     /// Set while the chain shows neither the offer's coin nor a spend of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub absent: Option<Absence>,
-}
-
-impl StoredOffer {
-    pub fn coin(&self) -> OfferCoin {
-        self.offer.coin()
-    }
 }

@@ -1,7 +1,7 @@
 //! Reads and writes of the Bitcoin Cash chain, over the Electrum protocol
 //! (Fulcrum servers).
 
-use optn_core::address::locking_bytecode_to_address;
+use crate::http::tls_provider;
 use optn_core::crypto::sha256;
 use optn_core::funding::is_p2pkh;
 use optn_core::offer::Coin;
@@ -35,6 +35,13 @@ pub struct HistoryItem {
     #[serde(rename = "tx_hash")]
     pub txid: String,
     pub height: i64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tip {
+    pub height: i64,
+    /// Median time of the last 11 blocks: the clock transaction locktimes are compared with.
+    pub median_time_past: i64,
 }
 
 pub enum Chain {
@@ -85,12 +92,11 @@ impl Chain {
         Ok(transaction)
     }
 
-    /// Median time of the last 11 blocks: the clock transaction locktimes are compared with.
-    pub async fn median_time_past(&self) -> Result<i64> {
+    pub async fn tip(&self) -> Result<Tip> {
         match self {
-            Chain::Electrum(electrum) => electrum.median_time_past().await,
+            Chain::Electrum(electrum) => electrum.tip().await,
             #[cfg(test)]
-            Chain::Fake(fake) => Ok(fake.median_time_past()),
+            Chain::Fake(fake) => fake.tip(),
         }
     }
 
@@ -161,12 +167,6 @@ impl Chain {
             locking_bytecode: output.locking_field.clone(),
         })
     }
-}
-
-/// The address of a script, for messages.
-pub fn describe(prefix: &str, locking_bytecode: &[u8]) -> String {
-    locking_bytecode_to_address(prefix, locking_bytecode)
-        .unwrap_or_else(|_| hex::encode(locking_bytecode))
 }
 
 /// Runs futures side by side and returns their results in order.
@@ -296,11 +296,10 @@ fn script_hash(locking_bytecode: &[u8]) -> String {
 
 impl Electrum {
     pub fn new(servers: Vec<ServerAddress>) -> Electrum {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
         let roots = rustls::RootCertStore {
             roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
         };
-        let config = rustls::ClientConfig::builder_with_provider(provider)
+        let config = rustls::ClientConfig::builder_with_provider(tls_provider())
             .with_safe_default_protocol_versions()
             .expect("ring supports the default TLS versions")
             .with_root_certificates(roots)
@@ -410,24 +409,29 @@ impl Electrum {
         Ok(coins.collect())
     }
 
-    async fn median_time_past(&self) -> Result<i64> {
+    async fn tip(&self) -> Result<Tip> {
         #[derive(Deserialize)]
-        struct Tip {
+        struct Newest {
             height: u32,
         }
         #[derive(Deserialize)]
         struct Headers {
             hex: String,
         }
-        let tip: Tip = self
+        let Newest { height } = self
             .request("blockchain.headers.get_tip", json!([]))
             .await?;
-        let count = (tip.height + 1).min(11);
-        let start = tip.height + 1 - count;
+        let first = height.saturating_sub(10);
         let headers: Headers = self
-            .request("blockchain.block.headers", json!([start, count]))
+            .request(
+                "blockchain.block.headers",
+                json!([first, height - first + 1]),
+            )
             .await?;
-        median_header_time(&headers.hex)
+        Ok(Tip {
+            height: height.into(),
+            median_time_past: median_header_time(&headers.hex)?,
+        })
     }
 }
 

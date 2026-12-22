@@ -16,8 +16,8 @@ use optn_core::types::{
 use optn_core::{bail, Result};
 
 /// Prices read from a relay at once, and how often per check.
-const PAGE: usize = 50;
-const PAGES_PER_CHECK: usize = 20;
+const PAGE: usize = 500;
+const PAGES_PER_CHECK: usize = 2;
 /// How long a settled contract is still looked at for a second coin.
 const SETTLED_WATCH_MS: i64 = 24 * 3_600_000;
 

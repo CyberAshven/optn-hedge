@@ -1100,7 +1100,7 @@ impl App {
         if expired.is_empty() {
             return Ok(0);
         }
-        let clock = self.chain()?.median_time_past().await?;
+        let clock = self.chain()?.tip().await?.median_time_past;
         let mut refunded = 0;
         for stored in expired {
             // A locktime is final once the median time past is above it.

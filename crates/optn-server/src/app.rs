@@ -5,6 +5,7 @@ use crate::chain::{Chain, Electrum};
 use crate::config::Config;
 use crate::guard::PriceGuard;
 use crate::http::Http;
+use crate::limits::RateLimiter;
 use crate::prices::Prices;
 use crate::public_json::to_public;
 use crate::store::Store;
@@ -20,11 +21,9 @@ use tokio::sync::{broadcast, OwnedMutexGuard};
 /// Milliseconds since 1970.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
-pub fn system_clock() -> Clock {
-    Arc::new(|| {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-        now.expect("the clock is after 1970").as_millis() as i64
-    })
+pub fn now_ms() -> i64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.expect("the clock is after 1970").as_millis() as i64
 }
 
 /// Messages a slow WebSocket client may lag behind before it is dropped.
@@ -37,6 +36,7 @@ pub struct App {
     pub chain: Option<Chain>,
     pub prices: Prices,
     pub guard: PriceGuard,
+    pub limiter: RateLimiter,
     pub events: broadcast::Sender<Utf8Bytes>,
     pub locks: Locks,
     /// Held while the set of contracts or the auction's orders change. The work
@@ -46,13 +46,10 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(config: Config) -> Result<App> {
-        let store = Store::open(&config.data_dir)?;
-        let chain = config
-            .electrum_servers
-            .clone()
-            .map(|servers| Chain::Electrum(Electrum::new(servers)));
-        App::with(config, store, chain, Http::new(), system_clock())
+    pub fn new(config: Config, store: Store) -> Result<App> {
+        let servers = config.electrum_servers.clone();
+        let chain = servers.map(|servers| Chain::Electrum(Electrum::new(servers)));
+        App::with(config, store, chain, Http::new(), Arc::new(now_ms))
     }
 
     pub fn with(
@@ -79,6 +76,7 @@ impl App {
                 config.chainlink_rpc_urls.clone(),
                 config.guard_max_deviation_bps,
             ),
+            limiter: RateLimiter::new(&config.limits, config.ws_max_per_ip),
             events: broadcast::channel(EVENT_BACKLOG).0,
             locks: Locks::default(),
             book: Mutex::new(()),
@@ -119,7 +117,7 @@ impl App {
     pub fn publish(&self, event: Value) {
         if self.events.receiver_count() > 0 {
             // Fails only when the last client just left.
-            let _ = self.events.send(to_public(&event).to_string().into());
+            let _ = self.events.send(to_public(event).to_string().into());
         }
     }
 

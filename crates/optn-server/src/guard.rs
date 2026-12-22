@@ -1,6 +1,7 @@
 //! A second opinion on start prices: the oracle's BCH/USD price is compared
-//! with Chainlink's before a contract starts on it. Without a fresh reference
-//! trading goes on. Settlement does not depend on it; the covenant fixes that.
+//! with Chainlink's before a contract starts on it. While there is no fresh
+//! reference, no USD contract starts. Settlement does not depend on it; the
+//! covenant fixes that.
 
 use crate::http::Http;
 use optn_core::{bail, Error, Result};
@@ -37,7 +38,7 @@ pub struct GuardStatus {
     reference_updated_at_ms: Option<i64>,
     #[serde(serialize_with = "optn_core::number::serialize")]
     max_deviation_bps: f64,
-    last_error: Option<String>,
+    pub last_error: Option<String>,
 }
 
 #[derive(Default)]
@@ -91,27 +92,25 @@ impl PriceGuard {
         reference.filter(|r| now_ms - r.updated_at_ms <= MAX_AGE_MS)
     }
 
-    fn compare(&self, unit_code: &str, price: f64, now_ms: i64) -> (Verdict, f64, f64) {
-        let reference = (unit_code == "USD").then(|| self.fresh_reference(now_ms));
-        let Some(reference) = reference.flatten() else {
-            return (Verdict::Unverified, 0.0, 0.0);
-        };
-        let deviation_bps = (price - reference.price).abs() / reference.price * 10_000.0;
-        let verdict = if deviation_bps <= self.max_deviation_bps {
-            Verdict::Agrees
-        } else {
-            Verdict::Deviates
-        };
-        (verdict, deviation_bps, reference.price)
+    fn deviation_bps(&self, reference: Reference, price: f64) -> f64 {
+        (price - reference.price).abs() / reference.price * 10_000.0
     }
 
-    /// Refuses a price of one BCH that is too far from the reference. Only USD has one.
+    /// Refuses a price of one BCH that is too far from the reference, or that
+    /// nothing fresh can be compared with. Only USD has a reference.
     pub fn check(&self, unit_code: &str, price: f64, now_ms: i64) -> Result<()> {
-        let (verdict, deviation_bps, reference) = self.compare(unit_code, price, now_ms);
-        if verdict == Verdict::Deviates {
+        if unit_code != "USD" || self.rpc_urls.is_empty() {
+            return Ok(());
+        }
+        let Some(reference) = self.fresh_reference(now_ms) else {
+            bail!("Chainlink's BCH/USD price, which the oracle is checked against, is out of date");
+        };
+        let deviation_bps = self.deviation_bps(reference, price);
+        if deviation_bps > self.max_deviation_bps {
             bail!(
-                "the oracle price {price:.2} USD is {:.1}% away from Chainlink's {reference:.2} USD (limit {}%)",
+                "the oracle price {price:.2} USD is {:.1}% away from Chainlink's {:.2} USD (limit {}%)",
                 deviation_bps / 100.0,
+                reference.price,
                 self.max_deviation_bps / 100.0
             );
         }
@@ -122,9 +121,15 @@ impl PriceGuard {
         let reference = self.fresh_reference(now_ms);
         GuardStatus {
             enabled: !self.rpc_urls.is_empty(),
-            status: match oracle_usd_price {
-                Some(price) => self.compare("USD", price, now_ms).0,
-                None => Verdict::Unverified,
+            status: match (oracle_usd_price, reference) {
+                (Some(price), Some(reference)) => {
+                    if self.deviation_bps(reference, price) > self.max_deviation_bps {
+                        Verdict::Deviates
+                    } else {
+                        Verdict::Agrees
+                    }
+                }
+                _ => Verdict::Unverified,
             },
             reference_price_usd: reference.map(|r| r.price),
             reference_updated_at_ms: reference.map(|r| r.updated_at_ms),
@@ -208,22 +213,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_old_reference_is_not_used() {
+    async fn no_usd_contract_starts_on_an_old_reference() {
         let guard = guard(&[("a", 20_000_000_000, NOW / 1_000)]).await;
-        assert!(guard.check("USD", 300.0, NOW + MAX_AGE_MS).is_err());
-        assert!(guard.check("USD", 300.0, NOW + MAX_AGE_MS + 1).is_ok());
-        let status = guard.status(Some(300.0), NOW + MAX_AGE_MS + 1);
+        assert!(guard.check("USD", 200.0, NOW + MAX_AGE_MS).is_ok());
+        let late = NOW + MAX_AGE_MS + 1;
+        let refused = guard.check("USD", 200.0, late).unwrap_err().to_string();
+        assert!(refused.contains("out of date"), "{refused}");
+        assert!(guard.check("EUR", 200.0, late).is_ok());
+        let status = guard.status(Some(200.0), late);
         assert_eq!(status.status, Verdict::Unverified);
         assert_eq!(status.reference_price_usd, None);
     }
 
     #[tokio::test]
-    async fn no_answer_leaves_prices_unverified() {
+    async fn no_usd_contract_starts_without_an_answer() {
         let guard = guard(&[]).await;
-        assert!(guard.check("USD", 300.0, NOW).is_ok());
-        let status = guard.status(Some(300.0), NOW);
+        assert!(guard.check("USD", 200.0, NOW).is_err());
+        let status = guard.status(Some(200.0), NOW);
         assert_eq!(status.last_error.as_deref(), Some("b: no answer"));
         assert!(status.enabled);
+    }
+
+    #[test]
+    fn a_guard_that_is_off_lets_every_price_pass() {
+        let guard = PriceGuard::new(Http::new(), Vec::new(), 200.0);
+        assert!(guard.check("USD", 1.0, NOW).is_ok());
+        assert!(!guard.status(Some(1.0), NOW).enabled);
     }
 
     #[test]

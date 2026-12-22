@@ -3,11 +3,20 @@
 use optn_core::{Error, Result};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio_rustls::rustls::crypto::{ring, CryptoProvider};
 use ureq::tls::{TlsConfig, TlsProvider};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
-/// A page of 50 signed prices is about 20 kB.
+/// A page of 500 signed prices is about 200 kB.
 const MAX_BODY_BYTES: u64 = 4 * 1024 * 1024;
+
+/// `ring` has no post-quantum key exchange, which rustls discourages. What goes
+/// over these connections is public anyway: prices and chain data. The
+/// alternative builds a large C library.
+#[allow(deprecated)]
+pub fn tls_provider() -> Arc<CryptoProvider> {
+    Arc::new(ring::default_provider())
+}
 
 #[cfg(test)]
 pub type FakeHttp = Arc<dyn Fn(&str, Option<&str>) -> Result<String> + Send + Sync>;
@@ -21,10 +30,9 @@ pub enum Http {
 
 impl Http {
     pub fn new() -> Http {
-        let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
         let tls = TlsConfig::builder()
             .provider(TlsProvider::Rustls)
-            .unversioned_rustls_crypto_provider(provider)
+            .unversioned_rustls_crypto_provider(tls_provider())
             .build();
         let config = ureq::Agent::config_builder()
             .tls_config(tls)

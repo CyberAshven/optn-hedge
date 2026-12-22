@@ -1,6 +1,6 @@
 //! A chain for tests: a list of transactions from which coins and history follow.
 
-use crate::chain::{HistoryItem, Utxo};
+use crate::chain::{HistoryItem, Tip, Utxo};
 use optn_core::tx::{Transaction, TxOutput};
 use optn_core::{bail, Error, Result};
 use std::sync::Mutex;
@@ -9,7 +9,7 @@ use std::sync::Mutex;
 struct Ledger {
     /// With the height of their block, 0 while in none.
     transactions: Vec<(Transaction, i64)>,
-    median_time_past: i64,
+    tip: Tip,
     refusal: Option<String>,
     offline: bool,
 }
@@ -76,8 +76,8 @@ impl FakeChain {
             .ok_or_else(|| Error::new("No such mempool or blockchain transaction."))
     }
 
-    pub fn median_time_past(&self) -> i64 {
-        self.0.lock().unwrap().median_time_past
+    pub fn tip(&self) -> Result<Tip> {
+        Ok(self.ledger()?.tip)
     }
 
     pub fn broadcast(&self, transaction: &Transaction) -> Result<String> {

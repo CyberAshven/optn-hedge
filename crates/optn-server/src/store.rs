@@ -66,7 +66,7 @@ struct State {
 
 pub struct Store {
     state: Mutex<State>,
-    /// `None` for a database in memory (tests).
+    /// `None` for a database in memory.
     path: Option<PathBuf>,
 }
 
@@ -115,9 +115,9 @@ impl Store {
         Store::load(db, Some(path))
     }
 
-    #[cfg(test)]
-    pub fn in_memory() -> Store {
-        Store::load(Connection::open_in_memory().unwrap(), None).unwrap()
+    /// Forgotten when dropped: for commands that keep nothing, and for tests.
+    pub fn in_memory() -> Result<Store> {
+        Store::load(Connection::open_in_memory().map_err(database)?, None)
     }
 
     fn load(mut db: Connection, path: Option<PathBuf>) -> Result<Store> {
