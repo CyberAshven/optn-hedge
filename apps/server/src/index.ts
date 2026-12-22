@@ -53,6 +53,7 @@ import { MutualCloseService } from './services/mutualCloseService.js';
 import { RustMatchEngine } from './services/matchEngine.js';
 import { OnchainOfferService } from './services/onchainOfferService.js';
 import { PriceGuard } from './services/priceGuard.js';
+import { withoutFeeAddresses } from './services/publicJson.js';
 import { StateStore } from './store.js';
 import { BackupScheduler } from './services/backupScheduler.js';
 import {
@@ -111,7 +112,7 @@ export async function createOptnHedgeApp(
 
   const clients = new Set<WebSocket>();
   const broadcast = (payload: unknown): void => {
-    const raw = JSON.stringify(payload);
+    const raw = JSON.stringify(payload, withoutFeeAddresses);
     for (const ws of clients) {
       if (ws.readyState === 1) {
         ws.send(raw);
@@ -263,6 +264,7 @@ export async function createOptnHedgeApp(
   const app = express();
   app.set('trust proxy', config.trustProxy);
   app.disable('x-powered-by');
+  app.set('json replacer', withoutFeeAddresses);
   app.use((_req: Request, res: Response, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');

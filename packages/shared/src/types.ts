@@ -55,6 +55,7 @@ export interface FeeOutputDto {
   id: string;
   name: string;
   description: string;
+  /** Known to the server only; its responses leave it out. */
   address: string;
   satoshis: string;
 }
