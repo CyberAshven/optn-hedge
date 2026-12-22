@@ -489,11 +489,9 @@ export function ContractsPage({
                   </div>
                 </div>
                 <div className="stat-box">
-                  <div className="k">Maturity Timestamp</div>
+                  <div className="k">Maturity (UTC)</div>
                   <div className="v mono">
-                    {new Date(
-                      Number(selected.maturityTimestamp) * 1000,
-                    ).toISOString()}
+                    {new Date(Number(selected.maturityTimestamp) * 1000).toISOString().slice(0, 16).replace('T', ' ')}
                   </div>
                 </div>
               </div>
