@@ -317,3 +317,316 @@ impl App {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{script_of, World, COIN, WEEK};
+    use optn_core::proof::build_proof;
+    use optn_core::tx::Transaction;
+
+    const INPUTS_MS: i64 = 600_000;
+    const SIGNING_MS: i64 = 120_000;
+
+    /// A contract whose sides both committed a coin.
+    async fn committed(world: &World) -> Contract {
+        let contract = world.new_contract(WEEK).await;
+        let address = &contract.contract_address;
+        for side in SIDES {
+            world.commit_coin(address, side, COIN).await.unwrap();
+        }
+        world.contract(address)
+    }
+
+    fn session(contract: &Contract) -> &FundingSession {
+        contract.funding_session.as_ref().unwrap()
+    }
+
+    /// Contracts funded and contracts let down, by the short and the long side.
+    fn records(world: &World) -> [(i64, i64); 2] {
+        SIDES.map(|side| {
+            let reputation = world.app.store.reputation(&world.trader(side).public_key());
+            (reputation.fundings_completed, reputation.funding_defaults)
+        })
+    }
+
+    #[tokio::test]
+    async fn both_sides_fund_the_contract_in_one_transaction() {
+        let world = World::new(&[]);
+        let contract = world.new_contract(WEEK).await;
+        let address = &contract.contract_address;
+        let half = world.commit_coin(address, Side::Short, COIN).await.unwrap();
+        assert_eq!(session(&half).status, SessionStatus::CollectingInputs);
+        assert_eq!(session(&half).wallet_connect_requests, None);
+        let both = world.commit_coin(address, Side::Long, COIN).await.unwrap();
+        assert_eq!(session(&both).status, SessionStatus::CollectingSignatures);
+        let deadline = session(&both).signing_deadline_ms;
+        assert_eq!(deadline, Some(world.now() + SIGNING_MS));
+
+        world.sign_funding(address, Side::Long).await.unwrap();
+        assert!(world.chain.ledger().sent.is_empty());
+        let funded = world.sign_funding(address, Side::Short).await.unwrap();
+        assert_eq!(funded.status, ContractStatus::Funded);
+        assert_eq!(session(&funded).status, SessionStatus::Broadcast);
+        assert_eq!(session(&funded).funding_tx_id, funded.funding_tx_id);
+        let sent = world.chain.ledger().sent.clone();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].outputs[0].locking_field, script_of(address));
+        let locked = world.chain.balance(address);
+        assert_eq!(i128::from(locked), contract.output_satoshis());
+        for side in SIDES {
+            let paid = COIN - world.chain.balance(&world.trader(side).address());
+            // The amount asked for leaves some room for the miner fee.
+            let required = contract.required_funding(side);
+            assert!((required - 600..=required).contains(&paid), "{paid}");
+        }
+        assert_eq!(records(&world), [(1, 0), (1, 0)]);
+        let late = world.sign_funding(address, Side::Short).await.unwrap_err();
+        assert!(late.to_string().contains("funding is closed"));
+    }
+
+    #[tokio::test]
+    async fn a_side_that_commits_no_coin_in_time_defaults() {
+        let world = World::new(&[]);
+        let contract = world.new_contract(WEEK).await;
+        let address = &contract.contract_address;
+        world.commit_coin(address, Side::Short, COIN).await.unwrap();
+        world.set_clock(contract.created_at + INPUTS_MS);
+        world.app.expire_funding().await;
+        assert_eq!(
+            world.contract(address).status,
+            ContractStatus::AwaitingFunding
+        );
+        world.advance(1);
+        let late = world.commit_coin(address, Side::Long, COIN).await;
+        assert!(late
+            .unwrap_err()
+            .to_string()
+            .contains("deadline has passed"));
+        world.app.expire_funding().await;
+        let voided = world.contract(address);
+        assert_eq!(voided.status, ContractStatus::Voided);
+        assert_eq!(session(&voided).status, SessionStatus::Failed);
+        assert_eq!(session(&voided).defaulted_side, Some(Side::Long));
+        assert_eq!(records(&world), [(0, 0), (0, 1)]);
+        world.app.expire_funding().await;
+        assert_eq!(records(&world), [(0, 0), (0, 1)]);
+        assert!(!world.app.is_contract_in_use(address));
+    }
+
+    #[tokio::test]
+    async fn a_side_that_does_not_sign_in_time_defaults() {
+        let world = World::new(&[]);
+        let contract = committed(&world).await;
+        let address = &contract.contract_address;
+        world.sign_funding(address, Side::Long).await.unwrap();
+        world.advance(SIGNING_MS);
+        world.app.expire_funding().await;
+        assert_eq!(
+            world.contract(address).status,
+            ContractStatus::AwaitingFunding
+        );
+        world.advance(1);
+        let late = world.sign_funding(address, Side::Short).await;
+        assert!(late
+            .unwrap_err()
+            .to_string()
+            .contains("deadline has passed"));
+        world.app.expire_funding().await;
+        let voided = world.contract(address);
+        assert_eq!(session(&voided).defaulted_side, Some(Side::Short));
+        assert_eq!(records(&world), [(0, 1), (0, 0)]);
+        assert!(world.chain.ledger().sent.is_empty());
+
+        // Nobody acted: no side is named, and both keep a record of it.
+        world.next_price(40_000);
+        let contract = world.new_contract(WEEK).await;
+        world.advance(INPUTS_MS + 1);
+        world.app.expire_funding().await;
+        let voided = world.contract(&contract.contract_address);
+        assert_eq!(session(&voided).defaulted_side, None);
+        assert_eq!(records(&world), [(0, 2), (0, 1)]);
+    }
+
+    /// A side could otherwise sign or not depending on where the price went.
+    #[tokio::test]
+    async fn a_price_that_moved_too_far_voids_the_contract() {
+        for (price, expected) in [
+            (40_400, ContractStatus::Funded),
+            (39_600, ContractStatus::Funded),
+            (40_404, ContractStatus::Voided),
+            (39_596, ContractStatus::Voided),
+        ] {
+            let world = World::new(&[]);
+            let contract = committed(&world).await;
+            let address = &contract.contract_address;
+            world.sign_funding(address, Side::Short).await.unwrap();
+            world.next_price(price);
+            let after = world.sign_funding(address, Side::Long).await.unwrap();
+            assert_eq!(after.status, expected, "{price}");
+            let sent = world.chain.ledger().sent.len();
+            assert_eq!(sent, usize::from(expected == ContractStatus::Funded));
+            // Nobody is to blame.
+            let defaults = records(&world).map(|(_, defaults)| defaults);
+            assert_eq!(defaults, [0, 0]);
+        }
+    }
+
+    #[tokio::test]
+    async fn coins_are_checked_before_they_are_committed() {
+        let world = World::new(&[]);
+        let contract = world.new_contract(WEEK).await;
+        let address = &contract.contract_address;
+        let request = |outpoints: Vec<String>, change_address: String, signer: Side| {
+            let side = Side::Short;
+            let digest = funding_inputs_signing_digest(address, side, &outpoints, &change_address);
+            FundingInputsRequest {
+                side,
+                outpoints,
+                change_address,
+                signature: world.trader(signer).sign(&digest),
+            }
+        };
+        let submit = |request| world.app.submit_funding_inputs(address, request);
+        let change = world.short.address();
+        let coin = world.fund(&world.short, COIN);
+        let mainnet = change.replace("bchtest", "bitcoincash");
+        for (request, expected) in [
+            (
+                request(vec![], change.clone(), Side::Short),
+                "must list 1-20",
+            ),
+            (
+                request(vec![coin.clone(); 21], change.clone(), Side::Short),
+                "must list 1-20",
+            ),
+            (
+                request(vec![coin.clone()], mainnet, Side::Short),
+                "must start with bchtest",
+            ),
+            (
+                request(vec![coin.clone()], change.clone(), Side::Long),
+                "does not verify",
+            ),
+            (
+                request(vec![coin.clone(); 2], change.clone(), Side::Short),
+                "Duplicate",
+            ),
+        ] {
+            let refused = submit(request).await.unwrap_err().to_string();
+            assert!(refused.contains(expected), "{expected}: {refused}");
+        }
+
+        // A proof speaks for the coins it spends and no others.
+        let mut other_coins = request(vec![coin.clone()], change.clone(), Side::Short);
+        let digest = funding_inputs_signing_digest(
+            address,
+            Side::Short,
+            &other_coins.outpoints,
+            &other_coins.change_address,
+        );
+        let proof_over = async |coin: &str| {
+            let chain = world.app.chain().unwrap();
+            let coins = chain.coins(&[coin.to_string()]).await.unwrap();
+            let mut proof = build_proof(&coins, &digest, &world.short.script()).unwrap();
+            let key = &world.short.key;
+            let signed = proof.transaction.sign_p2pkh_input(0, key, &proof.sources);
+            signed.unwrap();
+            format!("proof:{}", proof.transaction.encode_hex())
+        };
+        other_coins.signature = proof_over(&world.fund(&world.short, COIN)).await;
+        let refused = submit(other_coins).await.unwrap_err().to_string();
+        assert!(
+            refused.contains("exactly the submitted outpoints"),
+            "{refused}"
+        );
+        let mut proven = request(vec![coin.clone()], change.clone(), Side::Short);
+        proven.signature = proof_over(&coin).await;
+        submit(proven).await.unwrap();
+        let again = submit(request(vec![coin], change, Side::Short)).await;
+        assert!(again.unwrap_err().to_string().contains("already submitted"));
+
+        // This leaves nothing for the miners. Nothing is stored, so the side can try again.
+        let too_little = contract.required_funding(Side::Long) - 300;
+        let refused = world.commit_coin(address, Side::Long, too_little).await;
+        assert!(refused
+            .unwrap_err()
+            .to_string()
+            .contains("Insufficient funds"));
+        assert_eq!(session(&world.contract(address)).long, None);
+        world.commit_coin(address, Side::Long, COIN).await.unwrap();
+        let closed = world.commit_coin(address, Side::Long, COIN).await;
+        assert!(closed.unwrap_err().to_string().contains("are closed"));
+    }
+
+    #[tokio::test]
+    async fn a_side_signs_its_own_inputs_of_this_transaction_only() {
+        let world = World::new(&[]);
+        let contract = world.new_contract(WEEK).await;
+        let address = &contract.contract_address;
+        let submit = |side, signed_transaction_hex| {
+            let request = FundingSignatureRequest {
+                side,
+                signed_transaction_hex,
+            };
+            world.app.submit_funding_signature(address, request)
+        };
+        let early = submit(Side::Short, String::new()).await.unwrap_err();
+        assert!(early.to_string().contains("not collecting signatures"));
+        for side in SIDES {
+            world.commit_coin(address, side, COIN).await.unwrap();
+        }
+        let requests = session(&world.contract(address))
+            .wallet_connect_requests
+            .clone();
+        let requests = requests.unwrap();
+        let by_other = world.long.approve(&requests.short);
+        assert!(submit(Side::Short, by_other).await.is_err());
+        let signed = world.short.approve(&requests.short);
+        let mut tampered = Transaction::decode_hex(&signed).unwrap();
+        tampered.outputs[0].value -= 1;
+        assert!(submit(Side::Short, tampered.encode_hex()).await.is_err());
+        assert!(submit(Side::Short, "00".into()).await.is_err());
+        submit(Side::Short, format!(" {} ", signed.to_uppercase()))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_refused_funding_can_be_sent_again() {
+        let world = World::new(&[]);
+        let contract = committed(&world).await;
+        let address = &contract.contract_address;
+        world.sign_funding(address, Side::Short).await.unwrap();
+        world.chain.ledger().refusal = Some("mempool full".into());
+        assert!(world.sign_funding(address, Side::Long).await.is_err());
+        assert_eq!(
+            world.contract(address).status,
+            ContractStatus::AwaitingFunding
+        );
+        assert_eq!(records(&world), [(0, 0), (0, 0)]);
+        world.chain.ledger().refusal = None;
+        let funded = world.sign_funding(address, Side::Long).await.unwrap();
+        assert_eq!(funded.status, ContractStatus::Funded);
+    }
+
+    #[tokio::test]
+    async fn a_contract_funded_in_another_way_is_not_voided() {
+        let world = World::new(&[]);
+        let contract = world.new_contract(WEEK).await;
+        let address = &contract.contract_address;
+        world.advance(INPUTS_MS + 1);
+        // Without the chain nobody can tell.
+        world.chain.ledger().offline = true;
+        world.app.expire_funding().await;
+        assert_eq!(
+            world.contract(address).status,
+            ContractStatus::AwaitingFunding
+        );
+        world.chain.ledger().offline = false;
+        world.chain.add(crate::testing::funding_of(&contract));
+        world.app.expire_funding().await;
+        assert_eq!(world.contract(address).status, ContractStatus::Funded);
+        assert_eq!(records(&world), [(0, 0), (0, 0)]);
+    }
+}

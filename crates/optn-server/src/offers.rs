@@ -1296,3 +1296,7 @@ impl App {
         unusable.cloned().collect()
     }
 }
+
+#[cfg(test)]
+#[path = "offers_tests.rs"]
+mod tests;

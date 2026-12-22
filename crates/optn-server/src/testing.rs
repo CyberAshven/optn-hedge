@@ -2,17 +2,21 @@
 //! on top of them.
 
 use crate::app::App;
+use crate::auction::SubmitOrderRequest;
 use crate::chain::{Chain, HistoryItem, Tip, Utxo};
 use crate::config::Config;
+use crate::funding::{FundingInputsRequest, FundingSignatureRequest};
 use crate::http::Http;
 use crate::orderbook::{CreateOfferRequest, TakeRequest};
 use crate::prices::OraclePrice;
+use crate::records::SeriesOrder;
 use crate::store::Store;
 use optn_core::address::{address_to_locking_bytecode, p2pkh_address, Network};
 use optn_core::crypto::{hash160, sha256, Key};
 use optn_core::funding::is_p2pkh;
 use optn_core::oracle::{parse_price_message, SignedPrice};
 use optn_core::script::{p2sh32_locking_bytecode, read_pushes};
+use optn_core::series::funding_inputs_signing_digest;
 use optn_core::tx::{Transaction, TxInput, TxOutput, SEQUENCE_FINAL, SIGHASH_ALL_UTXOS_FORKID};
 use optn_core::types::{Contract, Mode, Side};
 use optn_core::{bail, Error, Result};
@@ -25,6 +29,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub const START: i64 = 1_760_000_000;
 pub const DAY: i64 = 86_400;
 pub const WEEK: i64 = 7 * DAY;
+/// The series the tests trade in.
+pub const SERIES: &str = "USD-HEDGE-7D";
+/// Coins the tests trade with, 2 BCH each.
+pub const COIN: i64 = 200_000_000;
 const NETWORK: Network = Network::Chipnet;
 /// Locktimes from here on are times, not heights.
 const FIRST_LOCK_TIME: u32 = 500_000_000;
@@ -452,6 +460,61 @@ impl World {
         self.app.contract(address).unwrap()
     }
 
+    pub fn trader(&self, side: Side) -> &Trader {
+        match side {
+            Side::Short => &self.short,
+            Side::Long => &self.long,
+        }
+    }
+
+    /// An order signed by the trader, with a new coin to show for it.
+    pub fn order(&self, trader: &Trader, side: Side, lots: i64, limit: i64) -> SubmitOrderRequest {
+        let coin = self.fund(trader, COIN);
+        let mut order = SubmitOrderRequest {
+            id: format!("order-{}", &coin[..16]),
+            series_id: SERIES.into(),
+            side,
+            lots,
+            limit_premium_bps: limit,
+            trader_pubkey: trader.public_key(),
+            funding_outpoints: vec![coin],
+            signature: String::new(),
+        };
+        order.signature = trader.sign(&order_digest(&order));
+        order
+    }
+
+    pub async fn place(&self, side: Side, lots: i64, limit: i64) -> SeriesOrder {
+        let order = self.order(self.trader(side), side, lots, limit);
+        self.app.submit_order(order).await.unwrap()
+    }
+
+    /// A side commits a new coin to the funding of a contract.
+    pub async fn commit_coin(&self, address: &str, side: Side, satoshis: i64) -> Result<Contract> {
+        let trader = self.trader(side);
+        let outpoints = vec![self.fund(trader, satoshis)];
+        let change_address = trader.address();
+        let digest = funding_inputs_signing_digest(address, side, &outpoints, &change_address);
+        let request = FundingInputsRequest {
+            side,
+            outpoints,
+            change_address,
+            signature: trader.sign(&digest),
+        };
+        self.app.submit_funding_inputs(address, request).await
+    }
+
+    /// A side signs the funding transaction in its wallet.
+    pub async fn sign_funding(&self, address: &str, side: Side) -> Result<Contract> {
+        let session = self.contract(address).funding_session.unwrap();
+        let requests = session.wallet_connect_requests.unwrap();
+        let request = FundingSignatureRequest {
+            side,
+            signed_transaction_hex: self.trader(side).approve(requests.get(side)),
+        };
+        self.app.submit_funding_signature(address, request).await
+    }
+
     /// The short side offers to hedge one BCH for a week.
     pub fn hedge_offer(&self) -> CreateOfferRequest {
         CreateOfferRequest {
@@ -487,6 +550,22 @@ impl World {
         let address = &contract.contract_address;
         self.app.verify_funding(address, Some(&txid)).await.unwrap()
     }
+}
+
+/// What a trader signs to place an order.
+pub fn order_digest(order: &SubmitOrderRequest) -> [u8; 32] {
+    optn_match::order_signing_digest(&optn_match::Order {
+        id: order.id.clone(),
+        series_id: order.series_id.clone(),
+        side: order.side,
+        lots: order.lots as u64,
+        limit_premium_bps: order.limit_premium_bps as i32,
+        trader_pubkey: order.trader_pubkey.clone(),
+        received_at_ms: 0,
+        seq: 0,
+        funding_outpoints: order.funding_outpoints.clone(),
+        signature: String::new(),
+    })
 }
 
 pub fn taken_by(trader: &Trader) -> TakeRequest {

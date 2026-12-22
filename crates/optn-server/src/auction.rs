@@ -722,3 +722,7 @@ impl App {
         Ok(batch)
     }
 }
+
+#[cfg(test)]
+#[path = "auction_tests.rs"]
+mod tests;

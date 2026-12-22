@@ -736,7 +736,7 @@ mod tests {
     #[test]
     fn the_list_can_be_narrowed_down() {
         let world = World::new(&[]);
-        let mut create = |side, mode| {
+        let create = |side, mode| {
             let mut request = world.hedge_offer();
             (request.maker_side, request.mode) = (side, mode);
             world.advance(1);
