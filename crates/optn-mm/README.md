@@ -25,8 +25,10 @@ optn-mm run        # loop
 
 Coins: each open quote reserves one coin that covers the order (`/api/v1/series/:id/required-funds`), so fund the bot with several coins rather than one large one. A partly filled order is cancelled and re-quoted with a fresh coin. Add the bot's IP to `RATE_LIMIT_EXEMPT_IPS` on the server.
 
-On-chain offers: the server prepares the transaction, and the bot computes the contract script, the amounts, its own cost and its change itself (`src/hedge.rs`). It signs only when they agree, the offer really has the terms of its series (oracle key, lot size, liquidation prices, duration), the start price was signed in the last 5 minutes, and the cost is within `MM_MAX_FEE_BPS`. The covenant itself refuses a price the oracle did not sign.
+On-chain offers: the server prepares the transaction, and the bot builds the same transaction itself (`optn-core`, `src/checks.rs`). It signs only when the two are identical, the offer really has the terms of its series (oracle key, lot size, liquidation prices, duration), the start price was signed in the last 5 minutes, and the cost is within `MM_MAX_FEE_BPS`. The covenant itself refuses a price the oracle did not sign.
 
-Signing is low-S DER ECDSA (RustCrypto `k256`, RFC 6979), which the server accepts for order and funding digests and the BCH VM accepts for P2PKH inputs. `tests/vectors/vectors.json` is generated from libauth by `tests/vectors/generate.mts`; the tests check keys, addresses, the `SIGHASH_ALL|FORKID` digest, the funding-inputs digest and whole signed transactions against it byte for byte.
+Matched orders: before the bot commits a coin or signs, it checks its own signature on the order the server matched, that the contract has the terms of the order's series, starts at a recent price the oracle signed, is no larger than the order and pays out to the bot's key, and that the funding transaction puts the exact amount into that contract and costs the bot no more than the order allows. If anything differs it signs nothing and says so in the log.
+
+Keys, signatures, scripts and amounts come from `optn-core`, which is tested byte for byte against libauth and the TypeScript code (`crates/optn-core/tests`).
 
 Dependency note: `ecdsa` 0.17.1 was 3 days old when added (2026-12-12). It is the only non-yanked 0.17 release (0.17.0 was yanked for a P-521 issue that 0.17.1 fixes), it was published by the RustCrypto release workflow, and its `src/` matched the `ecdsa/v0.17.1` tag on GitHub file for file.

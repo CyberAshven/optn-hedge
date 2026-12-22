@@ -3,7 +3,7 @@
 // series.json: the terms of every series, so the bot's own table stays in step.
 // schnorr.json: signatures and what libauth says of them. Half use a nonce point that BCH Schnorr forbids.
 //   npm --workspace @optn-hedge/shared run build
-//   node --import tsx crates/optn-mm/tests/vectors/generate-take.mts
+//   node --import tsx crates/optn-core/tests/vectors/generate-take.mts
 import fs from 'node:fs';
 import {
   binToHex,
@@ -36,7 +36,7 @@ const key = (byte: string) => {
   const pubkey = secp256k1.derivePublicKeyCompressed(secret) as Uint8Array;
   return { secret, pubkey, pubkeyHex: binToHex(pubkey), pkh: hash160(pubkey) };
 };
-const bot = key('11'); // the bot key of vectors.json
+const bot = key('11'); // the bot key of keys.json
 const maker = key('22');
 const oracle = key('33');
 

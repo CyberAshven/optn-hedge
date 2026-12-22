@@ -1,5 +1,5 @@
 //! Holds the core to what the TypeScript code and the vendored AnyHedge library
-//! compute for the same inputs. `generate.mts` writes `vectors.json`.
+//! compute for the same inputs. `vectors/generate.mts` writes `vectors/typescript.json`.
 
 use optn_core::address::{address_to_locking_bytecode, locking_bytecode_to_address, Network};
 use optn_core::anyhedge::{
@@ -37,7 +37,7 @@ const START: i64 = 1_800_000_000;
 const NOW_MS: i64 = 1_800_000_000_123;
 
 fn vectors(name: &str) -> Value {
-    let mut all: Value = serde_json::from_str(include_str!("vectors.json")).unwrap();
+    let mut all: Value = serde_json::from_str(include_str!("vectors/typescript.json")).unwrap();
     all[name].take()
 }
 
@@ -103,10 +103,7 @@ fn fee_config(name: &str) -> FeeConfig {
 
 fn funding_side(coins: &Value, owner: u8) -> FundingSide {
     FundingSide {
-        inputs: list(coins)
-            .iter()
-            .map(|coin| read::<FundingInput>(coin))
-            .collect(),
+        inputs: list(coins).iter().map(read::<FundingInput>).collect(),
         change_address: address(owner),
         submitted_at_ms: 0,
         signed_transaction_hex: None,

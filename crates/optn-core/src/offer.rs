@@ -3,7 +3,7 @@
 //! signed terms. The format is described in `docs/onchain-offers.md`.
 
 use crate::anyhedge::ANYHEDGE_CODE_HEX;
-use crate::crypto::{hash160, parse_public_key};
+use crate::crypto::{hash160, parse_public_key, Key};
 use crate::oracle::{parse_price_message, PriceMessage, SignedPrice};
 use crate::script::{
     p2pkh_locking_bytecode, p2sh32_locking_bytecode, push_data, push_number, read_pushes,
@@ -561,6 +561,23 @@ impl Coin {
     pub fn outpoint(&self) -> String {
         format!("{}:{}", self.txid, self.vout)
     }
+}
+
+/// Signs the inputs of `transaction` that spend `coins`, which `key` owns. Each
+/// coin has to be spent; the other inputs are left as they are.
+pub fn sign_coins(transaction: &mut Transaction, coins: &[Coin], key: &Key) -> Result<()> {
+    let mut sources = vec![TxOutput::new(0, Vec::new())?; transaction.inputs.len()];
+    for coin in coins {
+        let outpoint = coin.outpoint();
+        let index = transaction
+            .inputs
+            .iter()
+            .position(|input| input.outpoint() == outpoint)
+            .ok_or_else(|| Error::new(format!("The transaction does not spend {outpoint}.")))?;
+        sources[index] = TxOutput::new(coin.satoshis, coin.locking_bytecode.clone())?;
+        transaction.sign_p2pkh_input(index, key, &sources)?;
+    }
+    Ok(())
 }
 
 /// The coin that holds an offer. Its script follows from the terms.

@@ -1,9 +1,9 @@
-// Regenerates vectors.json: what the TypeScript code and the vendored AnyHedge
+// Regenerates typescript.json: what the TypeScript code and the vendored AnyHedge
 // library compute for the same inputs, so the Rust core is held to them.
 // Every settlement and offer transaction here was built by code that ran on
 // chipnet. Test keys only.
 //   npm --workspace @optn-hedge/shared run build
-//   node --import tsx crates/optn-core/tests/generate.mts
+//   node --import tsx crates/optn-core/tests/vectors/generate.mts
 import fs from 'node:fs';
 import {
   binToHex,
@@ -17,11 +17,11 @@ import {
 } from '@bitauth/libauth';
 import { AnyHedgeManager } from '@generalprotocols/anyhedge';
 import * as shared from '@optn-hedge/shared';
-import { CapturingNetworkProvider, TEST_FEE_CONFIG } from '../../../apps/server/src/__tests__/fixtures.ts';
-import { AnyHedgeService, type CompileP2PContractParams } from '../../../apps/server/src/services/anyhedgeService.ts';
-import { planFunding, toWalletConnectJson } from '../../../apps/server/src/services/fundingCoordinator.ts';
-import { planMutualClose } from '../../../apps/server/src/services/mutualClose.ts';
-import { scanForSettlement, toSignedPriceMessage } from '../../../apps/server/src/services/settlementScanner.ts';
+import { CapturingNetworkProvider, TEST_FEE_CONFIG } from '../../../../apps/server/src/__tests__/fixtures.ts';
+import { AnyHedgeService, type CompileP2PContractParams } from '../../../../apps/server/src/services/anyhedgeService.ts';
+import { planFunding, toWalletConnectJson } from '../../../../apps/server/src/services/fundingCoordinator.ts';
+import { planMutualClose } from '../../../../apps/server/src/services/mutualClose.ts';
+import { scanForSettlement, toSignedPriceMessage } from '../../../../apps/server/src/services/settlementScanner.ts';
 
 Date.now = () => 1_800_000_000_123;
 const START = 1_800_000_000;
@@ -301,4 +301,4 @@ const vectors = {
     shared.fundingInputsSigningDigest({ contractAddress: long.address, side: 'long', outpoints: ['aa:0', 'bb:12'], changeAddress: short.address }),
   ),
 };
-fs.writeFileSync(new URL('./vectors.json', import.meta.url), `${JSON.stringify(plain(vectors), null, 1)}\n`);
+fs.writeFileSync(new URL('./typescript.json', import.meta.url), `${JSON.stringify(plain(vectors), null, 1)}\n`);

@@ -160,7 +160,7 @@ mod tests {
             |t| t.locktime -= 1,
             |t| t.inputs[1].sequence = SEQUENCE_FINAL,
             |t| t.outputs[1].value += 1,
-            |t| t.outputs.truncate(0),
+            |t| t.outputs.clear(),
             |t| t.inputs[1].unlocking_bytecode.clear(),
         ];
         for change in changes {

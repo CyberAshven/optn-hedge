@@ -11,6 +11,7 @@
 
 use crate::address::{address_to_locking_bytecode, locking_bytecode_to_address};
 use crate::anyhedge::Parameters;
+use crate::crypto::verify_digest_signature;
 use crate::mutual_close::{plan_mutual_close, ClosePlan};
 use crate::offer::{
     build_fill, build_offer_cancel, decode_offer_spend, hedge_amounts, hedge_redeem_script,
@@ -26,6 +27,8 @@ use crate::series::{parse_series_id, Side};
 use crate::tx::{Transaction, TxOutput};
 use crate::types::{Contract, MutualClose};
 use crate::{bail, Error, Result};
+use optn_match::order_signing_digest;
+use optn_match::types::Order;
 use std::collections::BTreeSet;
 
 /// Highest settlement fee a signer accepts, of the nominal value. The longest contracts cost 0.83%.
@@ -93,8 +96,9 @@ pub struct TakeCheck<'a> {
     pub coins: &'a [Coin],
     pub change_address: &'a str,
     pub oracle: &'a Oracle,
-    /// Oracle price the taker sees, in oracle units.
-    pub current_price: i64,
+    /// Oracle price the taker sees, in oracle units. A taker who sees none
+    /// relies on the age of the signed price alone.
+    pub current_price: Option<i64>,
     pub max_fee_bps: i64,
     pub now_seconds: i64,
 }
@@ -164,9 +168,12 @@ pub fn check_prepared_take(check: &TakeCheck) -> Result<CheckedTake> {
     // The covenant checks this signature too, but only if the offer really is
     // one: the signer cannot see that.
     check_signed_price(&start, &check.oracle.public_key, check.now_seconds)?;
-    let current = i128::from(check.current_price);
-    let moved = (i128::from(plan.start.price) - current).abs();
-    if current <= 0 || moved * 10_000 > current * TAKE_MAX_PRICE_MOVE_BPS {
+    let too_far = |current: i64| {
+        let current = i128::from(current);
+        let moved = (i128::from(plan.start.price) - current).abs();
+        current <= 0 || moved * 10_000 > current * TAKE_MAX_PRICE_MOVE_BPS
+    };
+    if check.current_price.is_some_and(too_far) {
         bail!("The contract would start at a price more than 1% away from the current one; try again.");
     }
     let taker_pays = plan.pays(taker_side(terms));
@@ -207,6 +214,26 @@ pub struct OwnOrder<'a> {
     pub public_key: &'a str,
     pub lots: i64,
     pub limit_premium_bps: i64,
+}
+
+impl OwnOrder<'_> {
+    /// The terms of an order a server returned, once the signer's own signature
+    /// on it proves that they are what it signed.
+    pub fn from_signed<'a>(order: &'a Order, public_key: &str) -> Result<OwnOrder<'a>> {
+        let digest = order_signing_digest(order);
+        if order.trader_pubkey != public_key
+            || !verify_digest_signature(&digest, public_key, &order.signature)
+        {
+            bail!("The order {} is not one you signed.", order.id);
+        }
+        Ok(OwnOrder {
+            series_id: &order.series_id,
+            side: order.side,
+            public_key: &order.trader_pubkey,
+            lots: i64::try_from(order.lots).map_err(|_| Error::new("The order is too large."))?,
+            limit_premium_bps: order.limit_premium_bps.into(),
+        })
+    }
 }
 
 /// A contract whose terms passed [`check_matched_contract`].
@@ -482,7 +509,7 @@ mod tests {
             coins,
             change_address: &own_address(&taker),
             oracle: &oracle(),
-            current_price: price,
+            current_price: Some(price),
             max_fee_bps: MAX_FEE_BPS,
             now_seconds: NOW + 30,
         })
@@ -665,6 +692,40 @@ mod tests {
         assert!(reshaped.check(&reshaped.hex, &order, NOW).is_err());
         let dear = matched(10.0, 25 + 110);
         assert!(dear.check(&dear.hex, &order, NOW).is_err());
+    }
+
+    #[test]
+    fn an_order_counts_only_with_the_signers_own_signature() {
+        let mut order = Order {
+            id: "o-1".into(),
+            series_id: SERIES.into(),
+            side: Side::Short,
+            lots: 4,
+            limit_premium_bps: 25,
+            trader_pubkey: key(2).public_key_hex(),
+            received_at_ms: 7,
+            seq: 9,
+            funding_outpoints: vec![format!("{}:0", hex::encode([9; 32]))],
+            signature: String::new(),
+        };
+        let digest = order_signing_digest(&order);
+        order.signature = hex::encode(key(2).sign_digest_der(&digest));
+        let own = key(2).public_key_hex();
+        let terms = OwnOrder::from_signed(&order, &own).unwrap();
+        assert_eq!((terms.lots, terms.limit_premium_bps), (4, 25));
+        assert!(OwnOrder::from_signed(&order, &key(3).public_key_hex()).is_err());
+        let changes: [fn(&mut Order); 5] = [
+            |o| o.lots += 1,
+            |o| o.limit_premium_bps += 1,
+            |o| o.side = Side::Long,
+            |o| o.funding_outpoints[0].push('1'),
+            |o| o.series_id = "USD-LONG_4X-1D".into(),
+        ];
+        for change in changes {
+            let mut changed = order.clone();
+            change(&mut changed);
+            assert!(OwnOrder::from_signed(&changed, &own).is_err());
+        }
     }
 
     #[test]

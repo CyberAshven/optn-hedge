@@ -291,12 +291,10 @@ name = "optn-mm"
 version = "0.1.0"
 dependencies = [
  "hex",
- "k256",
+ "optn-core",
  "optn-match",
- "ripemd",
  "serde",
  "serde_json",
- "sha2",
 ]
 
 [[package]]
