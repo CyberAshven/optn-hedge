@@ -173,13 +173,14 @@ fn decode_round(result: &str) -> Result<Reference> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::Arc;
 
     const NOW: i64 = 1_800_000_000_000;
 
-    fn round(price: i64, updated: i64) -> String {
+    /// What a node answers to `latestRoundData()`; the price has 8 decimals.
+    pub(crate) fn round(price: i64, updated: i64) -> String {
         let words = [1, price, updated, updated, 1].map(|v| format!("{v:064x}"));
         format!("0x{}", words.concat())
     }

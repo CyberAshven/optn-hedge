@@ -442,3 +442,329 @@ pub fn signed_price(tick: &PriceTick) -> SignedPrice {
         signature_hex: tick.signature_hex.clone(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{sign_price, taken_by, World, START, WEEK};
+    use optn_core::crypto::Key;
+    use optn_core::types::ContractStatus;
+
+    async fn take(world: &World, id: &str) -> Result<Contract> {
+        world.app.take_p2p_offer(id, taken_by(&world.long)).await
+    }
+
+    fn open_offers(world: &World) -> Vec<String> {
+        let offers = world.app.open_p2p_offers(&OfferFilter::default());
+        offers.into_iter().map(|offer| offer.offer.id).collect()
+    }
+
+    #[tokio::test]
+    async fn an_offer_that_is_taken_becomes_a_contract() {
+        let world = World::new(&[]);
+        let (offer, _) = world.app.create_p2p_offer(world.hedge_offer()).unwrap();
+        let id = offer.offer.id.clone();
+        assert_eq!(open_offers(&world), [id.clone()]);
+        assert_eq!(offer.estimated_start_price, Some(40_000));
+        assert_eq!(offer.offer.expires_at, world.now() + DAY * 1_000);
+
+        let contract = take(&world, &id).await.unwrap();
+        assert!(contract.contract_address.starts_with("bchtest:p"));
+        assert_eq!(contract.status, ContractStatus::AwaitingFunding);
+        assert_eq!(contract.start_price, 40_000);
+        assert_eq!(contract.low_liquidation_price, 30_000);
+        assert_eq!(contract.maturity_timestamp, START + WEEK);
+        assert_eq!(contract.short_payout_address, world.short.address());
+        assert_eq!(contract.long_payout_address, world.long.address());
+        let fees = contract.dev_fee_outputs.iter().map(|fee| fee.id.as_str());
+        let fees: Vec<_> = fees.collect();
+        assert_eq!(fees, ["settlement-fee-1", "settlement-fee-2"]);
+        let estimate = offer.estimated_maker_input_satoshis;
+        assert_eq!(estimate, Some(contract.short_input_satoshis));
+
+        assert_eq!(world.contract(&contract.contract_address), contract);
+        assert!(open_offers(&world).is_empty());
+        let stored = world.app.store.p2p_offer(&id).unwrap();
+        assert_eq!(stored.offer.status, P2pStatus::Matched);
+        let address = stored.offer.matched_contract_address.clone();
+        assert_eq!(address, Some(contract.contract_address));
+        let refused = take(&world, &id).await.unwrap_err().to_string();
+        assert!(refused.contains("already matched"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn the_same_contract_twice_waits_for_the_next_price() {
+        let world = World::new(&[]);
+        let create = || world.app.create_p2p_offer(world.hedge_offer()).unwrap().0;
+        let (first, second) = (create().offer.id, create().offer.id);
+        let contract = take(&world, &first).await.unwrap();
+        let refused = take(&world, &second).await.unwrap_err().to_string();
+        assert!(refused.contains("already opened this same contract"));
+        assert_eq!(open_offers(&world), [second.clone()]);
+        world.next_price(40_000);
+        let next = take(&world, &second).await.unwrap();
+        assert_ne!(next.contract_address, contract.contract_address);
+    }
+
+    #[test]
+    fn terms_outside_the_limits_are_refused() {
+        let world = World::new(&[]);
+        let accepted = |change: &dyn Fn(&mut CreateOfferRequest)| {
+            let mut request = world.hedge_offer();
+            change(&mut request);
+            world.app.create_p2p_offer(request).is_ok()
+        };
+        let (no, yes) = (false, true);
+        for (value, expected) in [(0.0005, no), (0.00050001, yes), (f64::INFINITY, no)] {
+            assert_eq!(accepted(&|r| r.collateral_bch = value), expected, "{value}");
+        }
+        for (value, expected) in [(0.05, no), (0.051, yes), (0.989, yes), (0.99, no)] {
+            let low = accepted(&|r| r.low_liquidation_price_multiplier = value);
+            assert_eq!(low, expected, "{value}");
+        }
+        for (value, expected) in [(1.01, no), (1.02, yes), (20.0, yes), (20.01, no)] {
+            let high = accepted(&|r| r.high_liquidation_price_multiplier = value);
+            assert_eq!(high, expected, "{value}");
+        }
+        for (value, expected) in [(-501.0, no), (-500.0, yes), (500.0, yes), (501.0, no)] {
+            let premium = accepted(&|r| r.maker_premium_bps = Some(value));
+            assert_eq!(premium, expected, "{value}");
+        }
+        let oracle = &world.app.prices.catalog[0];
+        let (shortest, longest) = (
+            oracle.minimum_duration_in_seconds as f64,
+            oracle.maximum_duration_in_seconds as f64,
+        );
+        for (value, expected) in [
+            (shortest - 1.0, no),
+            (shortest, yes),
+            (longest, yes),
+            (longest + 1.0, no),
+        ] {
+            let duration = accepted(&|r| r.duration_in_seconds = value);
+            assert_eq!(duration, expected, "{value}");
+        }
+        let nan = f64::NAN;
+        assert!(!accepted(&|r| r.collateral_bch = nan));
+        assert!(!accepted(&|r| r.low_liquidation_price_multiplier = nan));
+        assert!(!accepted(&|r| r.high_liquidation_price_multiplier = nan));
+        assert!(!accepted(&|r| r.maker_premium_bps = Some(nan)));
+        assert!(!accepted(&|r| r.duration_in_seconds = nan));
+        let mainnet = |r: &mut CreateOfferRequest| {
+            r.maker_address = r.maker_address.replace("bchtest", "bitcoincash");
+        };
+        assert!(!accepted(&mainnet));
+        assert!(!accepted(
+            &|r| r.maker_mutual_redeem_public_key = "02".into()
+        ));
+        assert!(!accepted(
+            &|r| r.oracle_public_key = world.short.public_key()
+        ));
+    }
+
+    /// Taken in its last second, a contract still has to end three days before the oracle.
+    #[test]
+    fn no_contract_outlives_its_oracle() {
+        let (open_for, shortest) = (DAY, 7_200);
+        let last = START + 30 + open_for + shortest + 3 * DAY;
+        for (ending, expected) in [(last, true), (last - 1, false)] {
+            let world = World::new(&[("OPTN_ORACLE_ENDING_TIMESTAMP", &ending.to_string())]);
+            let mut request = world.hedge_offer();
+            request.duration_in_seconds = shortest as f64;
+            let created = world.app.create_p2p_offer(request);
+            assert_eq!(created.is_ok(), expected, "{ending}");
+        }
+    }
+
+    #[tokio::test]
+    async fn no_contract_starts_on_an_old_price_or_one_from_the_future() {
+        let world = World::new(&[]);
+        let (offer, _) = world.app.create_p2p_offer(world.hedge_offer()).unwrap();
+        let id = offer.offer.id;
+        world.set_clock((START + 121) * 1_000);
+        let refused = take(&world, &id).await.unwrap_err().to_string();
+        assert!(refused.contains("121s old (limit 120s)"), "{refused}");
+        world.set_clock((START - 121) * 1_000);
+        let refused = take(&world, &id).await.unwrap_err().to_string();
+        assert!(refused.contains("in the future"), "{refused}");
+        world.set_clock((START - 120) * 1_000);
+        assert!(take(&world, &id).await.is_ok());
+
+        let world = World::new(&[]);
+        let (offer, _) = world.app.create_p2p_offer(world.hedge_offer()).unwrap();
+        world.set_clock((START + 120) * 1_000);
+        assert!(take(&world, &offer.offer.id).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn the_first_oracle_with_a_fresh_price_opens_the_contract() {
+        let keys = [7, 8].map(|byte| Key::from_secret(&[byte; 32]).unwrap());
+        let list = keys.each_ref().map(Key::public_key_hex);
+        let world = World::new(&[("OPTN_ORACLE_PUBLIC_KEYS", &list.join(","))]);
+        let public = world.app.prices.catalog[2].clone();
+        assert_eq!(public.unit_code, "USD");
+        let seed = |key: &Key, minute: i64| {
+            let price = sign_price(key, START + minute * 60, 100 + minute, 40_000);
+            world.app.prices.seed(&key.public_key_hex(), &[price]);
+        };
+        let offer = || {
+            let mut request = world.hedge_offer();
+            // The maker chose the last one of the list; the order decides.
+            request.oracle_public_key = public.public_key.clone();
+            world.app.create_p2p_offer(request).unwrap().0.offer.id
+        };
+        let oracle_of = |contract: Contract| contract.oracle_public_key;
+
+        seed(&keys[1], 0);
+        let first = take(&world, &offer()).await.unwrap();
+        assert_eq!(oracle_of(first), list[0]);
+        world.set_clock((START + 240) * 1_000);
+        seed(&keys[1], 3);
+        let second = take(&world, &offer()).await.unwrap();
+        assert_eq!(oracle_of(second), list[1]);
+        world.set_clock((START + 600) * 1_000);
+        let refused = take(&world, &offer()).await.unwrap_err().to_string();
+        assert!(refused.contains("No USD oracle can open"), "{refused}");
+        assert_eq!(refused.matches("USD oracle 0").count(), 3, "{refused}");
+    }
+
+    #[tokio::test]
+    async fn contracts_pause_when_chainlink_shows_another_price() {
+        let world = World::new(&[("CHAINLINK_BSC_RPC_URLS", "https://node")]);
+        let (offer, _) = world.app.create_p2p_offer(world.hedge_offer()).unwrap();
+        let id = offer.offer.id;
+        assert!(take(&world, &id).await.is_err());
+        world.chainlink_reports(500).await;
+        let refused = take(&world, &id).await.unwrap_err().to_string();
+        assert!(refused.contains("Chainlink"), "{refused}");
+        assert_eq!(open_offers(&world), [id.clone()]);
+        world.chainlink_reports(400).await;
+        assert!(take(&world, &id).await.is_ok());
+    }
+
+    #[test]
+    fn without_a_price_an_offer_has_no_estimate() {
+        let world = World::new(&[]);
+        let euro = world.app.prices.oracle_for_unit("EUR").unwrap();
+        let mut request = world.hedge_offer();
+        request.oracle_public_key = euro.public_key.clone();
+        let (offer, _) = world.app.create_p2p_offer(request).unwrap();
+        let json = serde_json::to_value(&offer).unwrap();
+        for estimate in ["estimatedStartPrice", "estimatedMakerInputSatoshis"] {
+            assert!(json[estimate].is_null() && json.get(estimate).is_some());
+        }
+        assert!(offer.dev_fee_outputs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_premium_that_eats_up_a_side_is_refused() {
+        let world = World::new(&[]);
+        let offer = |premium| {
+            let mut request = world.hedge_offer();
+            request.low_liquidation_price_multiplier = 0.98;
+            request.maker_premium_bps = Some(premium);
+            world.app.create_p2p_offer(request).unwrap().0.offer.id
+        };
+        let refused = take(&world, &offer(-500.0)).await.unwrap_err().to_string();
+        assert!(refused.contains("dust"), "{refused}");
+        assert!(take(&world, &offer(0.0)).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn only_the_maker_cancels() {
+        let world = World::new(&[]);
+        let create = || {
+            let (offer, token) = world.app.create_p2p_offer(world.hedge_offer()).unwrap();
+            (offer.offer.id, token)
+        };
+        let with_token = |token: &str| CancelRequest {
+            cancel_token: Some(token.into()),
+            signature: None,
+        };
+        let with_signature = |signature: String| CancelRequest {
+            cancel_token: None,
+            signature: Some(signature),
+        };
+        let cancel = |id: &str, request| world.app.cancel_p2p_offer(id, &request);
+
+        let (id, token) = create();
+        assert!(cancel(&id, CancelRequest::default()).is_err());
+        assert!(cancel(&id, with_token("")).is_err());
+        assert!(cancel(&id, with_token(&token[1..])).is_err());
+        assert!(cancel(&id, with_token(&token.replace(&token[..1], "x"))).is_err());
+        cancel(&id, with_token(&token)).unwrap();
+        let refused = cancel(&id, with_token(&token)).unwrap_err().to_string();
+        assert!(refused.contains("already cancelled"), "{refused}");
+        assert!(take(&world, &id).await.is_err());
+
+        let (id, _) = create();
+        let digest = cancel_message_digest(&id);
+        let other_offer = cancel_message_digest(&create().0);
+        assert!(cancel(&id, with_signature(world.long.sign(&digest))).is_err());
+        assert!(cancel(&id, with_signature(world.short.sign(&other_offer))).is_err());
+        cancel(&id, with_signature(world.short.sign(&digest))).unwrap();
+        let (id, _) = create();
+        let ecdsa = world.short.key.sign_digest_der(&cancel_message_digest(&id));
+        cancel(&id, with_signature(hex::encode(ecdsa))).unwrap();
+        assert!(cancel("optn_none", CancelRequest::default()).is_err());
+    }
+
+    #[tokio::test]
+    async fn an_offer_expires_at_its_time() {
+        let world = World::new(&[]);
+        let create = |seconds| {
+            let mut request = world.hedge_offer();
+            request.expires_in_seconds = Some(seconds);
+            world.app.create_p2p_offer(request).unwrap().0.offer
+        };
+        let created = world.now();
+        assert_eq!(create(1.0).expires_at, created + 300_000);
+        assert_eq!(create(1e9).expires_at, created + 7 * DAY * 1_000);
+
+        let id = create(300.0).id;
+        world.price_at(START + 300, 40_000);
+        world.set_clock(created + 300_000 - 1);
+        assert_eq!(open_offers(&world).len(), 3);
+        world.set_clock(created + 300_000);
+        assert_eq!(open_offers(&world).len(), 1);
+        let refused = take(&world, &id).await.unwrap_err().to_string();
+        assert!(refused.contains("has expired"), "{refused}");
+        let stored = world.app.store.p2p_offer(&id).unwrap();
+        assert_eq!(stored.offer.status, P2pStatus::Expired);
+    }
+
+    #[test]
+    fn the_list_can_be_narrowed_down() {
+        let world = World::new(&[]);
+        let mut create = |side, mode| {
+            let mut request = world.hedge_offer();
+            (request.maker_side, request.mode) = (side, mode);
+            world.advance(1);
+            world.app.create_p2p_offer(request).unwrap().0.offer.id
+        };
+        let hedge = create(Side::Short, Mode::Hedge);
+        let long = create(Side::Long, Mode::Long);
+        let ids = |filter: OfferFilter| -> Vec<String> {
+            let offers = world.app.open_p2p_offers(&filter);
+            offers.into_iter().map(|offer| offer.offer.id).collect()
+        };
+        assert_eq!(ids(OfferFilter::default()), [long.clone(), hedge.clone()]);
+        let text = |text: &str| Some(text.to_string());
+        let filter = OfferFilter {
+            taker_side: text("LONG"),
+            ..OfferFilter::default()
+        };
+        assert_eq!(ids(filter), [hedge]);
+        let filter = OfferFilter {
+            mode: text("long"),
+            oracle_public_key: text(&world.oracle.public_key_hex()),
+            ..OfferFilter::default()
+        };
+        assert_eq!(ids(filter), [long]);
+        let filter = OfferFilter {
+            oracle_public_key: text("02"),
+            ..OfferFilter::default()
+        };
+        assert!(ids(filter).is_empty());
+    }
+}

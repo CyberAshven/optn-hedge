@@ -399,3 +399,172 @@ fn write_changes(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TempDir;
+    use serde_json::json;
+
+    /// An order in the words of the first versions of the server.
+    fn order_json(id: &str) -> String {
+        let order = json!({
+            "id": id, "seriesId": "USD-HEDGE-7D", "side": "short", "lots": 10,
+            "limitPremiumBps": -20, "traderPubkey": "02aa", "fundingOutpoints": ["ab:0"],
+            "signature": "cd", "receivedAtMs": 5, "seq": 1, "status": "open",
+            "remainingLots": 4, "filledLots": 6, "contractAddresses": ["bchtest:p"]
+        });
+        order.to_string()
+    }
+
+    fn order(id: &str) -> SeriesOrder {
+        serde_json::from_str(&order_json(id)).unwrap()
+    }
+
+    fn batch(id: i64) -> BatchRecord {
+        let batch = json!({
+            "id": id.to_string(), "seriesId": format!("USD-HEDGE-{}D", id % 2 * 6 + 1),
+            "oraclePublicKey": "02aa", "clearingOracleSignatureHex": "",
+            "input": {
+                "seriesId": "USD-HEDGE-7D", "openOracleSequence": 1, "clearingOracleSequence": 2,
+                "clearingOracleTimestamp": 1, "clearingOracleMessageHex": "00",
+                "previousClearingPremiumBps": null, "orders": [], "cancels": []
+            },
+            "result": {
+                "seriesId": "USD-HEDGE-7D", "clearingOracleSequence": 2,
+                "clearingOracleMessageHex": "00", "clearingPremiumBps": null, "matchedLots": 0,
+                "fills": [], "remaining": [], "rejected": [], "inputHash": "", "resultHash": ""
+            },
+            "contractAddresses": [], "failedFills": [], "clearedAtMs": id
+        });
+        serde_json::from_value(batch).unwrap()
+    }
+
+    fn database_in(dir: &TempDir) -> Connection {
+        Connection::open(dir.path().join(DATABASE_FILE)).unwrap()
+    }
+
+    #[test]
+    fn a_database_of_the_first_version_is_upgraded_in_place() {
+        let dir = TempDir::new();
+        let old = database_in(&dir);
+        old.execute_batch(SCHEMA[0]).unwrap();
+        old.execute_batch("PRAGMA user_version = 1").unwrap();
+        let insert = "INSERT INTO orders (id, body) VALUES ('a', ?1)";
+        old.execute(insert, [order_json("a")]).unwrap();
+        drop(old);
+
+        for _ in 0..2 {
+            let store = Store::open(dir.path()).unwrap();
+            assert_eq!(*store.order("a").unwrap(), order("a"));
+            assert!(store.offers().is_empty());
+        }
+        let version = "PRAGMA user_version";
+        let version: i64 = database_in(&dir)
+            .query_row(version, [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn a_database_of_a_newer_server_is_left_alone() {
+        let dir = TempDir::new();
+        let newer = format!("PRAGMA user_version = {}", SCHEMA_VERSION + 1);
+        database_in(&dir).execute_batch(&newer).unwrap();
+        let refused = Store::open(dir.path()).err().unwrap().to_string();
+        assert!(refused.contains("newer than this server"), "{refused}");
+    }
+
+    #[test]
+    fn an_unreadable_record_stops_the_start() {
+        let dir = TempDir::new();
+        Store::open(dir.path()).unwrap();
+        let broken = "INSERT INTO orders (id, body) VALUES ('a', '{\"id\":\"a\"}')";
+        database_in(&dir).execute(broken, []).unwrap();
+        let refused = Store::open(dir.path()).err().unwrap().to_string();
+        assert!(refused.contains("Unreadable database record"), "{refused}");
+    }
+
+    #[test]
+    fn changes_are_written_together_or_not_at_all() {
+        let dir = TempDir::new();
+        let store = Store::open(dir.path()).unwrap();
+        let db = database_in(&dir);
+        db.execute_batch(
+            "CREATE TRIGGER full BEFORE INSERT ON reputations
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        )
+        .unwrap();
+        let save = || {
+            store.save(Changes {
+                orders: vec![order("a")],
+                batch: Some(batch(1)),
+                fundings: vec![("02aa".into(), true), ("02aa".into(), false)],
+                ..Changes::default()
+            })
+        };
+        let refused = save().unwrap_err().to_string();
+        assert!(refused.contains("disk full"), "{refused}");
+        assert!(store.orders().is_empty() && store.latest_batches(None, 9).is_empty());
+        assert_eq!(store.reputation("02aa").fundings_completed, 0);
+        assert!(Store::open(dir.path()).unwrap().orders().is_empty());
+
+        db.execute_batch("DROP TRIGGER full").unwrap();
+        save().unwrap();
+        let reopened = Store::open(dir.path()).unwrap();
+        for store in [&store, &reopened] {
+            assert_eq!(*store.order("a").unwrap(), order("a"));
+            assert_eq!(*store.latest_batches(None, 9)[0], batch(1));
+            let reputation = store.reputation("02aa");
+            assert_eq!(
+                (reputation.fundings_completed, reputation.funding_defaults),
+                (1, 1)
+            );
+        }
+    }
+
+    #[test]
+    fn an_order_number_is_never_given_out_twice() {
+        let dir = TempDir::new();
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(store.take_order_seq(), Ok(1));
+        assert_eq!(store.take_order_seq(), Ok(2));
+        let reopened = Store::open(dir.path()).unwrap();
+        assert_eq!(reopened.take_order_seq(), Ok(3));
+    }
+
+    #[test]
+    fn the_newest_batches_are_in_memory_and_all_are_on_disk() {
+        let dir = TempDir::new();
+        Store::open(dir.path()).unwrap();
+        let mut db = database_in(&dir);
+        let rows = db.transaction().unwrap();
+        let in_memory = BATCHES_IN_MEMORY as i64;
+        for id in 1..=in_memory + 1 {
+            let insert = "INSERT INTO batches (body) VALUES (?1)";
+            rows.execute(insert, [json(&batch(id))]).unwrap();
+        }
+        rows.commit().unwrap();
+
+        let store = Store::open(dir.path()).unwrap();
+        let ids = |batches: Vec<Arc<BatchRecord>>| -> Vec<i64> {
+            batches.iter().map(|batch| batch.cleared_at_ms).collect()
+        };
+        let all = ids(store.latest_batches(None, usize::MAX));
+        assert_eq!(all, (2..=in_memory + 1).rev().collect::<Vec<_>>());
+        store
+            .save(Changes {
+                batch: Some(batch(in_memory + 2)),
+                ..Changes::default()
+            })
+            .unwrap();
+        let all = ids(store.latest_batches(None, usize::MAX));
+        assert_eq!(all, (3..=in_memory + 2).rev().collect::<Vec<_>>());
+        let last_two_of_a_day = ids(store.latest_batches(Some("USD-HEDGE-1D"), 2));
+        assert_eq!(last_two_of_a_day, [in_memory + 2, in_memory]);
+        let count: i64 = db
+            .query_row("SELECT count(*) FROM batches", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, in_memory + 2);
+    }
+}

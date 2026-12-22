@@ -372,3 +372,226 @@ impl Prices {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{sign_price, START};
+    use optn_core::crypto::Key;
+    use optn_core::oracle::catalog_with;
+    use serde_json::{json, Value};
+    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::sync::Arc;
+
+    /// One oracle and what each of three relays says. A missing one does not answer.
+    struct Relays {
+        prices: Prices,
+        oracle: Key,
+        clock: Arc<AtomicI64>,
+        messages: Arc<Mutex<HashMap<&'static str, Vec<Value>>>>,
+        asked: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Relays {
+        fn new() -> Relays {
+            let oracle = Key::from_secret(&[7; 32]).unwrap();
+            let mut catalog = catalog_with(&[oracle.public_key_hex()], START * 2).unwrap();
+            catalog.truncate(1);
+            let clock = Arc::new(AtomicI64::new(0));
+            let messages: Arc<Mutex<HashMap<&str, Vec<Value>>>> = Arc::default();
+            let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+            let (said, log, time) = (messages.clone(), asked.clone(), clock.clone());
+            let http = Http::Fake(Arc::new(move |url, _| {
+                log.lock().unwrap().push(url.to_string());
+                match said.lock().unwrap().get(url.split('/').next().unwrap()) {
+                    Some(messages) => Ok(json!({"oracleMessages": messages}).to_string()),
+                    None => bail!("no answer"),
+                }
+            }));
+            let relay = |name: &str| Some(name.to_string());
+            Relays {
+                prices: Prices::new(
+                    http,
+                    relay("primary"),
+                    relay("backup"),
+                    relay("fallback"),
+                    catalog,
+                    Arc::new(move || time.load(Ordering::Relaxed)),
+                ),
+                oracle,
+                clock,
+                messages,
+                asked,
+            }
+        }
+
+        fn price(&self, sequence: i64) -> SignedPrice {
+            sign_price(&self.oracle, START, sequence, 40_000 + sequence).signed
+        }
+
+        fn say(&self, relay: &'static str, prices: &[SignedPrice]) {
+            let message = |price: &SignedPrice| json!({"message": price.message_hex, "signature": price.signature_hex});
+            let messages = prices.iter().map(message).collect();
+            self.messages.lock().unwrap().insert(relay, messages);
+        }
+
+        async fn latest(&self) -> Result<PriceTick> {
+            self.prices.latest_tick(&self.prices.catalog[0]).await
+        }
+
+        async fn sequences_from(&self, first: i64, count: usize) -> Vec<i64> {
+            let key = self.oracle.public_key_hex();
+            let prices = self.prices.prices_from(&key, first, count).await;
+            prices.iter().map(|p| p.message.price_sequence).collect()
+        }
+
+        fn questions(&self) -> Vec<String> {
+            std::mem::take(&mut self.asked.lock().unwrap())
+        }
+    }
+
+    #[tokio::test]
+    async fn the_next_relay_stands_in_until_the_first_is_back() {
+        let relays = Relays::new();
+        relays.prices.refresh_all().await;
+        let status = relays.prices.status();
+        assert_eq!(status.active_source, Source::None);
+        let error = "primary relay: no answer; backup relay: no answer; fallback relay: no answer";
+        assert_eq!(status.last_error.as_deref(), Some(error));
+        assert_eq!(relays.latest().await.unwrap_err().to_string(), error);
+
+        relays.clock.store(5_000, Ordering::Relaxed);
+        relays.say("fallback", &[relays.price(1)]);
+        relays.prices.refresh_all().await;
+        let status = relays.prices.status();
+        assert_eq!(status.active_source, Source::Fallback);
+        assert_eq!(status.last_failover_at, Some(5_000));
+        assert!(status.fallback_healthy && !status.primary_healthy);
+
+        // An own relay without a message is no better than none.
+        relays.say("primary", &[]);
+        relays.say("backup", &[relays.price(2)]);
+        relays.prices.refresh_all().await;
+        let status = relays.prices.status();
+        assert_eq!(status.active_source, Source::Backup);
+        assert!(status
+            .last_error
+            .unwrap()
+            .contains("primary relay: no messages"));
+
+        relays.say("primary", &[relays.price(3)]);
+        relays.questions();
+        relays.prices.refresh_all().await;
+        let status = relays.prices.status();
+        assert_eq!(status.active_source, Source::Primary);
+        assert!(status.primary_healthy && status.last_error.is_none());
+        assert_eq!(relays.questions().len(), 1);
+        assert_eq!(relays.prices.ticks()[0].price_sequence, 3);
+        assert_eq!(relays.prices.bch_usd(), Some(400.03));
+    }
+
+    #[tokio::test]
+    async fn the_public_relay_may_have_no_message_yet() {
+        let relays = Relays::new();
+        relays.say("fallback", &[]);
+        let nothing = relays.latest().await.unwrap_err().to_string();
+        assert!(
+            nothing.contains("No oracle messages available"),
+            "{nothing}"
+        );
+        assert!(relays.prices.status().fallback_healthy);
+    }
+
+    #[tokio::test]
+    async fn only_prices_the_oracle_signed_count() {
+        let relays = Relays::new();
+        let somebody = Key::from_secret(&[8; 32]).unwrap();
+        relays.say("primary", &[sign_price(&somebody, START, 9, 1).signed]);
+        relays.say("backup", &[relays.price(4)]);
+        assert_eq!(relays.latest().await.unwrap().price_value, 40_004);
+        let error = relays.prices.status().last_error.unwrap();
+        assert!(error.contains("invalid signatures"), "{error}");
+
+        // The oracle signs messages about itself as well. Those are no prices.
+        let about = [START, 5, -1, 40_000].map(|n| (n as i32).to_le_bytes());
+        let about = about.concat();
+        let signature = relays
+            .oracle
+            .sign_schnorr(&optn_core::crypto::sha256(&about));
+        let about = SignedPrice {
+            message_hex: hex::encode(&about),
+            signature_hex: hex::encode(signature),
+        };
+        relays.say("primary", &[about, relays.price(5)]);
+        relays.prices.refresh_all().await;
+        assert_eq!(relays.prices.status().active_source, Source::Primary);
+        assert_eq!(relays.prices.ticks()[0].price_sequence, 5);
+    }
+
+    #[tokio::test]
+    async fn a_price_is_asked_for_again_after_20_seconds() {
+        let relays = Relays::new();
+        relays.say("primary", &[relays.price(1)]);
+        relays.latest().await.unwrap();
+        relays.say("primary", &[relays.price(2)]);
+        relays.clock.store(19_999, Ordering::Relaxed);
+        assert_eq!(relays.latest().await.unwrap().price_sequence, 1);
+        relays.clock.store(20_000, Ordering::Relaxed);
+        assert_eq!(relays.latest().await.unwrap().price_sequence, 2);
+        // With no answer the last price stays; its own time shows its age.
+        relays.messages.lock().unwrap().clear();
+        relays.clock.store(90_000, Ordering::Relaxed);
+        assert_eq!(relays.latest().await.unwrap().price_sequence, 2);
+    }
+
+    #[tokio::test]
+    async fn the_newest_price_comes_with_the_one_right_before_it() {
+        let relays = Relays::new();
+        relays.say("primary", &[relays.price(5), relays.price(4)]);
+        relays.prices.refresh_all().await;
+        let tick = relays.latest().await.unwrap();
+        assert_eq!(tick.price_sequence, 5);
+        let previous = relays.price(4);
+        assert_eq!(tick.previous_message_hex, Some(previous.message_hex));
+        assert_eq!(tick.previous_signature_hex, Some(previous.signature_hex));
+
+        relays.say("primary", &[relays.price(7)]);
+        relays.prices.refresh_all().await;
+        assert_eq!(relays.latest().await.unwrap().previous_message_hex, None);
+
+        // A relay that lags behind takes nothing back.
+        relays.clock.store(30_000, Ordering::Relaxed);
+        relays.say("primary", &[relays.price(5)]);
+        let tick = relays.latest().await.unwrap();
+        assert_eq!((tick.price_sequence, tick.fetched_at_ms), (7, 30_000));
+    }
+
+    #[tokio::test]
+    async fn prices_are_read_in_sequence_up_to_the_first_gap() {
+        let relays = Relays::new();
+        let mut forged = relays.price(12);
+        forged.signature_hex = relays.price(11).signature_hex;
+        let good = [13, 11, 10].map(|sequence| relays.price(sequence));
+        relays.say("primary", &[&[forged], &good[..]].concat());
+        assert_eq!(relays.sequences_from(10, 5).await, [10, 11]);
+        let question = relays.questions().pop().unwrap();
+        let range = "&count=5&minDataSequence=10&maxDataSequence=14";
+        assert!(question.ends_with(range), "{question}");
+
+        // Known prices need no relay.
+        assert_eq!(relays.sequences_from(10, 2).await, [10, 11]);
+        assert!(relays.questions().is_empty());
+        relays.messages.lock().unwrap().clear();
+        assert_eq!(relays.sequences_from(10, 5).await, [10, 11]);
+        assert!(relays.sequences_from(20, 5).await.is_empty());
+
+        relays.say("primary", &[relays.price(12)]);
+        assert_eq!(relays.sequences_from(10, 5).await, [10, 11, 12, 13]);
+        // Nothing can follow the newest price.
+        relays.say("primary", &[relays.price(13)]);
+        relays.prices.refresh_all().await;
+        relays.questions();
+        assert_eq!(relays.sequences_from(12, 5).await, [12, 13]);
+        assert!(relays.questions().is_empty());
+    }
+}

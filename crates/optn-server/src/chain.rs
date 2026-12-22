@@ -47,7 +47,7 @@ pub struct Tip {
 pub enum Chain {
     Electrum(Electrum),
     #[cfg(test)]
-    Fake(crate::testing::FakeChain),
+    Fake(Arc<crate::testing::FakeChain>),
 }
 
 impl Chain {
@@ -535,7 +535,67 @@ fn median_header_time(headers_hex: &str) -> Result<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{payment, spending, FakeChain, Trader, World};
     use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn only_plain_unspent_coins_can_pay() {
+        let fake = Arc::new(FakeChain::default());
+        let script = Trader::new(11).script();
+        let token = [&[0xef], &[1; 32][..], &[0x10, 1], &script].concat();
+        let outputs = [script.clone(), token, vec![0x51], script.clone()];
+        let txid = fake.add(payment(&outputs.map(|script| (script, 1_000))));
+        fake.add(spending(&txid, 3));
+        let chain = Chain::Fake(fake);
+
+        let coin = |vout: &str| format!("{txid}:{vout}");
+        let coins = chain.coins(&[coin("0")]).await.unwrap();
+        assert_eq!((coins.len(), coins[0].satoshis), (1, 1_000));
+        assert_eq!(
+            (coins[0].outpoint(), &coins[0].locking_bytecode),
+            (coin("0"), &script)
+        );
+        for (outpoints, expected) in [
+            (vec![coin("1")], "carries a CashToken"),
+            (vec![coin("2")], "not a P2PKH output"),
+            (vec![coin("3")], "already spent"),
+            (vec![coin("4")], "has no output 4"),
+            (vec![coin("0"), coin("0")], "Duplicate"),
+            (vec![coin("0").to_uppercase()], "must be lowercase"),
+            (vec![coin("00")], "must be lowercase"),
+            (vec!["zz:0".into()], "outpoint"),
+            (vec![format!("{}:0", "ab".repeat(32))], "No such"),
+        ] {
+            let refused = chain.coins(&outpoints).await.unwrap_err().to_string();
+            assert!(refused.contains(expected), "{expected}: {refused}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_transaction_that_arrived_counts_as_sent() {
+        let world = World::new(&[]);
+        let chain = world.app.chain().unwrap();
+        let spend = |outpoint: String, satoshis: i64| {
+            let (txid, _) = outpoint.split_once(':').unwrap();
+            let mut transaction = spending(txid, 0);
+            transaction.outputs = payment(&[(world.long.script(), satoshis.into())]).outputs;
+            let sources = world.chain.transaction(txid).unwrap().outputs;
+            let signed = transaction.sign_p2pkh_input(0, &world.short.key, &sources);
+            signed.unwrap();
+            transaction
+        };
+        let coin = world.fund(&world.short, 10_000);
+        let transaction = spend(coin.clone(), 9_000);
+        world.chain.ledger().loses_answers = true;
+        assert_eq!(chain.broadcast(&transaction).await, Ok(transaction.txid()));
+        world.chain.ledger().loses_answers = false;
+        assert_eq!(chain.broadcast(&transaction).await, Ok(transaction.txid()));
+        let conflict = chain.broadcast(&spend(coin, 8_000)).await.unwrap_err();
+        assert!(conflict.to_string().contains("conflict"), "{conflict}");
+        let cheap = spend(world.fund(&world.short, 10_000), 9_999);
+        assert!(chain.broadcast(&cheap).await.is_err());
+        assert_eq!(world.chain.ledger().sent, [transaction]);
+    }
 
     #[test]
     fn server_addresses() {

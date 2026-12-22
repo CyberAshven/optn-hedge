@@ -41,3 +41,65 @@ pub fn run(store: &Store, dir: &Path, keep: usize, now_ms: i64) -> Result<PathBu
     }
     Ok(target)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::DATABASE_FILE;
+    use crate::testing::TempDir;
+
+    const NOW: i64 = 1_760_000_000_000;
+
+    #[test]
+    fn a_copy_is_a_complete_database() {
+        let dir = TempDir::new();
+        let store = Store::open(&dir.path().join("data")).unwrap();
+        store.take_order_seq().unwrap();
+        let backups = dir.path().join("backups");
+        std::fs::create_dir(&backups).unwrap();
+        let name = "optn-hedge-20251009T085320Z.db";
+        // What a run that was interrupted leaves behind.
+        let partial = backups.join(format!("{name}.partial"));
+        std::fs::write(&partial, "half").unwrap();
+
+        assert_eq!(run(&store, &backups, 2, NOW), Ok(backups.join(name)));
+        assert!(!partial.exists());
+        std::fs::rename(backups.join(name), backups.join(DATABASE_FILE)).unwrap();
+        let restored = Store::open(&backups).unwrap();
+        assert_eq!(restored.take_order_seq(), Ok(2));
+        assert_eq!(store.take_order_seq(), Ok(2));
+    }
+
+    #[test]
+    fn the_oldest_copies_go_and_other_files_stay() {
+        let dir = TempDir::new();
+        let store = Store::open(&dir.path().join("data")).unwrap();
+        let backups = dir.path().join("backups");
+        std::fs::create_dir(&backups).unwrap();
+        std::fs::write(backups.join("notes.db"), "mine").unwrap();
+        for minute in 0..4 {
+            run(&store, &backups, 2, NOW + minute * 60_000).unwrap();
+        }
+        let mut names: Vec<_> = std::fs::read_dir(&backups)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        let expected = [
+            "notes.db",
+            "optn-hedge-20251009T085520Z.db",
+            "optn-hedge-20251009T085620Z.db",
+        ];
+        assert_eq!(names, expected);
+    }
+
+    #[test]
+    fn a_run_that_fails_removes_nothing() {
+        let dir = TempDir::new();
+        let copy = dir.path().join("optn-hedge-20251009T085320Z.db");
+        std::fs::write(&copy, "older").unwrap();
+        let store = Store::in_memory().unwrap();
+        assert!(run(&store, dir.path(), 0, NOW + 1_000).is_err());
+        assert!(copy.exists());
+    }
+}
