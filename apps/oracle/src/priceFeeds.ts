@@ -10,8 +10,8 @@ import { isWithinReferenceBand, type ReferenceBand } from './difficultyReference
  * - `usd_exchange`: spot books quoted in real USD;
  * - `stablecoin_exchange`: BCH/USDT books, converted with a live USDT/USD rate
  *   (one de-peg moves all of them at once);
- * - `oracle_network`: other oracles (Chainlink, GP's oracle, Pyth). Their
- *   signatures cannot be checked by a BCH contract, so they are inputs only.
+ * - `oracle_network`: other oracles (Chainlink, GP's oracle, Pyth). AnyHedge
+ *   v0.12 cannot check Chainlink's or Pyth's signatures, so they are inputs only.
  *
  * The signed price is the median of the group medians. The signer skips a tick
  * (signs nothing) whenever the basket cannot produce a trustworthy price;

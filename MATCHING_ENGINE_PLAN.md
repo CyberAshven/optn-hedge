@@ -22,7 +22,7 @@ These settle the questions the team raised about company risk and extend the fou
 
 5. **OPTN is a coordinator, not a party to any trade.** Traders and market makers take all market risk; market makers earn the spread; OPTN earns only the settlement fee. No LP, no custody, no reimbursement fund.
 6. **OPTN does not sign settlement prices at launch.** Contracts lock to an existing public oracle key (GP's oracles.cash signers, assumed to keep publishing after BCH Bull stops; revisit if they stop). OPTN may mirror that oracle's already-signed messages (relaying adds no price risk) and runs `apps/oracle` only as a monitor and circuit breaker. `OPTN_ORACLE_PUBLIC_KEYS` stays empty in production. An OPTN-signed feed comes back only as one share of a threshold key with independent operators (§6.3), never as a single OPTN key.
-7. **Target design is intents plus solvers.** Each trader locks funds once in an offer covenant that states the terms they accept (series, size, premium, price range, expiry). Solvers (OPTN's engine first, anyone later) pair compatible offers when the oracle price suits both and broadcast the funding transaction with no further action by either trader. This is Phase 7, moved ahead in §5.2. Today's flow, where both traders sign the funding transaction after a match, is the interim for chipnet and a capped mainnet canary. In the interim the book is already open: `GET /api/v1/orders` publishes every signed order, the API allows any origin, and every batch can be re-run with `optn-match` (done 2026-12-12).
+7. **Target design is intents plus solvers.** Each trader locks funds once in an offer covenant that states the terms they accept (series, size, premium, price range, expiry). Solvers (OPTN's engine first, anyone later) pair compatible offers when the oracle price suits both and broadcast the funding transaction with no further action by either trader. This is Phase 7, moved ahead in §5.2. Today's flow, where both traders sign the funding transaction after a match, is the interim for chipnet and a capped mainnet canary. In the interim the book is already open: `GET /api/v1/orders` publishes every signed order, the API allows any origin, and every batch can be re-run with `optn-match` (done 2026-12-12). **Built 2026-12-22**, see Phase 7 in §5.2; both flows run side by side until the covenant is audited.
 
 ### 1.1 Timing: GP is leaving the market
 
@@ -141,7 +141,8 @@ What OPTN explicitly will **not** do: run a house market maker, seed a pool with
 
 ### 5.2 Phases
 
-Status (2026-12-10, branch `build/phase1-settlement-match`):
+Status (Phases 1 to 3: 2026-12-10; Phase 7: 2026-12-22):
+- Phase 7 built, not audited: `contracts/offer.template.cash` (768 bytes of code, cashc 0.14.0), transaction builders and signer-side checks in `packages/shared`, the indexer and matcher in `apps/server` (`OnchainOfferService`), a web page, and takes by the reference market maker. Partial fills are included. Run on chipnet: a two-offer match with a partial fill (`4e517473…eab1`), a take by the bot of the rest (`293001a3…be64`), a partial take of a 2x long and a cancel (`b912cfa9…88af`, `33560247…d58f`), and a contract opened by the covenant and settled at maturity (`dab47fd3…324c`, `90df3995…f72d`). Format and rules for other wallets and matchers: `docs/onchain-offers.md`.
 - Phase 1 done in `apps/server`: on-chain funding check, ordered oracle scan, automatic payout broadcast, external-spend detection, standalone `settle` command.
 - Phase 2 done: `crates/optn-match` engine, wired into the server (`BatchAuctionService`) with signed orders, Fulcrum proof of funds, per-tick batches and published transcripts.
 - Phase 3 done: one-transaction funding (signing window, price-move guard, default handling, per-key reliability counters) and the web client over WizardConnect (`@wizardconnect/core` 0.2.11, `@wizardconnect/dapp` 0.2.8). Orders, cancels and coin commitments are authorised with never-mined proof transactions, since WizardConnect signs transactions only. Checked end to end against Riften Labs' wallet package over the live relay. Still to do: a run with real wallets (Paytaca/Selene) on chipnet, and CashConnect (see below).
@@ -157,7 +158,7 @@ Status (2026-12-10, branch `build/phase1-settlement-match`):
 | **4** | Mutual early redemption (roadmap Phase 3) | 3 | Done 2026-12-10 (server + wallet panel). Early close at an agreed oracle price or refund; one side proposes and signs, the other signs the same tx; matches the AnyHedge library's tx byte for byte. Closed a live chipnet contract in tx `8cde00cb…76c6`. Real Paytaca/Selene signing of a contract input is not yet tested. |
 | **5** | Chipnet public demo: 16 series, reference MM bot, 2–3 external makers | 3 | Demo milestone. Reference bot `crates/optn-mm` done 2026-12-12: quotes both sides, funds its own fills; a chipnet taker filled its quote and the contract funded in tx `cbe97a10…5e0c`. The self-trade rule now drops only orders that cross the same trader's own kept orders, so one key can quote both sides. |
 | **6** | Persistence/hardening (roadmap Phase 4), mainnet canary (roadmap Phase 5) with low size caps | 5 | |
-| **7** | **Offer covenants (on-chain intents)**: maker locks funds in a CashScript covenant that may only be spent into an AnyHedge v0.12 output whose parameters lie within the maker's signed bounds (series, premium, size, expiry), verifying the oracle start message with `checkDataSig` and recomputing the P2SH32 address in-script; maker can reclaim anytime with their key. Takers/solvers fill permissionlessly in one tx. Server becomes an indexer. **Output-reuse rule:** each offer input must be bound 1:1 to the output it checks (input index → output index, or a per-offer nonce in the contract), otherwise one taker output can satisfy two offers and steal from the second maker — the exact problem GP documented for calculated outputs (BCR topic 1423). | 6 | Removes free option and server trust in matching. **New contract → needs external audit.** |
+| **7** | **Offer covenants (on-chain intents)**: maker locks funds in a CashScript covenant that may only be spent into an AnyHedge v0.12 output whose parameters lie within the maker's signed bounds (series, premium, size, expiry), verifying the oracle start message with `checkDataSig` and recomputing the P2SH32 address in-script; maker can reclaim anytime with their key. Takers/solvers fill permissionlessly in one tx. Server becomes an indexer. **Output-reuse rule:** each offer input must be bound 1:1 to the output it checks (input index → output index, or a per-offer nonce in the contract), otherwise one taker output can satisfy two offers and steal from the second maker — the exact problem GP documented for calculated outputs (BCR topic 1423). | 6 | Removes free option and server trust in matching. **New contract → needs external audit.** Built 2026-12-22; the audit is still open. |
 | **8** | Solver auction for bundles over offer covenants; optional on-chain solver bond covenant | 7 | Only if volume justifies it |
 
 **One-month demo = Phases 0, 2 and a minimal 3 on chipnet.**
@@ -168,7 +169,9 @@ Phase 7 design notes:
 - A BCH contract cannot read the current time, and AnyHedge's oracle messages carry no proof they are the latest. A solver could therefore pick any signed price inside both traders' ranges. Bound this in the covenant: the start-price message's timestamp must be at or after the offer's `notBefore` and at or before its `expiry`, and its price inside the offer's range. Offers should be short-lived and re-posted, priced like limit orders.
 - Bind each offer input to the AnyHedge output it checks (input index to output index), per the output-reuse rule in the table above.
 - The settlement fee output and the solver's transaction fee must sit inside limits the offer signs, so a solver cannot take more than the trader agreed to.
-- All-or-nothing fills first; partial fills (change back into a new offer covenant) later.
+- Partial fills put the rest back into the same covenant with fewer lots; the offer sets the smallest partial fill.
+- The window an offer may be filled in is at most half the contract's duration and at most 7 days, so no fill can use a start price from close to maturity.
+- A filler can still choose any signed price inside the window and the price range. The server only fills at the latest price; another matcher may not. Script cannot prevent this, so the range is the trader's limit price and the page says so.
 
 ### 5.3 Review of `PRODUCTION_ROADMAP.md`
 
@@ -199,20 +202,21 @@ Oracles cannot be made trustless; the goal is to make oracle risk **bounded, dis
 
 `apps/oracle` now has:
 
-- **Price basket** (`priceFeeds.ts`): median of group medians over three groups. Real-USD books (Coinbase, Kraken, Bitstamp, Crypto.com; bid/ask mid). USDT books (Binance, OKX, Bybit), converted with the live USDT/USD median from Kraken, Coinbase and Bitstamp; dropped as a group on a de-peg beyond 1% or venue disagreement beyond 0.3%. Oracle networks: **Chainlink BCH/USD on BNB Chain** (proxy `0x43d80f61…7D41`, 900 s heartbeat, read by `eth_call`) and **GP's USD oracle** (signature checked). Rules: spread ≤ 0.5%, age ≤ 60 s (Chainlink ≤ 960 s), outliers > 1% from the preliminary median dropped, quorum ≥ 3 inputs including ≥ 2 real-USD, a jump > 10% needs two agreeing groups. If any rule fails, **the signer skips the tick** (safe for v0.12, which checks only consecutive price sequences). Pyth needs an API key and is not wired in yet. Chainlink and Pyth signatures cannot be verified by a BCH contract, so both are inputs only.
+- **Price basket** (`priceFeeds.ts`): median of group medians over three groups. Real-USD books (Coinbase, Kraken, Bitstamp, Crypto.com; bid/ask mid). USDT books (Binance, OKX, Bybit), converted with the live USDT/USD median from Kraken, Coinbase and Bitstamp; dropped as a group on a de-peg beyond 1% or venue disagreement beyond 0.3%. Oracle networks: **Chainlink BCH/USD on BNB Chain** (proxy `0x43d80f61…7D41`, 900 s heartbeat, read by `eth_call`) and **GP's USD oracle** (signature checked). Rules: spread ≤ 0.5%, age ≤ 60 s (Chainlink ≤ 960 s), outliers > 1% from the preliminary median dropped, quorum ≥ 3 inputs including ≥ 2 real-USD, a jump > 10% needs two agreeing groups. If any rule fails, **the signer skips the tick** (safe for v0.12, which checks only consecutive price sequences). Pyth needs an API key and is not wired in yet. Both are inputs only: AnyHedge v0.12 verifies one key with `checkDataSig`, which cannot check a Chainlink report (see §6.4 for contracts that can).
 - **Difficulty reference** (`difficultyReference.ts`): bitcoincashautist's model with the two formula errors in the post corrected and the Jan 2026 ASIC curve (L=700, k=8e-9, x0=2013379200). It reads difficulty and reward from a BCHN node: `USD/BCH = difficulty × 4295032833 / reward / (GH/J × 1e9) / 3.6e9 × USD per MWh`. Live check on 2026-12-07: ~$198 vs a market of ~$188 at $100/MWh. It measures BCH in **energy**, not dollars, and is only good to ~0.5x–3x (miners move between BTC and BCH; ASERT lags), so it is a **0.25x–4x sanity band**, never a settlement price.
 - **Signer safety** (`signer.ts`). AnyHedge v0.12 accepts *any* two validly signed messages with consecutive price sequences, so two different messages under one sequence would let a trader choose the payout. Fixed: one signing operation at a time; state fsynced before a message becomes visible; halt on a failed write; refuse to start without a state file (unless explicitly a new key) or with another key's state; refuse to start if a relay holds a higher sequence; halt if the clock runs > 120 s behind the last signed timestamp. Metadata now follows the spec: −5 ENDING_TIMESTAMP (required), −6 scaling, −7 period. Previously scaling and period were sent as −53/−54, which the spec defines as source unit names.
 
 **Oracle failover for new contracts (implemented):** priority is OPTN primary key → OPTN backup key (a separate signer instance on another host with its own key) → GP's public oracle. When an offer is taken, the server uses the first oracle of the offer's unit with a fresh, signature-checked price whose ending date leaves room for the contract, and locks the contract to that key. Config: `OPTN_ORACLE_PUBLIC_KEYS`, `OPTN_ORACLE_ENDING_TIMESTAMP`, `BACKUP_ORACLE_RELAY_URL`. **Production keeps `OPTN_ORACLE_PUBLIC_KEYS` empty (§1.0), so every contract locks to GP's key;** the OPTN-key path stays for chipnet testing and a future threshold key.
 
+**Start-price check (implemented 2026-12-22, `apps/server/src/services/priceGuard.ts`):** the server compares the settlement oracle's BCH/USD price with Chainlink's (BNB Chain feed, read over `eth_call`) and opens no new contracts while they differ by more than 2% (`PRICE_GUARD_MAX_DEVIATION_BPS`). If Chainlink cannot be read, trading continues and `/api/v1/health` reports the check as unverified. Open contracts are not affected.
+
 Not done yet:
-- A cross-oracle start-price check.
 - Outage backfill by linear interpolation, plus spec notification messages.
 - Threshold signing (§6.3).
 
 ### 6.2 Next: OPTN signer as an *additional* oracle option
 
-`apps/oracle` signer mode publishes its own PriceOracle feed (median across exchanges, outlier rejection, monotonic sequences). Offered as a separate series family, not a silent replacement. Feed sources can include CEX APIs and off-chain reads of Chainlink/Pyth prices — **as inputs to the median only**; BCH cannot verify their signatures on chain.
+`apps/oracle` signer mode publishes its own PriceOracle feed (median across exchanges, outlier rejection, monotonic sequences). Offered as a separate series family, not a silent replacement. Feed sources can include CEX APIs and off-chain reads of Chainlink/Pyth prices — **as inputs to the median only**.
 
 ### 6.3 Later: threshold-signed oracle (no contract change)
 
@@ -221,6 +225,12 @@ N independent operators run signers; a t-of-n **threshold Schnorr** protocol (FR
 ### 6.4 Later: multi-oracle contract (contract change)
 
 A v0.12 fork verifying m-of-n oracle signatures (or taking the median of three signed prices) in-script. Simpler cryptography than 6.3 but a new contract → external audit required. Pick 6.3 or 6.4, not both.
+
+**Chainlink reports on BCH (new, 2026-12):** Riften Labs verifies Chainlink's public BCH/USD reports in BCH script for Moria v2's oracle, Delphi v3: Keccak-256 and ECDSA in CashScript, a quorum of 6 of 16 pinned signers, and the median of their observations ([Coinspect audit, 2026-12-11](https://www.coinspect.com/doc/Coinspect%20-%20Smart%20Contract%20Audit%20-%20Riften%20Labs%20-%20Moria%20v2%20-%20v261211.pdf)). The verified price sits in an on-chain NFT that other contracts can read. This is the most promising settlement source after GP: no single signer, and no OPTN key.
+
+It does not fit AnyHedge v0.12, which only accepts prices signed with one key. Using it means a settlement contract that reads the Delphi output, with its own audit. Points from the audit that such a contract has to handle: script cannot prove a report is the latest one, a report's clock may run up to 12 hours ahead, the price is not bounded, and a 2-of-3 multisig can write prices and replace signers. It is not needed to launch: GP's USD key is signed to end on 2028-04-15, so every series can open until 2028-01-13.
+
+Needed from Riften before starting: the v3 token category, the layout of its commitment, the source, and whether outside contracts may rely on it.
 
 ### 6.5 Research: BCH hashrate as a price reference
 
@@ -285,5 +295,5 @@ Research done 2026-12-08. Every entry links a page that was opened; anything not
 3. Signing window length (60 s proposed) and default policy (warn → throttle → ban).
 4. Fee schedule split between taker fee and future maker rebate.
 5. Which external makers can we line up for chipnet (target 3)?
-6. Phase 7 offer covenant: who writes it, who audits it, budget? Does full mainnet wait for it, or launch capped on the two-signature flow first?
-7. Oracle path after GP: 6.3 (threshold, no contract change) or 6.4 (multi-oracle contract)?
+6. Phase 7 offer covenant is written; who audits it, and on what budget? Until then mainnet runs capped (`MAX_ORDER_LOTS`).
+7. Oracle path after GP (signed end 2028-04-15): 6.3 (threshold, no contract change) or 6.4 (new contract, with Delphi v3 and Chainlink reports as the candidate)?
