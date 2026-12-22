@@ -6,6 +6,7 @@ import {
 } from '@bitauth/libauth';
 import { describe, expect, it } from 'vitest';
 import {
+  ElectrumChainClient,
   addressToElectrumScriptHash,
   parseElectrumServer,
 } from '../services/chainClient.js';
@@ -175,6 +176,25 @@ describe('chain client helpers', () => {
     expect(() => parseElectrumServer('fulcrum.example:0')).toThrow();
     expect(() => parseElectrumServer('fulcrum.example:65536')).toThrow();
     expect(() => parseElectrumServer('fulcrum.example:50002:udp')).toThrow();
+  });
+
+  it('counts a transaction as sent when the answer got lost but the chain has it', async () => {
+    const { txid, hex } = buildSpendingTransaction('ab'.repeat(32), 0);
+    let known: string | Error = new Error('No such mempool or blockchain transaction.');
+    const client = new ElectrumChainClient({
+      sendRawTransaction: async () => {
+        throw new Error('internal error: bitcoind request timed out');
+      },
+      getRawTransaction: async (id: string) => {
+        if (id !== txid || known instanceof Error) throw known;
+        return known;
+      },
+    } as never);
+    await expect(client.sendRawTransaction(hex)).rejects.toThrow(/timed out/);
+    known = buildSpendingTransaction('ab'.repeat(32), 1).hex;
+    await expect(client.sendRawTransaction(hex)).rejects.toThrow(/timed out/);
+    known = hex;
+    await expect(client.sendRawTransaction(hex)).resolves.toBe(txid);
   });
 
   it('computes the Electrum script hash (reversed sha256 of the locking bytecode)', () => {

@@ -1,4 +1,4 @@
-import { binToHex, cashAddressToLockingBytecode, hexToBin, sha256 } from '@bitauth/libauth';
+import { binToHex, cashAddressToLockingBytecode, hashTransaction, hexToBin, sha256 } from '@bitauth/libauth';
 import { ElectrumNetworkProvider, Network } from 'cashscript';
 import {
   ClusterOrder,
@@ -183,7 +183,15 @@ export class ElectrumChainClient implements ChainClient {
     return medianHeaderTime(result.hex);
   }
 
-  sendRawTransaction(transactionHex: string): Promise<string> {
-    return this.provider.sendRawTransaction(transactionHex);
+  async sendRawTransaction(transactionHex: string): Promise<string> {
+    try {
+      return await this.provider.sendRawTransaction(transactionHex);
+    } catch (error) {
+      // The node may have taken it although the answer got lost, or somebody sent it first. Then it is sent.
+      const txid = hashTransaction(hexToBin(transactionHex));
+      const known = await this.getRawTransaction(txid).catch(() => null);
+      if (known === transactionHex.toLowerCase()) return txid;
+      throw error;
+    }
   }
 }
