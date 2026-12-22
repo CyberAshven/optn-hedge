@@ -39,6 +39,14 @@ export interface ServerConfig {
   /** How long a mutual early close proposal stays open for the counterparty. */
   mutualCloseWindowMs: number;
   fundingMaxPriceMoveBps: number;
+  /** Largest order or on-chain offer accepted, in lots. */
+  maxOrderLots: number;
+  /** How often on-chain offers are checked against the chain. */
+  onchainOfferPollMs: number;
+  /** BNB Chain JSON-RPC URLs for the Chainlink BCH/USD start-price check; empty disables it. */
+  chainlinkRpcUrls: string[];
+  /** Oracle start prices further than this from Chainlink open no contracts. */
+  priceGuardMaxDeviationBps: number;
   docsArchiveDir: string;
   webDistDir: string;
   feeConfig: OptnHedgeFeeConfig;
@@ -142,6 +150,11 @@ export function loadServerConfig(): ServerConfig {
       Number.parseInt(process.env.MUTUAL_CLOSE_WINDOW_MS ?? '', 10) || 30 * 60_000,
     fundingMaxPriceMoveBps:
       Number.parseInt(process.env.FUNDING_MAX_PRICE_MOVE_BPS ?? '', 10) || 100,
+    maxOrderLots: Number.parseInt(process.env.MAX_ORDER_LOTS ?? '', 10) || 100_000,
+    onchainOfferPollMs: Number.parseInt(process.env.ONCHAIN_OFFER_POLL_MS ?? '', 10) || 30_000,
+    chainlinkRpcUrls: parseRpcUrls(process.env.CHAINLINK_BSC_RPC_URLS),
+    priceGuardMaxDeviationBps:
+      Number.parseInt(process.env.PRICE_GUARD_MAX_DEVIATION_BPS ?? '', 10) || 200,
     docsArchiveDir: path.join(repoRoot, 'docs', 'archive'),
     webDistDir: path.join(repoRoot, 'apps', 'web', 'dist'),
     feeConfig: resolveOptnHedgeFeeConfig(undefined, true),
@@ -161,6 +174,18 @@ export function loadServerConfig(): ServerConfig {
     },
     wsMaxPerIp: readLimit(process.env.WS_MAX_PER_IP, 20),
   };
+}
+
+const DEFAULT_CHAINLINK_RPC_URLS = 'https://bsc-dataseed.binance.org,https://bsc-rpc.publicnode.com';
+
+/** Comma-separated URLs; unset gives the public defaults, `off` an empty list. */
+export function parseRpcUrls(value: string | undefined): string[] {
+  const text = value?.trim() || DEFAULT_CHAINLINK_RPC_URLS;
+  if (text.toLowerCase() === 'off') return [];
+  return text
+    .split(',')
+    .map((url) => url.trim())
+    .filter(Boolean);
 }
 
 /** Non-negative integer from env; unset or invalid gives the default, `0` disables. */

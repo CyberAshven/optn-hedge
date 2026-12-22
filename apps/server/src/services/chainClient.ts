@@ -1,4 +1,4 @@
-import { binToHex, cashAddressToLockingBytecode, sha256 } from '@bitauth/libauth';
+import { binToHex, cashAddressToLockingBytecode, hexToBin, sha256 } from '@bitauth/libauth';
 import { ElectrumNetworkProvider, Network } from 'cashscript';
 import {
   ClusterOrder,
@@ -29,6 +29,8 @@ export interface ChainClient {
   getHistory(address: string): Promise<ChainHistoryEntry[]>;
   getRawTransaction(txid: string): Promise<string>;
   getBlockHeight(): Promise<number>;
+  /** Median time past of the tip: the clock that transaction locktimes are compared with. */
+  getMedianTimePast(): Promise<number>;
   sendRawTransaction(transactionHex: string): Promise<string>;
 }
 
@@ -110,6 +112,25 @@ interface ElectrumUnspent {
   token_data?: unknown;
 }
 
+const BLOCK_HEADER_HEX_LENGTH = 160;
+const HEADER_TIME_BYTE_OFFSET = 68;
+const MEDIAN_TIME_BLOCKS = 11;
+
+/** Median timestamp of a run of raw block headers (hex, 80 bytes each). */
+export function medianHeaderTime(headersHex: string): number {
+  if (headersHex.length === 0 || headersHex.length % BLOCK_HEADER_HEX_LENGTH !== 0) {
+    throw new Error('Block headers have an unexpected length.');
+  }
+  const bytes = hexToBin(headersHex);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const times: number[] = [];
+  for (let offset = HEADER_TIME_BYTE_OFFSET; offset < bytes.length; offset += BLOCK_HEADER_HEX_LENGTH / 2) {
+    times.push(view.getUint32(offset, true));
+  }
+  times.sort((a, b) => a - b);
+  return times[Math.floor(times.length / 2)];
+}
+
 interface ElectrumHistoryItem {
   tx_hash: string;
   height: number;
@@ -153,6 +174,13 @@ export class ElectrumChainClient implements ChainClient {
 
   getBlockHeight(): Promise<number> {
     return this.provider.getBlockHeight();
+  }
+
+  async getMedianTimePast(): Promise<number> {
+    const height = await this.getBlockHeight();
+    const count = Math.min(MEDIAN_TIME_BLOCKS, height + 1);
+    const result = await this.request<{ hex: string }>('blockchain.block.headers', height + 1 - count, count);
+    return medianHeaderTime(result.hex);
   }
 
   sendRawTransaction(transactionHex: string): Promise<string> {

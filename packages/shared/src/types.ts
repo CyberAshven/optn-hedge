@@ -350,3 +350,13 @@ export interface RegisterFundingRequest {
   fundingOutputIndex: number;
   fundingSatoshis: string;
 }
+
+/** Independent check of the start price; `unverified` means no fresh reference was available. */
+export interface PriceGuardStatusDto {
+  enabled: boolean;
+  status: 'agrees' | 'deviates' | 'unverified';
+  referencePriceUsd: number | null;
+  referenceUpdatedAtMs: number | null;
+  maxDeviationBps: number;
+  lastError: string | null;
+}
