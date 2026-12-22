@@ -7,235 +7,170 @@
 //! takes on-chain offers that are at least as good as its own quotes. It holds
 //! no one else's funds: it is just another trader with a key.
 //!
+//! The server only prepares transactions. The bot signs one when the checks of
+//! [`optn_core::checks`] say it is what the bot itself ordered.
+//!
 //! Premium sign convention (same as the engine): a positive premium is paid
 //! by the short side to the long side. A short order's limit is the most it
 //! will pay; a long order's limit is the least it will accept. Quoting the
 //! short at `mid - h` and the long at `mid + h` therefore earns `h` from any
 //! taker who crosses either quote.
 
-pub mod bch;
-pub mod hedge;
 pub mod http;
 
-use bch::{hash160, outpoint_string, p2pkh_cash_address, Key, Transaction};
-use hedge::{check_take, has_terms_of_series, lots_to_take, most_to_pay, OnchainOffer};
-use optn_match::types::{Order, Side};
+use optn_core::address::p2pkh_address;
+use optn_core::checks::{
+    check_matched_contract, check_prepared_funding, check_prepared_take, take_cost_limit, OwnCoins,
+    OwnOrder, TakeCheck,
+};
+use optn_core::crypto::{hash160, Key};
+use optn_core::offer::{sign_coins, Coin};
+use optn_core::offer_series::{OnchainOffer, OnchainOfferStatus, PreparedOfferSpend};
+use optn_core::oracle::{check_signed_price, public_oracles, Oracle, SignedPrice};
+use optn_core::series::{funding_inputs_signing_digest, parse_series_id, Side};
+use optn_core::types::{Contract, ContractStatus, SessionStatus};
+use optn_match::types::Order;
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
-pub const FUNDING_INPUTS_SIGNING_TAG: &str = "OPTN-HEDGE-FUNDING-INPUTS-V1";
-
-fn push_field(msg: &mut Vec<u8>, bytes: &[u8]) {
-    msg.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
-    msg.extend_from_slice(bytes);
-}
-
-/// Same bytes as `fundingInputsSigningDigest` in `packages/shared/src/series.ts`.
-pub fn funding_inputs_signing_digest(
-    contract_address: &str,
-    side: &str,
-    outpoints: &[String],
-    change_address: &str,
-) -> [u8; 32] {
-    let mut msg = FUNDING_INPUTS_SIGNING_TAG.as_bytes().to_vec();
-    push_field(&mut msg, contract_address.as_bytes());
-    push_field(&mut msg, side.as_bytes());
-    push_field(&mut msg, change_address.as_bytes());
-    push_field(&mut msg, outpoints.len().to_string().as_bytes());
-    for outpoint in outpoints {
-        push_field(&mut msg, outpoint.as_bytes());
-    }
-    bch::sha256(&msg)
-}
+/// Oldest price the bot lets an offer it takes start from. The oracle's
+/// signature proves a price is real; the server could still pick an old one.
+const MAX_TAKE_PRICE_AGE_SECONDS: i64 = 300;
 
 /// `(short limit, long limit)` in bps for a quote around `mid`.
 pub fn quote_limits(mid_bps: i32, half_spread_bps: i32) -> (i32, i32) {
     (mid_bps - half_spread_bps, mid_bps + half_spread_bps)
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct Coin {
-    pub txid: String,
-    pub vout: u32,
-    pub satoshis: String,
-}
-
-impl Coin {
-    pub fn outpoint(&self) -> String {
-        format!("{}:{}", self.txid, self.vout)
-    }
-    pub fn sats(&self) -> u64 {
-        self.satoshis.parse().unwrap_or(0)
-    }
-}
-
 /// The smallest coin not in `reserved` that holds at least `required` sats.
 pub fn choose_coin<'a>(
     coins: &'a [Coin],
     reserved: &HashSet<String>,
-    required: u64,
+    required: i128,
 ) -> Option<&'a Coin> {
     coins
         .iter()
-        .filter(|c| c.sats() >= required && !reserved.contains(&c.outpoint()))
-        .min_by_key(|c| (c.sats(), c.outpoint()))
+        .filter(|c| i128::from(c.satoshis) >= required && !reserved.contains(&c.outpoint()))
+        .min_by_key(|c| (c.satoshis, c.outpoint()))
 }
 
+/// An order as the server publishes it, with the trader's signature.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BookOrder {
     pub id: String,
     pub series_id: String,
-    pub side: String,
+    pub side: Side,
+    pub lots: u64,
+    pub limit_premium_bps: i32,
     pub trader_pubkey: String,
     pub funding_outpoints: Vec<String>,
-    pub status: String,
+    pub signature: String,
     #[serde(default)]
     pub filled_lots: u64,
-    #[serde(default)]
-    pub remaining_lots: u64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SideInput {
-    pub txid: String,
-    pub vout: u32,
-    pub satoshis: String,
-    pub locking_bytecode_hex: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SideState {
-    pub inputs: Vec<SideInput>,
-    #[serde(default)]
-    pub signed_transaction_hex: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FundingSession {
-    pub status: String,
-    #[serde(default)]
-    pub short: Option<SideState>,
-    #[serde(default)]
-    pub long: Option<SideState>,
-    #[serde(default)]
-    pub unsigned_transaction_hex: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Contract {
-    pub contract_address: String,
-    pub status: String,
-    pub short_mutual_redeem_public_key: String,
-    pub long_mutual_redeem_public_key: String,
-    #[serde(default)]
-    pub short_order_id: Option<String>,
-    #[serde(default)]
-    pub long_order_id: Option<String>,
-    #[serde(default)]
-    pub funding_session: Option<FundingSession>,
+impl BookOrder {
+    fn signed(&self) -> Order {
+        Order {
+            id: self.id.clone(),
+            series_id: self.series_id.clone(),
+            side: self.side,
+            lots: self.lots,
+            limit_premium_bps: self.limit_premium_bps,
+            trader_pubkey: self.trader_pubkey.clone(),
+            received_at_ms: 0,
+            seq: 0,
+            funding_outpoints: self.funding_outpoints.clone(),
+            signature: self.signature.clone(),
+        }
+    }
 }
 
 /// What the bot must do next for one of its contracts.
-#[derive(Debug, PartialEq, Eq)]
-pub enum FundingAction {
-    SubmitInputs {
-        side: &'static str,
-        order_id: String,
-    },
-    Sign {
-        side: &'static str,
-    },
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FundingAction<'a> {
+    SubmitInputs { side: Side, order_id: &'a str },
+    Sign { side: Side, order_id: &'a str },
     Nothing,
 }
 
-pub fn funding_action(contract: &Contract, my_pubkey: &str) -> FundingAction {
-    if contract.status != "awaiting_funding" {
-        return FundingAction::Nothing;
-    }
-    let (side, order_id) = if contract.short_mutual_redeem_public_key == my_pubkey {
-        ("short", contract.short_order_id.clone())
-    } else if contract.long_mutual_redeem_public_key == my_pubkey {
-        ("long", contract.long_order_id.clone())
-    } else {
+pub fn funding_action<'a>(contract: &'a Contract, my_pubkey: &str) -> FundingAction<'a> {
+    let own = [
+        (Side::Short, &contract.short_order_id),
+        (Side::Long, &contract.long_order_id),
+    ]
+    .into_iter()
+    .find(|(side, _)| contract.public_key(*side) == my_pubkey);
+    let Some((side, Some(order_id))) = own else {
         return FundingAction::Nothing;
     };
+    if contract.status != ContractStatus::AwaitingFunding {
+        return FundingAction::Nothing;
+    }
     let session = contract.funding_session.as_ref();
-    let status = session
-        .map(|s| s.status.as_str())
-        .unwrap_or("collecting_inputs");
-    let mine = session.and_then(|s| {
-        if side == "short" {
-            s.short.as_ref()
-        } else {
-            s.long.as_ref()
+    let mine = session.and_then(|session| session.side(side));
+    match session.map_or(SessionStatus::CollectingInputs, |session| session.status) {
+        SessionStatus::CollectingInputs if mine.is_none() => {
+            FundingAction::SubmitInputs { side, order_id }
         }
-    });
-    match status {
-        "collecting_inputs" if mine.is_none() => match order_id {
-            Some(order_id) => FundingAction::SubmitInputs { side, order_id },
-            None => FundingAction::Nothing,
-        },
-        "collecting_signatures" if mine.is_some_and(|m| m.signed_transaction_hex.is_none()) => {
-            FundingAction::Sign { side }
+        SessionStatus::CollectingSignatures
+            if mine.is_some_and(|mine| mine.signed_transaction_hex.is_none()) =>
+        {
+            FundingAction::Sign { side, order_id }
         }
         _ => FundingAction::Nothing,
     }
 }
 
-/// Signs every input of `unsigned_hex` that spends one of `mine`, after
-/// checking each is locked to the bot's own P2PKH. Returns the signed hex.
-pub fn sign_own_inputs(
-    unsigned_hex: &str,
-    mine: &[SideInput],
-    key: &Key,
-) -> Result<String, String> {
-    let bytes = hex::decode(unsigned_hex).map_err(|e| format!("unsigned tx hex: {e}"))?;
-    let mut tx = Transaction::decode(&bytes).map_err(|e| e.to_string())?;
-    let own_lock = hex::encode(key.p2pkh_locking_bytecode());
-    let mut signed = 0;
-    for index in 0..tx.inputs.len() {
-        let outpoint = outpoint_string(&tx.inputs[index]);
-        let Some(input) = mine
-            .iter()
-            .find(|m| format!("{}:{}", m.txid, m.vout) == outpoint)
-        else {
-            continue;
-        };
-        if input.locking_bytecode_hex != own_lock {
-            return Err(format!("input {outpoint} is not locked to the bot's key"));
-        }
-        let value: u64 = input
-            .satoshis
-            .parse()
-            .map_err(|_| "bad input satoshis".to_string())?;
-        tx.sign_p2pkh_input(index, key, value)
-            .map_err(|e| e.to_string())?;
-        signed += 1;
-    }
-    if signed != mine.len() {
-        return Err(format!(
-            "signed {signed} inputs but committed {}",
-            mine.len()
-        ));
-    }
-    Ok(hex::encode(tx.encode()))
+/// How many lots of `offer` to take, if its premium is at least as good as
+/// the bot's own quotes: `limits` is `(short limit, long limit)`.
+pub fn lots_to_take(
+    offer: &OnchainOffer,
+    my_pubkey: &str,
+    series: &[String],
+    limits: (i32, i32),
+    max_lots: u32,
+    now_seconds: i64,
+) -> Option<i64> {
+    let terms = &offer.terms;
+    let premium_is_good = match terms.side {
+        // The short pays at most its limit; the bot takes the long side and receives it.
+        Side::Short => terms.limit_premium_bps >= i64::from(limits.1),
+        // The long accepts its limit; the bot takes the short side and pays it.
+        Side::Long => terms.limit_premium_bps <= i64::from(limits.0),
+    };
+    let lots = terms.lots.min(i64::from(max_lots));
+    let size_is_allowed = lots > 0 && (lots == terms.lots || lots >= terms.min_fill_lots);
+    (offer.status == OnchainOfferStatus::Open
+        && terms.owner_pubkey != my_pubkey
+        && series.contains(&offer.series_id)
+        && (terms.valid_from..terms.valid_until).contains(&now_seconds)
+        && premium_is_good
+        && size_is_allowed)
+        .then_some(lots)
+}
+
+/// The oracle behind a series. The label comes from the server, the key does not.
+fn oracle_of(series_id: &str) -> Result<Oracle, String> {
+    parse_series_id(series_id)?;
+    public_oracles()
+        .into_iter()
+        .find(|oracle| series_id.starts_with(&format!("{}-", oracle.unit_code)))
+        .ok_or_else(|| format!("no oracle known for {series_id}"))
 }
 
 pub struct Config {
     pub series: Vec<String>,
-    pub lots: u64,
+    pub lots: u32,
     pub mid_bps: i32,
     pub half_spread_bps: i32,
     /// Most lots to take from one on-chain offer at a time; 0 takes none.
-    pub take_lots: u64,
+    pub take_lots: u32,
     /// Highest settlement fee accepted when taking as the short side.
-    pub max_fee_bps: u64,
+    pub max_fee_bps: u32,
     pub address_prefix: String,
 }
 
@@ -247,17 +182,13 @@ pub struct Bot {
     order_counter: u64,
 }
 
-fn side_from(s: &str) -> Side {
-    if s == "long" {
-        Side::Long
-    } else {
-        Side::Short
-    }
+fn read<T: DeserializeOwned>(value: &Value, what: &str) -> Result<T, String> {
+    T::deserialize(value).map_err(|e| format!("{what}: {e}"))
 }
 
 impl Bot {
     pub fn new(api: http::Endpoint, key: Key, config: Config) -> Bot {
-        let address = p2pkh_cash_address(&config.address_prefix, &hash160(&key.public_key));
+        let address = p2pkh_address(&config.address_prefix, &hash160(&key.public_key));
         Bot {
             api,
             key,
@@ -287,8 +218,7 @@ impl Bot {
 
     fn my_open_orders(&self) -> Result<Vec<BookOrder>, String> {
         let value = self.call("GET", "/api/v1/orders?status=open", None)?;
-        let orders: Vec<BookOrder> =
-            serde_json::from_value(value["orders"].clone()).map_err(|e| format!("orders: {e}"))?;
+        let orders: Vec<BookOrder> = read(&value["orders"], "orders")?;
         let me = self.key.public_key_hex();
         Ok(orders
             .into_iter()
@@ -298,137 +228,221 @@ impl Bot {
 
     fn contracts(&self) -> Result<Vec<Contract>, String> {
         let value = self.call("GET", "/api/v1/contracts", None)?;
-        let all = value["contracts"].as_array().cloned().unwrap_or_default();
         // Skip contracts that do not parse (other shapes); only ours matter.
-        Ok(all
+        Ok(value["contracts"]
+            .as_array()
             .into_iter()
-            .filter_map(|c| serde_json::from_value(c).ok())
+            .flatten()
+            .filter_map(|c| Contract::deserialize(c).ok())
             .collect())
     }
 
     /// Commits coins and signs funding for every contract that waits on the bot.
-    pub fn handle_funding(&self) -> Result<Vec<String>, String> {
+    pub fn handle_funding(&self, now_seconds: i64) -> Result<Vec<String>, String> {
         let me = self.key.public_key_hex();
         let mut log = Vec::new();
         for contract in self.contracts()? {
-            match funding_action(&contract, &me) {
-                FundingAction::Nothing => {}
+            let result = match funding_action(&contract, &me) {
+                FundingAction::Nothing => continue,
                 FundingAction::SubmitInputs { side, order_id } => {
-                    let order = self.call("GET", &format!("/api/v1/orders/{order_id}"), None)?;
-                    let outpoints: Vec<String> =
-                        serde_json::from_value(order["order"]["fundingOutpoints"].clone())
-                            .map_err(|e| format!("order outpoints: {e}"))?;
-                    let digest = funding_inputs_signing_digest(
-                        &contract.contract_address,
-                        side,
-                        &outpoints,
-                        &self.address,
-                    );
-                    let signature = hex::encode(self.key.sign_digest_der(&digest));
-                    self.call(
-                        "POST",
-                        &format!(
-                            "/api/v1/contracts/{}/funding/inputs",
-                            contract.contract_address
-                        ),
-                        Some(json!({
-                            "side": side,
-                            "outpoints": outpoints,
-                            "changeAddress": self.address,
-                            "signature": signature,
-                        })),
-                    )?;
-                    log.push(format!(
-                        "committed {side} inputs to {}",
-                        contract.contract_address
-                    ));
+                    self.commit_inputs(&contract, side, order_id, now_seconds)
                 }
-                FundingAction::Sign { side } => {
-                    let session = contract
-                        .funding_session
-                        .as_ref()
-                        .expect("Sign implies a session");
-                    let unsigned = session
-                        .unsigned_transaction_hex
-                        .as_deref()
-                        .ok_or("session has no unsigned transaction")?;
-                    let mine = if side == "short" {
-                        &session.short
-                    } else {
-                        &session.long
-                    };
-                    let mine = mine.as_ref().expect("Sign implies own inputs");
-                    let signed = sign_own_inputs(unsigned, &mine.inputs, &self.key)?;
-                    self.call(
-                        "POST",
-                        &format!(
-                            "/api/v1/contracts/{}/funding/signature",
-                            contract.contract_address
-                        ),
-                        Some(json!({ "side": side, "signedTransactionHex": signed })),
-                    )?;
-                    log.push(format!(
-                        "signed {side} funding for {}",
-                        contract.contract_address
-                    ));
+                FundingAction::Sign { side, order_id } => {
+                    self.sign_funding(&contract, side, order_id, now_seconds)
                 }
-            }
+            };
+            let address = &contract.contract_address;
+            log.push(match result {
+                Ok(done) => format!("{done} {address}"),
+                Err(e) => format!("funding {address} failed: {e}"),
+            });
         }
         Ok(log)
     }
 
+    fn order(&self, order_id: &str) -> Result<BookOrder, String> {
+        let value = self.call("GET", &format!("/api/v1/orders/{order_id}"), None)?;
+        read(&value["order"], "order")
+    }
+
+    fn commit_inputs(
+        &self,
+        contract: &Contract,
+        side: Side,
+        order_id: &str,
+        now_seconds: i64,
+    ) -> Result<String, String> {
+        let order = self.order(order_id)?;
+        let signed = order.signed();
+        let own = OwnOrder::from_signed(&signed, &self.key.public_key_hex())?;
+        let oracle = oracle_of(own.series_id)?;
+        let price = self.current_price(&oracle, now_seconds)?;
+        check_matched_contract(contract, &own, &oracle, price, now_seconds)?;
+        let digest = funding_inputs_signing_digest(
+            &contract.contract_address,
+            side,
+            &order.funding_outpoints,
+            &self.address,
+        );
+        self.call(
+            "POST",
+            &format!(
+                "/api/v1/contracts/{}/funding/inputs",
+                contract.contract_address
+            ),
+            Some(json!({
+                "side": side,
+                "outpoints": order.funding_outpoints,
+                "changeAddress": self.address,
+                "signature": hex::encode(self.key.sign_digest_der(&digest)),
+            })),
+        )?;
+        Ok(format!("committed {} inputs to", side.as_str()))
+    }
+
+    fn sign_funding(
+        &self,
+        contract: &Contract,
+        side: Side,
+        order_id: &str,
+        now_seconds: i64,
+    ) -> Result<String, String> {
+        let session = contract.funding_session.as_ref().ok_or("no session")?;
+        let unsigned = session
+            .unsigned_transaction_hex
+            .as_deref()
+            .ok_or("session has no unsigned transaction")?;
+        let committed = session.side(side).ok_or("the bot committed no coins")?;
+        let order = self.order(order_id)?;
+        let signed_order = order.signed();
+        let own = OwnOrder::from_signed(&signed_order, &self.key.public_key_hex())?;
+        // The order names the coins. Their value may come from the server: a
+        // signature for a wrong value is worthless.
+        let coins = order
+            .funding_outpoints
+            .iter()
+            .map(|outpoint| {
+                let input = committed
+                    .inputs
+                    .iter()
+                    .find(|input| input.outpoint() == *outpoint)
+                    .ok_or_else(|| format!("the session misses the coin {outpoint}"))?;
+                Ok(self.coin(&input.txid, input.vout, input.satoshis))
+            })
+            .collect::<Result<Vec<Coin>, String>>()?;
+        let oracle = oracle_of(own.series_id)?;
+        let checked = check_prepared_funding(
+            contract,
+            unsigned,
+            &own,
+            &OwnCoins {
+                coins: &coins,
+                change_address: &self.address,
+            },
+            &oracle,
+            self.current_price(&oracle, now_seconds)?,
+            now_seconds,
+        )?;
+        let mut transaction = checked.transaction;
+        sign_coins(&mut transaction, &coins, &self.key)?;
+        self.call(
+            "POST",
+            &format!(
+                "/api/v1/contracts/{}/funding/signature",
+                contract.contract_address
+            ),
+            Some(json!({ "side": side, "signedTransactionHex": transaction.encode_hex() })),
+        )?;
+        Ok(format!(
+            "signed {} funding ({} sats) for",
+            side.as_str(),
+            checked.pays
+        ))
+    }
+
+    fn coin(&self, txid: &str, vout: u32, satoshis: i64) -> Coin {
+        Coin {
+            txid: txid.into(),
+            vout,
+            satoshis,
+            locking_bytecode: self.key.p2pkh_locking_bytecode(),
+        }
+    }
+
+    /// The latest price the server has, if the oracle signed it a short while ago.
+    fn current_price(&self, oracle: &Oracle, now_seconds: i64) -> Result<i64, String> {
+        let value = self.call("GET", "/api/v1/oracles", None)?;
+        let tick = value["oracles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|entry| entry["publicKey"] == oracle.public_key.as_str())
+            .map(|entry| &entry["latestTick"])
+            .ok_or("the server has no price of this oracle")?;
+        let signed = SignedPrice {
+            message_hex: read(&tick["rawMessageHex"], "price message")?,
+            signature_hex: read(&tick["signatureHex"], "price signature")?,
+        };
+        Ok(check_signed_price(&signed, &oracle.public_key, now_seconds)?.price)
+    }
+
     fn coins(&self) -> Result<Vec<Coin>, String> {
-        let utxos = self.call(
+        #[derive(Deserialize)]
+        struct Utxo {
+            txid: String,
+            vout: u32,
+            #[serde(with = "optn_core::number::text")]
+            satoshis: i64,
+        }
+        let value = self.call(
             "POST",
             "/api/v1/chain/utxos",
             Some(json!({ "addresses": [self.address] })),
         )?;
-        serde_json::from_value(utxos["utxos"].clone()).map_err(|e| format!("utxos: {e}"))
+        let utxos: Vec<Utxo> = read(&value["utxos"], "utxos")?;
+        Ok(utxos
+            .iter()
+            .map(|utxo| self.coin(&utxo.txid, utxo.vout, utxo.satoshis))
+            .collect())
     }
 
     /// Coins behind the bot's open orders or already committed to a contract.
     fn reserved_coins(&self, open: &[BookOrder]) -> Result<HashSet<String>, String> {
-        let mut reserved: HashSet<String> = HashSet::new();
-        for order in open {
-            reserved.extend(order.funding_outpoints.iter().cloned());
-        }
+        let mut reserved: HashSet<String> = open
+            .iter()
+            .flat_map(|order| order.funding_outpoints.iter().cloned())
+            .collect();
         for contract in self.contracts()? {
-            if contract.status != "awaiting_funding" {
+            if contract.status != ContractStatus::AwaitingFunding {
                 continue;
             }
-            if let Some(session) = &contract.funding_session {
-                for side in [&session.short, &session.long].into_iter().flatten() {
-                    for input in &side.inputs {
-                        reserved.insert(format!("{}:{}", input.txid, input.vout));
-                    }
-                }
-            }
+            let session = contract.funding_session.iter();
+            reserved.extend(
+                session
+                    .flat_map(|session| [&session.short, &session.long])
+                    .flatten()
+                    .flat_map(|side| side.inputs.iter().map(|input| input.outpoint())),
+            );
         }
         Ok(reserved)
     }
 
     /// Takes on-chain offers priced at least as well as the bot's own quotes.
-    pub fn take_offers(&self, now_ms: u64) -> Result<Vec<String>, String> {
+    pub fn take_offers(&self, now_seconds: i64) -> Result<Vec<String>, String> {
         let mut log = Vec::new();
         if self.config.take_lots == 0 {
             return Ok(log);
         }
         let value = self.call("GET", "/api/v1/onchain-offers?status=open", None)?;
-        let offers: Vec<OnchainOffer> = serde_json::from_value(value["offers"].clone())
-            .map_err(|e| format!("on-chain offers: {e}"))?;
+        let offers: Vec<OnchainOffer> = read(&value["offers"], "on-chain offers")?;
         let me = self.key.public_key_hex();
         let limits = quote_limits(self.config.mid_bps, self.config.half_spread_bps);
-        let wanted: Vec<(OnchainOffer, u64)> = offers
+        let wanted: Vec<(OnchainOffer, i64)> = offers
             .into_iter()
             .filter_map(|offer| {
-                let lots = lots_to_take(
-                    &offer,
-                    &me,
-                    &self.config.series,
-                    limits,
-                    self.config.take_lots,
-                    now_ms / 1000,
-                )?;
+                let series = &self.config.series;
+                let most = self.config.take_lots;
+                let lots = lots_to_take(&offer, &me, series, limits, most, now_seconds)?;
                 Some((offer, lots))
             })
             .collect();
@@ -438,24 +452,19 @@ impl Bot {
         let coins = self.coins()?;
         let mut reserved = self.reserved_coins(&self.my_open_orders()?)?;
         for (offer, lots) in wanted {
-            if !has_terms_of_series(&offer.terms, &offer.series_id) {
-                log.push(format!(
-                    "skipped {}: its terms are not those of {}",
-                    offer.id, offer.series_id
-                ));
+            if let Err(e) = offer.terms.validate() {
+                log.push(format!("skipped {}: {e}", offer.id));
                 continue;
             }
             // The lowest accepted price costs the most coins.
             let price = offer.terms.min_start_price;
-            let Some(most) = most_to_pay(&offer.terms, price, lots, self.config.max_fee_bps) else {
-                continue;
-            };
+            let most = take_cost_limit(&offer.terms, price, lots, self.config.max_fee_bps.into());
             let Some(coin) = choose_coin(&coins, &reserved, most) else {
                 log.push(format!("no free coin of {most} sats to take {}", offer.id));
                 continue;
             };
             reserved.insert(coin.outpoint());
-            match self.take_offer(&offer, lots, coin, now_ms / 1000) {
+            match self.take_offer(&offer, lots, coin, now_seconds) {
                 Ok(pays) => log.push(format!(
                     "took {lots} lot(s) of {} at {} bps, paid {pays} sats",
                     offer.id, offer.terms.limit_premium_bps
@@ -469,64 +478,62 @@ impl Bot {
     fn take_offer(
         &self,
         offer: &OnchainOffer,
-        lots: u64,
+        lots: i64,
         coin: &Coin,
-        now_seconds: u64,
-    ) -> Result<u64, String> {
+        now_seconds: i64,
+    ) -> Result<i128, String> {
         let path = format!("/api/v1/onchain-offers/{}", offer.id);
+        let me = self.key.public_key_hex();
         let response = self.call(
             "POST",
             &format!("{path}/take"),
             Some(json!({
-                "takerPubkey": self.key.public_key_hex(),
+                "takerPubkey": me,
                 "lots": lots,
                 "fundingOutpoints": [coin.outpoint()],
                 "changeAddress": self.address,
             })),
         )?;
-        let unsigned = response["prepared"]["unsignedTransactionHex"]
-            .as_str()
-            .ok_or("the server sent no transaction")?;
-        let bytes = hex::decode(unsigned).map_err(|e| format!("unsigned tx hex: {e}"))?;
-        let tx = Transaction::decode(&bytes).map_err(|e| e.to_string())?;
-        let pays = check_take(
-            &tx,
+        let prepared: PreparedOfferSpend = read(&response["prepared"], "prepared take")?;
+        let oracle = oracle_of(&offer.series_id)?;
+        let coins = std::slice::from_ref(coin);
+        let checked = check_prepared_take(&TakeCheck {
             offer,
+            unsigned_transaction_hex: &prepared.unsigned_transaction_hex,
+            taker_public_key: &me,
             lots,
-            &self.key,
-            coin,
-            self.config.max_fee_bps,
+            coins,
+            change_address: &self.address,
+            oracle: &oracle,
+            current_price: self.current_price(&oracle, now_seconds)?,
+            max_fee_bps: self.config.max_fee_bps.into(),
             now_seconds,
-        )?;
-        let mine = SideInput {
-            txid: coin.txid.clone(),
-            vout: coin.vout,
-            satoshis: coin.satoshis.clone(),
-            locking_bytecode_hex: hex::encode(self.key.p2pkh_locking_bytecode()),
-        };
-        let signed = sign_own_inputs(unsigned, &[mine], &self.key)?;
+        })?;
+        let age = now_seconds - checked.plan.start.timestamp;
+        if age > MAX_TAKE_PRICE_AGE_SECONDS {
+            return Err(format!("the start price is {age} seconds old"));
+        }
+        let mut transaction = checked.plan.unsigned.transaction;
+        sign_coins(&mut transaction, coins, &self.key)?;
         self.call(
             "POST",
             &format!("{path}/submit"),
-            Some(json!({ "signedTransactionHex": signed })),
+            Some(json!({ "signedTransactionHex": transaction.encode_hex() })),
         )?;
-        Ok(pays)
+        Ok(checked.taker_pays)
     }
 
     /// Cancels partly filled orders (their coin is going into a contract) and
     /// places any missing quotes.
-    pub fn refresh_quotes(&mut self, now_ms: u64) -> Result<Vec<String>, String> {
+    pub fn refresh_quotes(&mut self, now_ms: i64) -> Result<Vec<String>, String> {
         let mut log = Vec::new();
         let mut open = self.my_open_orders()?;
         for order in open.iter().filter(|o| o.filled_lots > 0) {
-            let signature = hex::encode(
-                self.key
-                    .sign_digest_der(&optn_match::cancel_signing_digest(&order.id)),
-            );
+            let digest = optn_match::cancel_signing_digest(&order.id);
             match self.call(
                 "DELETE",
                 &format!("/api/v1/orders/{}", order.id),
-                Some(json!({ "signature": signature })),
+                Some(json!({ "signature": hex::encode(self.key.sign_digest_der(&digest)) })),
             ) {
                 Ok(_) => log.push(format!("cancelled partly filled {}", order.id)),
                 Err(e) => log.push(format!("cancel {} failed: {e}", order.id)),
@@ -538,74 +545,86 @@ impl Bot {
         let mut reserved = self.reserved_coins(&open)?;
         let (short_limit, long_limit) =
             quote_limits(self.config.mid_bps, self.config.half_spread_bps);
-        let me = self.key.public_key_hex();
         for series in self.config.series.clone() {
-            for (side, limit) in [("short", short_limit), ("long", long_limit)] {
+            for (side, limit) in [(Side::Short, short_limit), (Side::Long, long_limit)] {
                 if open.iter().any(|o| o.series_id == series && o.side == side) {
                     continue;
                 }
+                let name = side.as_str();
+                let lots = self.config.lots;
                 let required = self.call(
                     "GET",
-                    &format!(
-                        "/api/v1/series/{series}/required-funds?side={side}&lots={}&limitPremiumBps={limit}",
-                        self.config.lots
-                    ),
+                    &format!("/api/v1/series/{series}/required-funds?side={name}&lots={lots}&limitPremiumBps={limit}"),
                     None,
                 )?;
-                let required: u64 = required["satoshis"]
+                let required: i128 = required["satoshis"]
                     .as_str()
                     .and_then(|s| s.parse().ok())
-                    .unwrap_or(u64::MAX);
+                    .ok_or("the server did not say what an order needs")?;
                 let Some(coin) = choose_coin(&coins, &reserved, required) else {
                     log.push(format!(
-                        "no free coin of {required} sats for {series} {side}"
+                        "no free coin of {required} sats for {series} {name}"
                     ));
                     continue;
                 };
                 let outpoint = coin.outpoint();
-                self.order_counter += 1;
-                let id = format!("mm.{}.{side}.{now_ms}.{}", &me[2..10], self.order_counter);
-                let order = Order {
-                    id: id.clone(),
-                    series_id: series.clone(),
-                    side: side_from(side),
-                    lots: self.config.lots,
-                    limit_premium_bps: limit,
-                    trader_pubkey: me.clone(),
-                    received_at_ms: 0,
-                    seq: 0,
-                    funding_outpoints: vec![outpoint.clone()],
-                    signature: String::new(),
-                };
-                let signature = hex::encode(
-                    self.key
-                        .sign_digest_der(&optn_match::order_signing_digest(&order)),
-                );
-                match self.call(
-                    "POST",
-                    "/api/v1/orders",
-                    Some(json!({
-                        "id": id,
-                        "seriesId": series,
-                        "side": side,
-                        "lots": self.config.lots,
-                        "limitPremiumBps": limit,
-                        "traderPubkey": me,
-                        "fundingOutpoints": [outpoint],
-                        "signature": signature,
-                    })),
-                ) {
-                    Ok(_) => {
+                match self.place_order(&series, side, limit, &outpoint, now_ms) {
+                    Ok(()) => {
                         reserved.insert(outpoint);
                         log.push(format!(
-                            "quoted {series} {side} {} lot(s) at {limit} bps",
-                            self.config.lots
+                            "quoted {series} {name} {lots} lot(s) at {limit} bps"
                         ));
                     }
-                    Err(e) => log.push(format!("quote {series} {side} failed: {e}")),
+                    Err(e) => log.push(format!("quote {series} {name} failed: {e}")),
                 }
             }
         }
         Ok(log)
+    }
+
+    fn place_order(
+        &mut self,
+        series: &str,
+        side: Side,
+        limit_premium_bps: i32,
+        outpoint: &str,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        let me = self.key.public_key_hex();
+        self.order_counter += 1;
+        let id = format!(
+            "mm.{}.{}.{now_ms}.{}",
+            &me[2..10],
+            side.as_str(),
+            self.order_counter
+        );
+        let order = Order {
+            id,
+            series_id: series.into(),
+            side,
+            lots: self.config.lots.into(),
+            limit_premium_bps,
+            trader_pubkey: me,
+            received_at_ms: 0,
+            seq: 0,
+            funding_outpoints: vec![outpoint.into()],
+            signature: String::new(),
+        };
+        let digest = optn_match::order_signing_digest(&order);
+        self.call(
+            "POST",
+            "/api/v1/orders",
+            Some(json!({
+                "id": order.id,
+                "seriesId": order.series_id,
+                "side": order.side,
+                "lots": order.lots,
+                "limitPremiumBps": order.limit_premium_bps,
+                "traderPubkey": order.trader_pubkey,
+                "fundingOutpoints": order.funding_outpoints,
+                "signature": hex::encode(self.key.sign_digest_der(&digest)),
+            })),
+        )?;
+        Ok(())
     }
 }

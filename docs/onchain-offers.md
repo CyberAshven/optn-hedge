@@ -72,7 +72,7 @@ Positions are fixed, so one output can never satisfy two offers:
 | POST | `/api/v1/onchain-offers/:id/cancel` | Unsigned cancel |
 | POST | `/api/v1/onchain-offers/:id/submit` | Broadcast a signed take or cancel: `{ "signedTransactionHex" }` |
 
-The server only prepares; the signer decides. The web page builds a new offer itself, with `buildOfferTerms` and `buildOfferFundingTransaction`, from a price whose oracle signature it checked with `checkSignedPrice`. Rebuild every other prepared transaction before signing it: `checkPreparedTake` and `checkPreparedCancel` in `packages/shared/src/offerChecks.ts` do this for TypeScript, and `check_take` in `crates/optn-mm/src/hedge.rs` does it for Rust.
+The server only prepares; the signer decides. The web page builds a new offer itself, with `buildOfferTerms` and `buildOfferFundingTransaction`, from a price whose oracle signature it checked with `checkSignedPrice`. Rebuild every other prepared transaction before signing it: `checkPreparedTake` and `checkPreparedCancel` in `packages/shared/src/offerChecks.ts` do this for TypeScript, and `check_prepared_take` and `check_prepared_cancel` in `crates/optn-core/src/checks.rs` do it for Rust.
 
 A taker must check the oracle signature on the start price as well. The covenant checks it too, but a taker cannot see that the other input really is an offer: a server could invent an offer and a price, and the taker's signature would still be valid. The web page and the market maker refuse a price without a valid signature, an old price, and anything that differs from what they asked for.
 

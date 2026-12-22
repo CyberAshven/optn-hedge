@@ -1,6 +1,6 @@
-// Regenerates vectors.json from libauth (the library the server uses), so the
-// Rust bot is checked byte for byte against it. Test keys only.
-//   npx tsx crates/optn-mm/tests/vectors/generate.mts
+// Regenerates keys.json from libauth (the library the server uses), so the
+// Rust core is checked byte for byte against it. Test keys only.
+//   node --import tsx crates/optn-core/tests/vectors/generate-keys.mts
 import fs from 'node:fs';
 import {
   binToHex,
@@ -87,5 +87,5 @@ const vectors = {
   signedTxHex: binToHex(encodeTransaction(signed)),
   funding: { ...fundingArgs, digestHex: binToHex(fundingInputsSigningDigest(fundingArgs)) },
 };
-fs.writeFileSync(new URL('./vectors.json', import.meta.url), `${JSON.stringify(vectors, null, 2)}\n`);
-console.log('wrote vectors.json');
+fs.writeFileSync(new URL('./keys.json', import.meta.url), `${JSON.stringify(vectors, null, 2)}\n`);
+console.log('wrote keys.json');

@@ -19,7 +19,7 @@
 //! - `MM_POLL_SECONDS`     funding check interval (default 5)
 //! - `MM_REQUOTE_SECONDS`  quote refresh interval (default 30)
 
-use optn_mm::bch::Key;
+use optn_core::crypto::Key;
 use optn_mm::http::Endpoint;
 use optn_mm::{Bot, Config};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -53,10 +53,10 @@ fn load_key() -> Result<Key, String> {
     Key::from_wif(&wif).map_err(|e| e.to_string())
 }
 
-fn now_ms() -> u64 {
+fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
+        .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
 }
 
@@ -79,7 +79,7 @@ fn run() -> Result<(), String> {
             ))
         }
     };
-    let lots = env_num("MM_LOTS", 1u64)?;
+    let lots = env_num("MM_LOTS", 1u32)?;
     let config = Config {
         series: env_or("MM_SERIES", "USD-HEDGE-1D,USD-LONG_2X-1D")
             .split(',')
@@ -90,7 +90,7 @@ fn run() -> Result<(), String> {
         mid_bps: env_num("MM_MID_BPS", 0i32)?,
         half_spread_bps: env_num("MM_HALF_SPREAD_BPS", 25i32)?,
         take_lots: env_num("MM_TAKE_LOTS", lots)?,
-        max_fee_bps: env_num("MM_MAX_FEE_BPS", 100u64)?,
+        max_fee_bps: env_num("MM_MAX_FEE_BPS", 100u32)?,
         address_prefix: address_prefix.to_string(),
     };
     if config.lots == 0 || config.half_spread_bps < 0 {
@@ -107,9 +107,9 @@ fn run() -> Result<(), String> {
             Ok(())
         }
         "once" => {
-            print_log(bot.handle_funding());
+            print_log(bot.handle_funding(now_ms() / 1000));
             print_log(bot.refresh_quotes(now_ms()));
-            print_log(bot.take_offers(now_ms()));
+            print_log(bot.take_offers(now_ms() / 1000));
             Ok(())
         }
         "run" => {
@@ -121,10 +121,10 @@ fn run() -> Result<(), String> {
             );
             let mut last_quote: Option<Instant> = None;
             loop {
-                print_log(bot.handle_funding());
+                print_log(bot.handle_funding(now_ms() / 1000));
                 if last_quote.is_none_or(|t| t.elapsed() >= requote) {
                     print_log(bot.refresh_quotes(now_ms()));
-                    print_log(bot.take_offers(now_ms()));
+                    print_log(bot.take_offers(now_ms() / 1000));
                     last_quote = Some(Instant::now());
                 }
                 std::thread::sleep(poll);
