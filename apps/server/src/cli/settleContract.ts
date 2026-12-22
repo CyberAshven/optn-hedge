@@ -92,9 +92,12 @@ async function main(): Promise<void> {
     ),
     chain: new ElectrumChainClient(provider),
     autoBroadcast: options.broadcast,
+    scanPageSize: 500,
   });
 
-  const result = await watcher.checkContract(input.contractAddress);
+  const result = await watcher.checkUntilCaughtUp(input.contractAddress, (contract) => {
+    console.error(`Read price messages up to sequence ${contract.settlementScanSequence}.`);
+  });
   console.log(
     JSON.stringify(
       {

@@ -7,7 +7,7 @@ import type { OracleService } from './oracleService.js';
 import { parsePriceMessageHex } from './priceMessage.js';
 import { scanForSettlement, type SettlementScanResult } from './settlementScanner.js';
 
-const SCAN_PAGE_SIZE = 50;
+const DEFAULT_SCAN_PAGE_SIZE = 50;
 const MAX_SCAN_PAGES_PER_CHECK = 20;
 const DEFAULT_FUNDING_WATCH_MS = 24 * 60 * 60 * 1000;
 
@@ -21,6 +21,8 @@ export interface SettlementWatcherOptions {
   autoBroadcast?: boolean;
   /** How long an unfunded contract keeps being polled for its funding tx. */
   fundingWatchMs?: number;
+  /** Price messages asked from the relay at once. */
+  scanPageSize?: number;
   onContractUpdated?: (contract: MatchedContract) => void;
   now?: () => number;
 }
@@ -32,6 +34,7 @@ export class SettlementWatcher {
   private readonly chain: ChainClient | null;
   private readonly autoBroadcast: boolean;
   private readonly fundingWatchMs: number;
+  private readonly scanPageSize: number;
   private readonly onContractUpdated?: (contract: MatchedContract) => void;
   private readonly now: () => number;
   private readonly inFlight = new Set<string>();
@@ -45,6 +48,7 @@ export class SettlementWatcher {
     this.chain = args.chain ?? null;
     this.autoBroadcast = args.autoBroadcast ?? false;
     this.fundingWatchMs = args.fundingWatchMs ?? DEFAULT_FUNDING_WATCH_MS;
+    this.scanPageSize = args.scanPageSize ?? DEFAULT_SCAN_PAGE_SIZE;
     this.onContractUpdated = args.onContractUpdated;
     this.now = args.now ?? Date.now;
   }
@@ -158,13 +162,13 @@ export class SettlementWatcher {
       const messages = await this.oracleService.getPriceMessagesFrom(
         contract.oraclePublicKey,
         cursor,
-        SCAN_PAGE_SIZE,
+        this.scanPageSize,
       );
       const result = scanForSettlement(window, messages, cursor);
       if (result.kind !== 'none') return result;
       const advanced = result.nextCursorSequence > cursor;
       cursor = result.nextCursorSequence;
-      if (!advanced || messages.length < SCAN_PAGE_SIZE) break;
+      if (!advanced || messages.length < this.scanPageSize) break;
     }
     return { kind: 'none', nextCursorSequence: cursor };
   }
@@ -206,6 +210,24 @@ export class SettlementWatcher {
       }
       return saved;
     });
+  }
+
+  /**
+   * Repeats `checkContract` until the contract settles or every price message the relay has was read.
+   * One check reads a limited number of messages, which is less than a day of prices.
+   */
+  async checkUntilCaughtUp(
+    contractAddress: string,
+    onProgress?: (contract: MatchedContract) => void,
+  ): Promise<MatchedContract> {
+    let contract = await this.checkContract(contractAddress);
+    let cursor: number | undefined;
+    while (contract.status === 'funded' && contract.settlementScanSequence !== cursor) {
+      cursor = contract.settlementScanSequence;
+      onProgress?.(contract);
+      contract = await this.checkContract(contractAddress);
+    }
+    return contract;
   }
 
   /**

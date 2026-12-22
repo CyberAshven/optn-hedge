@@ -316,6 +316,61 @@ describe('SettlementWatcher (Phase 1)', () => {
     );
   }, 20_000);
 
+  it('reads on until it reaches a maturity more than one check away', async () => {
+    const fx = await createContractFixture(86_400);
+    const chain = new FakeChain();
+    const funding = buildFundingTransaction(fx.contract);
+    const expected = expectedContractOutputSatoshis(fx.contract);
+    chain.transactions.set(funding.txid, funding.hex);
+    chain.utxos.set(fx.contract.contractAddress, [
+      { txid: funding.txid, vout: 0, satoshis: expected, height: 900_000 },
+    ]);
+    // One message a minute for a day is 1,440; pages of 10 with 20 pages per check read 200 at a time.
+    let previous = fx.startMessage;
+    for (let minute = 1; minute <= 1_440; minute += 1) {
+      const next = await signPriceMessage(fx.oracle.wif, fx.startMessage.timestamp + minute * 60, 100 + minute, 40_000);
+      seedMessage(fx.oracleService, fx.oracle.publicKeyHex, next, previous);
+      previous = next;
+    }
+    const watcher = new SettlementWatcher({
+      store: fx.store,
+      oracleService: fx.oracleService,
+      anyhedgeService: fx.anyhedgeService,
+      chain,
+      autoBroadcast: true,
+      scanPageSize: 10,
+    });
+    expect((await watcher.checkContract(fx.contract.contractAddress)).status).toBe('funded');
+
+    let steps = 0;
+    const settled = await watcher.checkUntilCaughtUp(fx.contract.contractAddress, () => {
+      steps += 1;
+    });
+    expect(steps).toBeGreaterThan(3);
+    expect(settled.status).toBe('settled');
+    expect(settled.settlementType).toBe('maturation');
+  }, 60_000);
+
+  it('stops when the relay has no more prices and the contract is still running', async () => {
+    const fx = await createContractFixture(86_400);
+    const chain = new FakeChain();
+    const funding = buildFundingTransaction(fx.contract);
+    chain.transactions.set(funding.txid, funding.hex);
+    chain.utxos.set(fx.contract.contractAddress, [
+      { txid: funding.txid, vout: 0, satoshis: expectedContractOutputSatoshis(fx.contract), height: 0 },
+    ]);
+    const watcher = new SettlementWatcher({
+      store: fx.store,
+      oracleService: fx.oracleService,
+      anyhedgeService: fx.anyhedgeService,
+      chain,
+      autoBroadcast: true,
+    });
+    const pending = await watcher.checkUntilCaughtUp(fx.contract.contractAddress);
+    expect(pending.status).toBe('funded');
+    expect(fx.provider.sent.size).toBe(0);
+  }, 20_000);
+
   it('leaves a ready contract unbroadcast when auto-broadcast is off', async () => {
     const fx = await createContractFixture();
     const chain = new FakeChain();

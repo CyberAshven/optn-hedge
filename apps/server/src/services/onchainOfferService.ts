@@ -421,6 +421,9 @@ export class OnchainOfferService {
     const tick = await this.freshTick(oracle);
     const verdict = this.options.priceGuard.check(oracle.unitCode, tick.humanPrice);
     if (!verdict.ok) throw new Error(`New contracts are paused: ${verdict.reason}.`);
+    if (tick.messageTimestamp < terms.validFrom) {
+      throw new Error('This offer is newer than the latest signed price. Try again in about a minute.');
+    }
     const startPrice = BigInt(tick.priceValue);
     const coin = this.coinOf(offer);
     const rejection = fillRejection(terms, parseStartMessage(tick.rawMessageHex), request.lots, coin.satoshis);
