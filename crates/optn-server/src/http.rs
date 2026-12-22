@@ -1,0 +1,70 @@
+//! Outgoing HTTP: oracle relays and the Chainlink JSON-RPC nodes.
+
+use optn_core::{Error, Result};
+use std::sync::Arc;
+use std::time::Duration;
+use ureq::tls::{TlsConfig, TlsProvider};
+
+const TIMEOUT: Duration = Duration::from_secs(5);
+/// A page of 50 signed prices is about 20 kB.
+const MAX_BODY_BYTES: u64 = 4 * 1024 * 1024;
+
+#[cfg(test)]
+pub type FakeHttp = Arc<dyn Fn(&str, Option<&str>) -> Result<String> + Send + Sync>;
+
+#[derive(Clone)]
+pub enum Http {
+    Real(ureq::Agent),
+    #[cfg(test)]
+    Fake(FakeHttp),
+}
+
+impl Http {
+    pub fn new() -> Http {
+        let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
+        let tls = TlsConfig::builder()
+            .provider(TlsProvider::Rustls)
+            .unversioned_rustls_crypto_provider(provider)
+            .build();
+        let config = ureq::Agent::config_builder()
+            .tls_config(tls)
+            .timeout_global(Some(TIMEOUT))
+            .user_agent("optn-hedge")
+            .build();
+        Http::Real(config.into())
+    }
+
+    /// Fetches `url`, with a POST when there is a JSON body. An answer that is
+    /// not 2xx is an error.
+    pub async fn fetch(&self, url: String, json_body: Option<String>) -> Result<String> {
+        let http = self.clone();
+        tokio::task::spawn_blocking(move || http.fetch_blocking(&url, json_body.as_deref()))
+            .await
+            .unwrap_or_else(|error| Err(Error::new(format!("Request failed: {error}"))))
+    }
+
+    fn fetch_blocking(&self, url: &str, json_body: Option<&str>) -> Result<String> {
+        let agent = match self {
+            Http::Real(agent) => agent,
+            #[cfg(test)]
+            Http::Fake(answer) => return answer(url, json_body),
+        };
+        let response = match json_body {
+            Some(body) => agent
+                .post(url)
+                .header("Content-Type", "application/json")
+                .send(body),
+            None => agent.get(url).call(),
+        };
+        response
+            .and_then(|mut response| {
+                let body = response.body_mut().with_config().limit(MAX_BODY_BYTES);
+                body.read_to_string()
+            })
+            .map_err(|error| {
+                // The address without its query, which can be long.
+                let host = url.split('?').next().unwrap_or(url);
+                Error::new(format!("{host}: {error}"))
+            })
+    }
+}

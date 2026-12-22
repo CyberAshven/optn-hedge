@@ -1,0 +1,150 @@
+//! What every part of the server shares. The parts themselves are further
+//! `impl App` blocks, one file each.
+
+use crate::chain::{Chain, Electrum};
+use crate::config::Config;
+use crate::guard::PriceGuard;
+use crate::http::Http;
+use crate::prices::Prices;
+use crate::public_json::to_public;
+use crate::store::Store;
+use axum::extract::ws::Utf8Bytes;
+use optn_core::oracle::catalog_with;
+use optn_core::types::Contract;
+use optn_core::{Error, Result};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, Weak};
+use tokio::sync::{broadcast, OwnedMutexGuard};
+
+/// Milliseconds since 1970.
+pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+pub fn system_clock() -> Clock {
+    Arc::new(|| {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        now.expect("the clock is after 1970").as_millis() as i64
+    })
+}
+
+/// Messages a slow WebSocket client may lag behind before it is dropped.
+const EVENT_BACKLOG: usize = 1_024;
+
+pub struct App {
+    pub config: Config,
+    pub store: Store,
+    /// `None` without chain access (development only).
+    pub chain: Option<Chain>,
+    pub prices: Prices,
+    pub guard: PriceGuard,
+    pub events: broadcast::Sender<Utf8Bytes>,
+    pub locks: Locks,
+    clock: Clock,
+}
+
+impl App {
+    pub fn new(config: Config) -> Result<App> {
+        let store = Store::open(&config.data_dir)?;
+        let chain = config
+            .electrum_servers
+            .clone()
+            .map(|servers| Chain::Electrum(Electrum::new(servers)));
+        App::with(config, store, chain, Http::new(), system_clock())
+    }
+
+    pub fn with(
+        config: Config,
+        store: Store,
+        chain: Option<Chain>,
+        http: Http,
+        clock: Clock,
+    ) -> Result<App> {
+        let catalog = catalog_with(&config.own_oracle_keys, config.own_oracle_ending)?;
+        Ok(App {
+            store,
+            chain,
+            prices: Prices::new(
+                http.clone(),
+                config.primary_relay_url.clone(),
+                config.backup_relay_url.clone(),
+                config.fallback_relay_url.clone(),
+                catalog,
+                clock.clone(),
+            ),
+            guard: PriceGuard::new(
+                http,
+                config.chainlink_rpc_urls.clone(),
+                config.guard_max_deviation_bps,
+            ),
+            events: broadcast::channel(EVENT_BACKLOG).0,
+            locks: Locks::default(),
+            clock,
+            config,
+        })
+    }
+
+    pub fn now_ms(&self) -> i64 {
+        (self.clock)()
+    }
+
+    pub fn now_seconds(&self) -> i64 {
+        self.now_ms().div_euclid(1_000)
+    }
+
+    pub fn chain(&self) -> Result<&Chain> {
+        self.chain
+            .as_ref()
+            .ok_or_else(|| Error::new("Chain access is disabled."))
+    }
+
+    pub fn contract(&self, address: &str) -> Result<Contract> {
+        let contract = self.store.contract(address.trim());
+        contract
+            .map(|contract| (*contract).clone())
+            .ok_or_else(|| Error::new(format!("Contract not found: {address}")))
+    }
+
+    /// Sends an event to every connected page.
+    pub fn publish(&self, event: Value) {
+        if self.events.receiver_count() > 0 {
+            // Fails only when the last client just left.
+            let _ = self.events.send(to_public(&event).to_string().into());
+        }
+    }
+
+    /// Stores the contract and tells the connected pages.
+    pub fn update_contract(&self, contract: Contract) -> Result<Contract> {
+        self.store.save_contract(contract.clone())?;
+        self.publish(json!({"type": "contract_updated", "contract": contract}));
+        Ok(contract)
+    }
+}
+
+/// One lock per contract address or offer, so that work on one thing never
+/// runs twice at the same time.
+#[derive(Default)]
+pub struct Locks {
+    by_name: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
+}
+
+impl Locks {
+    fn named(&self, name: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.by_name.lock().unwrap();
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        if let Some(lock) = locks.get(name).and_then(Weak::upgrade) {
+            return lock;
+        }
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(name.to_string(), Arc::downgrade(&lock));
+        lock
+    }
+
+    pub async fn lock(&self, name: &str) -> OwnedMutexGuard<()> {
+        self.named(name).lock_owned().await
+    }
+
+    /// `None` while somebody else holds it.
+    pub fn try_lock(&self, name: &str) -> Option<OwnedMutexGuard<()>> {
+        self.named(name).try_lock_owned().ok()
+    }
+}
