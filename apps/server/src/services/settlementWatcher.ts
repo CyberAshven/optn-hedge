@@ -2,7 +2,7 @@ import type { MatchedContract } from '@optn-hedge/shared';
 import type { StateStore } from '../store.js';
 import type { AnyHedgeService } from './anyhedgeService.js';
 import type { ChainClient } from './chainClient.js';
-import { findOtherCoin, settleCoin, spendsCoin } from './contractCoins.js';
+import { findOtherCoin, moveToCoin, settleCoin, spendsCoin } from './contractCoins.js';
 import { expectedContractOutputSatoshis, verifyFundingTransaction } from './fundingVerifier.js';
 import type { OracleService } from './oracleService.js';
 import { parsePriceMessageHex } from './priceMessage.js';
@@ -11,6 +11,8 @@ import { scanForSettlement, type SettlementScanResult } from './settlementScanne
 const DEFAULT_SCAN_PAGE_SIZE = 50;
 const MAX_SCAN_PAGES_PER_CHECK = 20;
 const DEFAULT_FUNDING_WATCH_MS = 24 * 60 * 60 * 1000;
+/** How long a settled contract is still checked for a second coin at its address. */
+const SETTLED_WATCH_MS = 24 * 60 * 60 * 1000;
 
 export interface SettlementWatcherOptions {
   store: StateStore;
@@ -189,6 +191,10 @@ export class SettlementWatcher {
       if (contract.status === 'awaiting_funding' && this.chain) {
         contract = await this.verifyFunding(address);
       }
+      if (contract.status === 'settled') {
+        const other = this.chain && (await findOtherCoin(this.chain, contract));
+        if (other) contract = await this.save(moveToCoin(contract, other));
+      }
       if (contract.status !== 'funded' && contract.status !== 'settlement_ready') {
         return contract;
       }
@@ -217,19 +223,25 @@ export class SettlementWatcher {
   }
 
   /**
-   * Repeats `checkContract` until the contract settles or every price message the relay has was read.
-   * One check reads a limited number of messages, which is less than a day of prices.
+   * Repeats `checkContract` until every coin of the contract settled or every price message the relay has was
+   * read. One check reads a limited number of messages, which is less than a day of prices.
    */
   async checkUntilCaughtUp(
     contractAddress: string,
     onProgress?: (contract: MatchedContract) => void,
   ): Promise<MatchedContract> {
     let contract = await this.checkContract(contractAddress);
-    let cursor: number | undefined;
-    while (contract.status === 'funded' && contract.settlementScanSequence !== cursor) {
-      cursor = contract.settlementScanSequence;
-      onProgress?.(contract);
+    while (contract.status === 'funded' || contract.status === 'settled') {
+      const { status, settlementScanSequence, fundingTxId } = contract;
+      if (status === 'funded') onProgress?.(contract);
       contract = await this.checkContract(contractAddress);
+      if (
+        contract.status === status &&
+        contract.settlementScanSequence === settlementScanSequence &&
+        contract.fundingTxId === fundingTxId
+      ) {
+        break;
+      }
     }
     return contract;
   }
@@ -290,7 +302,7 @@ export class SettlementWatcher {
       settlementType: contract.mutualClose?.txId === spendingTxId ? ('mutual' as const) : ('external' as const),
       settledAtMs: this.now(),
     };
-    return this.save(settleCoin(contract, settlement, this.chain && (await findOtherCoin(this.chain, contract))));
+    return this.save(settleCoin(contract, settlement));
   }
 
   private async broadcastSettlement(contract: MatchedContract): Promise<MatchedContract> {
@@ -305,14 +317,13 @@ export class SettlementWatcher {
         return this.markSettledExternally(contract, spender);
       }
 
-      const next = this.chain && (await findOtherCoin(this.chain, contract));
       const payout = await this.anyhedgeService.settleContract(contract, evaluation);
       const settlement = {
         settlementTxId: payout.settlementTransactionHash.toLowerCase(),
         settlementType: evaluation.reason,
         settledAtMs: this.now(),
       };
-      return this.save(settleCoin(contract, settlement, next));
+      return this.save(settleCoin(contract, settlement));
     } catch (error) {
       return this.save({
         ...contract,
@@ -324,6 +335,9 @@ export class SettlementWatcher {
   private isWatched(contract: MatchedContract): boolean {
     if (contract.status === 'funded' || contract.status === 'settlement_ready') {
       return true;
+    }
+    if (contract.status === 'settled') {
+      return this.chain !== null && this.now() - (contract.settledAtMs ?? 0) < SETTLED_WATCH_MS;
     }
     return (
       contract.status === 'awaiting_funding' &&

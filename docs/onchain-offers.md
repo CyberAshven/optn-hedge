@@ -18,7 +18,7 @@ The contract is [contracts/offer.template.cash](../contracts/offer.template.cash
 
 BCH script cannot tell whether a signed price is the latest one. A filler may use any price signed inside the window that is inside the range, so an offer behaves like a limit order: expect to be filled at the edge of the range when the price moves. Post short windows and narrow ranges.
 
-A filler can also wait. If the price passes through your range and later reaches your liquidation price, a fill at the older price opens a contract that is liquidated at once, and you lose the collateral. This is why the book limits how long an offer may rest: half the contract's duration at most, and 1 day on the long side of a 4x long, 3 days where the liquidation price is up to 100% away, and 7 days elsewhere (`maxOfferWindowSeconds`). The covenant itself only knows the window in the offer. A later version of the covenant could rule this out by not letting liquidation start until some time after the start price.
+A filler can also wait. If the price passes through your range and later reaches your liquidation price, a fill at the older price opens a contract that is liquidated at once, and you lose the collateral. This is why this server's book only lists offers that rest for a limited time: half the contract's duration at most, and 1 day on the long side of a 4x long, 3 days where the liquidation price is up to 100% away, and 7 days elsewhere (`maxOfferWindowSeconds`). The covenant itself only knows the window in the offer. A later version of the covenant could rule this out by not letting liquidation start until some time after the start price.
 
 This server only fills offers at the latest signed price, checked against Chainlink.
 

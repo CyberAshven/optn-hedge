@@ -522,11 +522,13 @@ describe('SettlementWatcher (Phase 1)', () => {
     chain.transactions.set(first.txid, first.hex);
     const address = fx.contract.contractAddress;
     chain.utxos.set(address, [{ txid: first.txid, vout: 0, satoshis, height: 0 }]);
+    let clockMs = 1_000_000;
     const watcher = new SettlementWatcher({
       store: fx.store,
       oracleService: fx.oracleService,
       anyhedgeService: fx.anyhedgeService,
       chain,
+      now: () => clockMs,
     });
     await watcher.checkContract(address);
 
@@ -537,13 +539,16 @@ describe('SettlementWatcher (Phase 1)', () => {
       chain.utxos.set(address, (chain.utxos.get(address) ?? []).filter((coin) => coin.txid !== txid));
       return spending.txid;
     };
+    const firstSettlement = spend(first.txid);
+    expect(await watcher.checkContract(address)).toMatchObject({ status: 'settled', settlementTxId: firstSettlement });
+    // The second coin only shows up while the first one is being paid out.
     chain.utxos.get(address)!.push(
       { txid: '01'.repeat(32), vout: 0, satoshis: satoshis - 1n, height: 0 },
       { txid: '02'.repeat(32), vout: 0, satoshis, height: 0, hasToken: true },
       { txid: second, vout: 0, satoshis, height: 0 },
     );
-    const firstSettlement = spend(first.txid);
-    expect(await watcher.checkContract(address)).toMatchObject({
+    expect(await watcher.pollOnce()).toBe(1);
+    expect(fx.store.getContract(address)).toMatchObject({
       status: 'funded',
       fundingTxId: second,
       earlierSettlements: [{ fundingTxId: first.txid, settlementTxId: firstSettlement, settlementType: 'external' }],
@@ -554,6 +559,10 @@ describe('SettlementWatcher (Phase 1)', () => {
       fundingTxId: second,
       settlementTxId: secondSettlement,
     });
+    clockMs += 24 * 60 * 60 * 1000 - 1;
+    expect(await watcher.pollOnce()).toBe(1);
+    clockMs += 1;
+    expect(await watcher.pollOnce()).toBe(0);
   });
 
   it('stops polling an unfunded contract after the funding watch window', async () => {

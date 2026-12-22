@@ -19,6 +19,7 @@ import {
   addressToLocking,
   buildOfferFundingTransaction,
   buildOfferTerms,
+  maxOfferWindowSeconds,
   checkPreparedCancel,
   checkPreparedTake,
   checkSignedPrice,
@@ -298,6 +299,16 @@ describe('posting on-chain offers', () => {
     await expect(post({ minStartPrice: 10_000, maxStartPrice: 20_000 })).resolves.toMatchObject({ status: 'open' });
   });
 
+  it('refuses offers that rest longer than is safe for their owner', async () => {
+    const fx = await createFixture();
+    const { terms } = await fx.post(fx.shorty, 'long', 10, 20);
+    const longest = maxOfferWindowSeconds(terms, 'long');
+    const post = (seconds: number) =>
+      postChanged(fx, fx.third, terms, { refundTime: terms.validFrom + seconds });
+    await expect(post(longest + 1)).rejects.toThrow(`at most ${longest} seconds`);
+    await expect(post(longest)).resolves.toMatchObject({ status: 'open' });
+  });
+
   it('lists the offers best for a taker first, then the oldest', async () => {
     const fx = await createFixture();
     const premiums = (side: 'short' | 'long') =>
@@ -308,6 +319,20 @@ describe('posting on-chain offers', () => {
     expect(premiums('long')).toEqual([25, 30, 40]);
     const later = await fx.post(fx.shorty, 'short', 1, 20);
     expect(fx.service.list().filter((offer) => offer.terms.limitPremiumBps === 20).at(-1)?.id).toBe(later.id);
+  });
+
+  it('lists offers out of reach of the current price last, however good they look', async () => {
+    const fx = await createFixture();
+    const normal = await fx.post(fx.shorty, 'short', 1, 5);
+    const edge = { minStartPrice: 39_000, maxStartPrice: 40_000 };
+    const reachable = await postChanged(fx, fx.third, normal.terms, { ...edge, limitPremiumBps: 100 });
+    const outOfReach = await postChanged(fx, fx.third, normal.terms, {
+      ...edge,
+      maxStartPrice: 39_999,
+      limitPremiumBps: 200,
+    });
+    expect(fx.service.list().map((offer) => offer.id)).toEqual([reachable.id, normal.id, outOfReach.id]);
+    expect(fx.service.list({ limit: 2 }).map((offer) => offer.id)).toEqual([reachable.id, normal.id]);
   });
 });
 
@@ -432,6 +457,52 @@ describe('matching on-chain offers', () => {
     expect(await fx.service.matchOffers()).toBe(1);
     expect(fx.service.get(gone.id)?.status).toBe('cancelled');
     expect(fx.service.get(good.id)?.status).toBe('filled');
+    expect(fx.service.get(long.id)?.status).toBe('filled');
+  });
+
+  it('leaves out only the offer whose funding vanished, at this price and the next ones', async () => {
+    const fx = await createFixture();
+    const gone = await fx.post(fx.shorty, 'short', 100, 50, { minFillLots: 1 });
+    const pairs = [];
+    for (const byte of [50, 60, 70]) {
+      pairs.push(await fx.post(makeTestIdentity(byte), 'short', 5, 20));
+      pairs.push(await fx.post(makeTestIdentity(byte + 1), 'long', 5, 10));
+    }
+    fx.chain.utxos.delete(gone.address);
+    fx.chain.history.delete(gone.address);
+    await fx.nextPrice();
+    expect(await fx.service.matchOffers()).toBe(3);
+    for (const { id } of pairs) expect(fx.service.get(id)?.status).toBe('filled');
+    expect(fx.service.get(gone.id)?.status).toBe('open');
+
+    const late = [await fx.post(fx.third, 'short', 5, 20), await fx.post(fx.longy, 'long', 5, 10)];
+    await fx.nextPrice();
+    expect(await fx.service.matchOffers()).toBe(1);
+    for (const { id } of late) expect(fx.service.get(id)?.status).toBe('filled');
+  });
+
+  it('fills the smaller counterparties too when a large offer was cancelled somewhere else', async () => {
+    const fx = await createFixture();
+    const gone = await fx.post(fx.shorty, 'short', 100, 50, { minFillLots: 1 });
+    const longs = [await fx.post(fx.longy, 'long', 5, 10), await fx.post(fx.third, 'long', 4, 10)];
+    await fx.post(makeTestIdentity(44), 'short', 9, 20, { minFillLots: 1 });
+    const cancel = fx.service.prepareCancel(gone.id);
+    await fx.chain.sendRawTransaction(walletSignCancel(cancel.walletConnectRequest, fx.shorty.wif));
+    await fx.nextPrice();
+    expect(await fx.service.matchOffers()).toBe(2);
+    for (const { id } of longs) expect(fx.service.get(id)?.status).toBe('filled');
+  });
+
+  it('is not stopped by many strict offers that no counterparty is large enough for', async () => {
+    const fx = await createFixture();
+    for (let i = 0; i < 20; i += 1) await fx.post(fx.third, 'short', 21, 50, { minFillLots: 21 });
+    // Large enough, but it belongs to the same owner, so it never fills them.
+    await fx.post(fx.third, 'long', 21, 5, { minFillLots: 21 });
+    const short = await fx.post(fx.shorty, 'short', 20, 20);
+    const long = await fx.post(fx.longy, 'long', 20, 10);
+    await fx.nextPrice();
+    expect(await fx.service.matchOffers()).toBe(1);
+    expect(fx.service.get(short.id)?.status).toBe('filled');
     expect(fx.service.get(long.id)?.status).toBe('filled');
   });
 

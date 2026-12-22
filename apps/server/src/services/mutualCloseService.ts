@@ -9,7 +9,7 @@ import { hexToBin } from '@bitauth/libauth';
 import type { StateStore } from '../store.js';
 import type { AnyHedgeService } from './anyhedgeService.js';
 import type { ChainClient } from './chainClient.js';
-import { findOtherCoin, settleCoin } from './contractCoins.js';
+import { settleCoin } from './contractCoins.js';
 import {
   assembleMutualClose,
   extractWalletSignature,
@@ -230,14 +230,13 @@ export class MutualCloseService {
         return this.save({ ...contract, mutualClose: { ...state, status: 'failed', error: message } });
       }
       try {
-        const next = await findOtherCoin(this.chain, contract);
         const txId = (await this.chain.sendRawTransaction(transactionHex)).toLowerCase();
         const closed: MatchedContract = {
           ...contract,
           mutualClose: { ...state, status: 'broadcast', txId, error: undefined },
         };
         const settlement = { settlementTxId: txId, settlementType: 'mutual' as const, settledAtMs: this.now() };
-        return this.save(settleCoin(closed, settlement, next));
+        return this.save(settleCoin(closed, settlement));
       } catch (error) {
         // Keep the proposal open: a broadcast can fail for transient reasons.
         const message = error instanceof Error ? error.message : String(error);

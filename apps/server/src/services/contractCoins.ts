@@ -61,17 +61,10 @@ export function moveToCoin(contract: MatchedContract, coin: ContractCoin): Match
   };
 }
 
-/** The record after its coin was paid out; it moves on when another coin holds the contract. */
+/** The record after its coin was paid out. The settlement watcher looks for another one afterwards. */
 export function settleCoin(
   contract: MatchedContract,
   settlement: Omit<ContractSettlement, 'fundingTxId'>,
-  next: ContractCoin | null,
 ): MatchedContract {
-  const settled: MatchedContract = {
-    ...contract,
-    ...settlement,
-    status: 'settled',
-    settlementError: undefined,
-  };
-  return next ? moveToCoin(settled, next) : settled;
+  return { ...contract, ...settlement, status: 'settled', settlementError: undefined };
 }

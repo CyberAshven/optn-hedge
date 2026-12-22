@@ -124,11 +124,46 @@ export function publicOffer({
   return offer;
 }
 
-/** Most attractive to a taker first, then oldest first, so a full list cannot be crowded with poor offers. */
+/** Most attractive to a taker first, then oldest first. */
 function byPriority(a: OnchainOffer, b: OnchainOffer): number {
   const cost = ({ terms }: OnchainOffer): number =>
     terms.side === 'short' ? -terms.limitPremiumBps : terms.limitPremiumBps;
   return cost(a) - cost(b) || a.seq - b.seq;
+}
+
+/**
+ * Leaves out offers whose minimum fill is larger than every counterparty they cross with. Leaving one out can
+ * strand another, so this repeats until none is left to remove.
+ */
+function withReachableMinimum(offers: StoredOnchainOffer[]): StoredOnchainOffer[] {
+  const reachable = (side: ContractSide): StoredOnchainOffer[] => {
+    // In this order the counterparties a side crosses with only grow.
+    const key = ({ terms }: StoredOnchainOffer): number =>
+      side === 'short' ? terms.limitPremiumBps : -terms.limitPremiumBps;
+    const sorted = [...offers].sort((a, b) => key(a) - key(b));
+    const others = sorted.filter((offer) => offer.terms.side !== side);
+    // The largest counterparty, and the largest of another owner: nobody trades with themselves.
+    let largest = { owner: '', lots: 0 };
+    let runnerUp = 0;
+    let next = 0;
+    return sorted
+      .filter((offer) => offer.terms.side === side)
+      .filter((offer) => {
+        for (; next < others.length && key(others[next]) <= key(offer); next += 1) {
+          const { ownerPubkey: owner, lots } = others[next].terms;
+          if (lots > largest.lots) {
+            if (owner !== largest.owner) runnerUp = largest.lots;
+            largest = { owner, lots };
+          } else if (owner !== largest.owner) {
+            runnerUp = Math.max(runnerUp, lots);
+          }
+        }
+        const available = largest.owner === offer.terms.ownerPubkey ? runnerUp : largest.lots;
+        return available >= Math.min(offer.terms.minFillLots, offer.terms.lots);
+      });
+  };
+  const kept = new Set([...reachable('short'), ...reachable('long')]);
+  return kept.size === offers.length ? offers : withReachableMinimum(offers.filter((offer) => kept.has(offer)));
 }
 
 function decodeHex(transactionHex: string): { transaction: TransactionCommon; txid: string } {
@@ -158,12 +193,21 @@ export class OnchainOfferService {
   list(filter: { seriesId?: string; status?: OnchainOfferStatus; limit?: number } = {}): OnchainOffer[] {
     const status = filter.status ?? 'open';
     const limit = Math.max(1, Math.min(filter.limit ?? 500, MAX_LISTED_ONCHAIN_OFFERS));
-    return this.options.store
+    const offers = this.options.store
       .getOnchainOffers()
       .filter((offer) => offer.status === status && (!filter.seriesId || offer.seriesId === filter.seriesId))
-      .sort(byPriority)
-      .slice(0, limit)
-      .map(publicOffer);
+      .sort(byPriority);
+    // Offers nobody can take now come last, so they cannot crowd the others out of a full list.
+    const [now, later] = [true, false].map((wanted) =>
+      offers.filter((offer) => this.canBeTakenNow(offer) === wanted),
+    );
+    return [...now, ...later].slice(0, limit).map(publicOffer);
+  }
+
+  private canBeTakenNow({ terms, absent }: StoredOnchainOffer): boolean {
+    const price = this.options.oracleService.getCachedTick(terms.oraclePublicKey)?.priceValue;
+    if (absent || terms.validUntil <= this.nowSeconds()) return false;
+    return price === undefined || (terms.minStartPrice <= price && price <= terms.maxStartPrice);
   }
 
   get(id: string): OnchainOffer | undefined {
@@ -232,6 +276,10 @@ export class OnchainOfferService {
     this.assertLots(terms.lots, oracle);
     const now = this.nowSeconds();
     if (terms.validUntil <= now) throw new Error('The offer window has already ended.');
+    const longestWindow = maxOfferWindowSeconds(terms, terms.side);
+    if (terms.refundTime - terms.validFrom > longestWindow) {
+      throw new Error(`An offer on this side of ${seriesId} may rest for at most ${longestWindow} seconds.`);
+    }
     if (terms.validUntil + terms.durationInSeconds > getLatestSafeMaturityTimestamp(oracle)) {
       throw new Error(`${seriesId} could mature after the ${oracle.unitCode} oracle's safe end date.`);
     }
@@ -981,6 +1029,7 @@ export class OnchainOfferService {
         .filter(
           (offer) =>
             offer.status === 'open' &&
+            !offer.absent &&
             offer.seriesId === seriesId &&
             offer.createdAtMs < start.timestamp * 1000 &&
             !leftOut.has(offer.id) &&
@@ -1021,9 +1070,8 @@ export class OnchainOfferService {
     const { store } = this.options;
     const short = store.getOnchainOffer(fill.shortOrderId);
     const long = store.getOnchainOffer(fill.longOrderId);
-    if (!short || !long || short.status !== 'open' || long.status !== 'open') {
-      return [fill.shortOrderId, fill.longOrderId];
-    }
+    const ids = [fill.shortOrderId, fill.longOrderId];
+    if (short?.status !== 'open' || long?.status !== 'open') return this.unusable(ids);
     const startPrice = BigInt(tick.priceValue);
     try {
       const plan = buildFillTransaction({
@@ -1054,11 +1102,18 @@ export class OnchainOfferService {
       console.warn(`Fill of ${short.id} against ${long.id} failed:`, error instanceof Error ? error.message : error);
       if (error instanceof OfferFillError) return [error.side === 'short' ? short.id : long.id];
       // Most likely one of the coins is gone. If so, the other offer can still match in this round.
-      const ids = [short.id, long.id];
       for (const id of ids) await this.followCoin(id).catch(() => undefined);
-      const closed = ids.filter((id) => store.getOnchainOffer(id)?.status !== 'open');
-      return closed.length > 0 ? closed : ids;
+      const unusable = this.unusable(ids);
+      return unusable.length > 0 ? unusable : ids;
     }
+  }
+
+  /** Those of `ids` that are closed, or whose coin the chain does not show. */
+  private unusable(ids: string[]): string[] {
+    return ids.filter((id) => {
+      const offer = this.options.store.getOnchainOffer(id);
+      return offer?.status !== 'open' || offer.absent !== undefined;
+    });
   }
 
   /**
@@ -1102,7 +1157,7 @@ export class OnchainOfferService {
     };
 
     const strictLeftOut = new Set<string>();
-    let candidates = offers;
+    let candidates = withReachableMinimum(offers);
     /** Strict offers that had smaller counterparties left out for them. */
     let favoured = new Set<string>();
     for (let run = 0; run < MAX_CLEARING_RUNS; run += 1) {
@@ -1129,7 +1184,7 @@ export class OnchainOfferService {
       }
       for (const id of hopeless) strictLeftOut.add(id);
       favoured = new Set();
-      candidates = offers.filter((offer) => !strictLeftOut.has(offer.id));
+      candidates = withReachableMinimum(offers.filter((offer) => !strictLeftOut.has(offer.id)));
     }
     // Without minimum fills nothing can break one, so this always ends.
     return clear(offers.filter((offer) => offer.terms.minFillLots === 1));
