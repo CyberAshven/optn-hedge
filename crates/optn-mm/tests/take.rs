@@ -2,11 +2,13 @@
 //! transactions the server prepares, against `vectors/generate-take.mts`.
 
 use optn_mm::bch::{Key, Transaction};
-use optn_mm::hedge::{check_take, lots_to_take, OnchainOffer};
+use optn_mm::hedge::{check_take, has_terms_of_series, lots_to_take, OfferTerms, OnchainOffer};
 use optn_mm::{sign_own_inputs, Coin, SideInput};
 use serde::Deserialize;
 
 const MAX_FEE_BPS: u64 = 100;
+/// Just after the price message of the vectors.
+const NOW: u64 = 1_800_000_090;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,7 +34,15 @@ fn decode(hex: &str) -> Transaction {
 }
 
 fn check(take: &Take, tx: &Transaction) -> Result<u64, String> {
-    check_take(tx, &take.offer, take.lots, &bot(), &take.coin, MAX_FEE_BPS)
+    check_take(
+        tx,
+        &take.offer,
+        take.lots,
+        &bot(),
+        &take.coin,
+        MAX_FEE_BPS,
+        NOW,
+    )
 }
 
 #[test]
@@ -79,7 +89,15 @@ fn rejects_any_other_contract() {
         for change in changes {
             let mut offer = take.offer.clone();
             change(&mut offer);
-            let result = check_take(&good, &offer, take.lots, &bot(), &take.coin, MAX_FEE_BPS);
+            let result = check_take(
+                &good,
+                &offer,
+                take.lots,
+                &bot(),
+                &take.coin,
+                MAX_FEE_BPS,
+                NOW,
+            );
             assert!(result.unwrap_err().contains("not the contract"));
         }
         let more = check_take(
@@ -89,6 +107,7 @@ fn rejects_any_other_contract() {
             &bot(),
             &take.coin,
             MAX_FEE_BPS,
+            NOW,
         );
         assert!(more.unwrap_err().contains("not the contract"));
     }
@@ -116,7 +135,15 @@ fn rejects_a_take_that_costs_too_much_or_spends_other_coins() {
         assert!(check(take, &tx).is_err());
         let mut other = take.coin.clone();
         other.vout += 1;
-        let result = check_take(&good, &take.offer, take.lots, &bot(), &other, MAX_FEE_BPS);
+        let result = check_take(
+            &good,
+            &take.offer,
+            take.lots,
+            &bot(),
+            &other,
+            MAX_FEE_BPS,
+            NOW,
+        );
         assert!(result.unwrap_err().contains("different coin"));
     }
 }
@@ -129,7 +156,7 @@ fn rejects_a_start_price_outside_the_offer() {
     let with = |change: fn(&mut OnchainOffer)| {
         let mut offer = take.offer.clone();
         change(&mut offer);
-        check_take(&tx, &offer, take.lots, &bot(), &take.coin, MAX_FEE_BPS)
+        check_take(&tx, &offer, take.lots, &bot(), &take.coin, MAX_FEE_BPS, NOW)
     };
     assert!(with(|o| o.terms.min_start_price = 41_234).is_ok());
     assert!(with(|o| o.terms.min_start_price = 41_235).is_err());
@@ -139,6 +166,62 @@ fn rejects_a_start_price_outside_the_offer() {
     assert!(with(|o| o.terms.valid_from = 1_800_000_061).is_err());
     assert!(with(|o| o.terms.valid_until = 1_800_000_060).is_ok());
     assert!(with(|o| o.terms.valid_until = 1_800_000_059).is_err());
+}
+
+#[test]
+fn rejects_an_old_start_price() {
+    let take = &takes()[0];
+    let tx = decode(&take.unsigned_tx_hex);
+    let at = |now| {
+        check_take(
+            &tx,
+            &take.offer,
+            take.lots,
+            &bot(),
+            &take.coin,
+            MAX_FEE_BPS,
+            now,
+        )
+    };
+    assert!(at(1_800_000_360).is_ok());
+    assert!(at(1_800_000_361).unwrap_err().contains("301 seconds old"));
+}
+
+#[test]
+fn knows_the_terms_of_every_series() {
+    #[derive(Deserialize)]
+    struct Series {
+        id: String,
+        terms: OfferTerms,
+    }
+    let all: Vec<Series> = serde_json::from_str(include_str!("vectors/series.json")).unwrap();
+    assert_eq!(all.len(), 9 * 16);
+    for one in &all {
+        for other in &all {
+            assert_eq!(
+                has_terms_of_series(&one.terms, &other.id),
+                one.id == other.id
+            );
+        }
+    }
+    // A label cannot hide another oracle, size or liquidation price.
+    let good = &all[0];
+    let changes: [fn(&mut OfferTerms); 6] = [
+        |t| t.oracle_public_key = t.owner_pubkey.clone(),
+        |t| t.nominal_units_per_lot += 1,
+        |t| t.low_liquidation_bps += 1,
+        |t| t.high_liquidation_bps -= 1,
+        |t| t.duration_in_seconds += 1,
+        |t| t.is_simple_hedge = !t.is_simple_hedge,
+    ];
+    for change in changes {
+        let mut terms = good.terms.clone();
+        change(&mut terms);
+        assert!(!has_terms_of_series(&terms, &good.id));
+    }
+    for unknown in ["", "USD", "USD-HEDGE", "USD-HEDGE-2D", "GBP-HEDGE-1D"] {
+        assert!(!has_terms_of_series(&good.terms, unknown));
+    }
 }
 
 #[test]

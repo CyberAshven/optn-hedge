@@ -18,7 +18,7 @@ pub mod hedge;
 pub mod http;
 
 use bch::{hash160, outpoint_string, p2pkh_cash_address, Key, Transaction};
-use hedge::{check_take, lots_to_take, most_to_pay, OnchainOffer};
+use hedge::{check_take, has_terms_of_series, lots_to_take, most_to_pay, OnchainOffer};
 use optn_match::types::{Order, Side};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -438,6 +438,13 @@ impl Bot {
         let coins = self.coins()?;
         let mut reserved = self.reserved_coins(&self.my_open_orders()?)?;
         for (offer, lots) in wanted {
+            if !has_terms_of_series(&offer.terms, &offer.series_id) {
+                log.push(format!(
+                    "skipped {}: its terms are not those of {}",
+                    offer.id, offer.series_id
+                ));
+                continue;
+            }
             // The lowest accepted price costs the most coins.
             let price = offer.terms.min_start_price;
             let Some(most) = most_to_pay(&offer.terms, price, lots, self.config.max_fee_bps) else {
@@ -448,7 +455,7 @@ impl Bot {
                 continue;
             };
             reserved.insert(coin.outpoint());
-            match self.take_offer(&offer, lots, coin) {
+            match self.take_offer(&offer, lots, coin, now_ms / 1000) {
                 Ok(pays) => log.push(format!(
                     "took {lots} lot(s) of {} at {} bps, paid {pays} sats",
                     offer.id, offer.terms.limit_premium_bps
@@ -459,7 +466,13 @@ impl Bot {
         Ok(log)
     }
 
-    fn take_offer(&self, offer: &OnchainOffer, lots: u64, coin: &Coin) -> Result<u64, String> {
+    fn take_offer(
+        &self,
+        offer: &OnchainOffer,
+        lots: u64,
+        coin: &Coin,
+        now_seconds: u64,
+    ) -> Result<u64, String> {
         let path = format!("/api/v1/onchain-offers/{}", offer.id);
         let response = self.call(
             "POST",
@@ -476,7 +489,15 @@ impl Bot {
             .ok_or("the server sent no transaction")?;
         let bytes = hex::decode(unsigned).map_err(|e| format!("unsigned tx hex: {e}"))?;
         let tx = Transaction::decode(&bytes).map_err(|e| e.to_string())?;
-        let pays = check_take(&tx, offer, lots, &self.key, coin, self.config.max_fee_bps)?;
+        let pays = check_take(
+            &tx,
+            offer,
+            lots,
+            &self.key,
+            coin,
+            self.config.max_fee_bps,
+            now_seconds,
+        )?;
         let mine = SideInput {
             txid: coin.txid.clone(),
             vout: coin.vout,

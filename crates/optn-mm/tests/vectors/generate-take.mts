@@ -1,5 +1,6 @@
-// Regenerates take.json: takes of on-chain offers built by the code the server runs, so the Rust bot's own
+// Regenerates take.json and series.json. take.json: takes of on-chain offers built by the code the server runs, so the Rust bot's own
 // check and signature are held to it. Every signed transaction is verified in the 2026 VM. Test keys only.
+// series.json: the terms of every series, so the bot's own table stays in step.
 //   npm --workspace @optn-hedge/shared run build
 //   node --import tsx crates/optn-mm/tests/vectors/generate-take.mts
 import fs from 'node:fs';
@@ -17,8 +18,10 @@ import {
 } from '@bitauth/libauth';
 import { createVirtualMachineBch2026 } from 'libauth-vm';
 import {
+  ORACLE_CATALOG,
   buildFillTransaction,
   buildOfferTerms,
+  listSeriesIds,
   offerShapeForSeries,
   p2pkhLockingBytecode,
   parseSeriesId,
@@ -112,4 +115,23 @@ const vectors = [
   take('USD-LONG_2X-90D', 'long', 1, 1, 0),
 ];
 fs.writeFileSync(new URL('./take.json', import.meta.url), `${JSON.stringify(vectors, null, 2)}\n`);
-console.log(`wrote take.json (${vectors.length} takes)`);
+
+const series = ORACLE_CATALOG.flatMap((entry) =>
+  listSeriesIds([entry.unitCode]).map((id) => ({
+    id,
+    terms: buildOfferTerms({
+      shape: offerShapeForSeries(parseSeriesId(id), entry),
+      side: 'short',
+      ownerPubkey: maker.pubkeyHex,
+      lots: 1,
+      limitPremiumBps: 0,
+      referencePrice: 41_000,
+      priceRangeBps: 300,
+      nowSeconds: startTimestamp,
+      validForSeconds: 3_600,
+      feeBps: 30,
+    }),
+  })),
+);
+fs.writeFileSync(new URL('./series.json', import.meta.url), `${JSON.stringify(series)}\n`);
+console.log(`wrote take.json (${vectors.length} takes) and series.json (${series.length} series)`);

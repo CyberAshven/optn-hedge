@@ -87,6 +87,8 @@ const TAKE_MAX_FEE_BPS = 100n;
 const TAKE_FIXED_ALLOWANCE = 4_600n;
 /** A take whose start price is further than this from the price the taker sees is refused. */
 const TAKE_MAX_PRICE_MOVE_BPS = 100;
+/** Oldest start price a taker accepts. Wide enough for a device clock that is a few minutes off. */
+const TAKE_MAX_PRICE_AGE_SECONDS = 600;
 
 /** The most a taker can end up paying to fill `lots` of an offer at `startPrice`. */
 export function takeCostLimit(terms: OfferTerms, startPrice: bigint, lots: number): bigint {
@@ -125,6 +127,8 @@ export function checkPreparedTake(args: {
   oracle: SeriesOracle;
   /** Oracle price the taker sees, in oracle units. */
   currentPrice: number;
+  /** Unix seconds; defaults to this device's clock. */
+  now?: number;
 }): CheckedTake {
   const { offer, prepared, lots } = args;
   const { terms } = offer;
@@ -165,6 +169,11 @@ export function checkPreparedTake(args: {
   const moved = Math.abs(Number(plan.startPrice) - args.currentPrice) / args.currentPrice;
   if (!(moved * 10_000 <= TAKE_MAX_PRICE_MOVE_BPS)) {
     throw new Error('The contract would start at a price more than 1% away from the current one; try again.');
+  }
+  // The covenant checks the oracle's signature, so the price is real, but the server could pick an old one.
+  const age = (args.now ?? Math.floor(Date.now() / 1000)) - plan.startTimestamp;
+  if (age > TAKE_MAX_PRICE_AGE_SECONDS) {
+    throw new Error(`The contract would start at a price signed ${age} seconds ago; nothing was signed.`);
   }
   const takerPays = terms.side === 'short' ? plan.longPays : plan.shortPays;
   const limit = takeCostLimit(terms, plan.startPrice, lots);

@@ -19,6 +19,8 @@ import {
   checkPreparedCancel,
   checkPreparedOffer,
   checkPreparedTake,
+  decodeOfferSpend,
+  parseStartMessage,
   hedgeAmounts,
   type OnchainOffer,
   type OracleCatalogEntry,
@@ -434,6 +436,16 @@ describe('taking an offer with own coins', () => {
   });
 });
 
+/** When the start price in a prepared take was signed. */
+function signedAt(prepared: { unsignedTransactionHex: string }): number {
+  const transaction = decodeTransaction(hexToBin(prepared.unsignedTransactionHex));
+  if (typeof transaction === 'string') throw new Error(transaction);
+  const input = transaction.inputs.find((candidate) => candidate.unlockingBytecode.length > 0);
+  const spend = decodeOfferSpend(input!.unlockingBytecode);
+  if (spend.kind !== 'fill') throw new Error('not a fill');
+  return parseStartMessage(spend.start.messageHex).timestamp;
+}
+
 describe('what a signer checks before signing', () => {
   const coinsOf = (chain: FakeChain, who: Identity, outpoints: string[]): PlainCoin[] =>
     outpoints.map((outpoint) => {
@@ -501,6 +513,7 @@ describe('what a signer checks before signing', () => {
           changeAddress: fx.third.address,
           oracle: fx.entry,
           currentPrice: 40_000,
+          now: signedAt(prepared) + 30,
         };
         const checked = checkPreparedTake(args);
         expect(checked.takerPays.toString()).toBe(prepared.takerPaysSatoshis);
@@ -528,6 +541,8 @@ describe('what a signer checks before signing', () => {
         expect(() => checkPreparedTake({ ...args, currentPrice: 40_404 })).not.toThrow();
         expect(() => checkPreparedTake({ ...args, currentPrice: 40_405 })).toThrow(/more than 1% away/);
         expect(() => checkPreparedTake({ ...args, currentPrice: Number.NaN })).toThrow(/more than 1% away/);
+        expect(() => checkPreparedTake({ ...args, now: signedAt(prepared) + 600 })).not.toThrow();
+        expect(() => checkPreparedTake({ ...args, now: signedAt(prepared) + 601 })).toThrow(/signed 601 seconds ago/);
         expect(() => checkPreparedTake({ ...args, changeAddress: fx.longy.address })).toThrow();
       });
     }
@@ -547,6 +562,7 @@ describe('what a signer checks before signing', () => {
       coins: coinsOf(fx.chain, fx.third, fundingOutpoints),
       oracle: fx.entry,
       currentPrice: 40_000,
+      now: offer.terms.validFrom + 60,
     };
     const fair = await fx.service.prepareTake(offer.id, take);
     expect(() => checkPreparedTake({ ...args, prepared: fair })).not.toThrow();

@@ -53,6 +53,85 @@ pub struct OnchainOffer {
     pub vout: u32,
 }
 
+/// Oldest start price the bot accepts. The covenant checks the oracle's
+/// signature, so a server can only offer real prices, but it could pick an old one.
+const MAX_PRICE_AGE_SECONDS: u64 = 300;
+
+/// Public oracle key and scaling per currency, as in `packages/shared/src/oracles.ts`.
+fn oracle_of(unit: &str) -> Option<(&'static str, u64)> {
+    Some(match unit {
+        "USD" => (
+            "02d09db08af1ff4e8453919cc866a4be427d7bfe18f2c05e5444c196fcf6fd2818",
+            100,
+        ),
+        "EUR" => (
+            "02bb9b3324df889a66a57bc890b3452b84a2a74ba753f8842b06bba03e0fa0dfc5",
+            100,
+        ),
+        "CNY" => (
+            "030654b9598186fe4bc9e1b0490c6b85b13991cdb9a7afa34af1bbeee22a35487a",
+            100,
+        ),
+        "XAU" => (
+            "021f8338ccd45a7790025de198a266f252ac43c95bf81d2469feff110beeac89dd",
+            100_000,
+        ),
+        "XAG" => (
+            "02712c349ebb7555b17bdbbe9f7aad5a337fa4179d0680eec3f6c8d77bac9cfa79",
+            1_000,
+        ),
+        "BTC" => (
+            "0245a107de5c6aabc9e7b976f26625b01474f90d1a7d11c180bec990b6938e731e",
+            1_000_000,
+        ),
+        "ETH" => (
+            "038ab22e37cf020f6bbef40111ddc51083a936f0821de56ac01f799cf15b87904d",
+            100_000,
+        ),
+        "INR" => (
+            "02e82ad82eb88fcdfd02fd5e2e0a67bc6ef4139bbcb63ce0b107a7604deb9f7ce1",
+            1,
+        ),
+        "PHP" => (
+            "02891f242b141f43f0c983ad00a1bebb3578f092d7c7051c5b4415cf80ff609f90",
+            1,
+        ),
+        _ => return None,
+    })
+}
+
+/// Whether the terms really are those of `series_id`: oracle, lot size,
+/// liquidation prices and duration. The label itself comes from the server.
+pub fn has_terms_of_series(terms: &OfferTerms, series_id: &str) -> bool {
+    let mut parts = series_id.splitn(3, '-');
+    let (Some(unit), Some(product), Some(tenor)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let Some((oracle, scaling)) = oracle_of(unit) else {
+        return false;
+    };
+    let (low, high) = match product {
+        "HEDGE" | "LONG_2X" => (5_000, 100_000),
+        "LONG_4X" => (7_500, 100_000),
+        "SHORT_2X" => (5_000, 20_000),
+        _ => return false,
+    };
+    let days = match tenor {
+        "1D" => 1,
+        "7D" => 7,
+        "30D" => 30,
+        "90D" => 90,
+        _ => return false,
+    };
+    terms.oracle_public_key == oracle
+        && terms.nominal_units_per_lot == 10 * scaling
+        && terms.low_liquidation_bps == low
+        && terms.high_liquidation_bps == high
+        && terms.is_simple_hedge == (product == "HEDGE")
+        && terms.duration_in_seconds == days * 86_400
+}
+
 /// How many lots of `offer` to take, if its premium is at least as good as
 /// the bot's own quotes: `limits` is `(short limit, long limit)`.
 pub fn lots_to_take(
@@ -247,6 +326,7 @@ pub fn check_take(
     key: &Key,
     coin: &Coin,
     max_fee_bps: u64,
+    now_seconds: u64,
 ) -> Result<u64, String> {
     let terms = &offer.terms;
     let offer_index = if terms.side == "short" { 0 } else { 1 };
@@ -268,6 +348,12 @@ pub fn check_take(
     }
     if timestamp < terms.valid_from || timestamp > terms.valid_until {
         return Err("the start price was signed outside the offer's window".into());
+    }
+    if timestamp + MAX_PRICE_AGE_SECONDS < now_seconds {
+        return Err(format!(
+            "the start price is {} seconds old",
+            now_seconds - timestamp
+        ));
     }
     let owner = hex::decode(&terms.owner_pubkey).map_err(|e| format!("owner key: {e}"))?;
     if owner.len() != 33 {
