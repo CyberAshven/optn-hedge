@@ -27,6 +27,7 @@ import type { BchNetwork, ChainClient } from './chainClient.js';
 import { resolveFundingInputs } from './fundingCoordinator.js';
 import type { MatchEngine } from './matchEngine.js';
 import type { OracleService } from './oracleService.js';
+import type { PriceGuard } from './priceGuard.js';
 import { p2pkhAddress, p2pkhLockingBytecodeHex } from './p2pkh.js';
 import { authorize } from './proofs.js';
 
@@ -34,9 +35,9 @@ export const MAX_ORDER_LOTS = 100_000;
 export const MAX_FUNDING_OUTPOINTS = 20;
 /** Keys with at least this many funding defaults, and more defaults than completed fundings, are refused. */
 export const MAX_FUNDING_DEFAULTS = 3;
-/** Collateral headroom for price moves between order time and the clearing tick. */
 /** Most orders one book request returns. */
 export const MAX_LISTED_ORDERS = 2_000;
+/** Collateral headroom for price moves between order time and the clearing tick. */
 const COLLATERAL_HEADROOM_BPS = 500n;
 const FUNDING_MINER_MARGIN_SATS = 3_000n;
 
@@ -55,6 +56,10 @@ export interface BatchAuctionOptions {
   oracleCatalog: ReadonlyArray<OracleCatalogEntry>;
   /** Oracle currencies that get series (default USD only, per the plan). */
   unitCodes?: ReadonlyArray<string>;
+  /** Independent start-price check; a price it rejects clears no batch. */
+  priceGuard?: PriceGuard;
+  /** Largest order accepted (default MAX_ORDER_LOTS). */
+  maxOrderLots?: number;
   onEvent?: (event: BatchAuctionEvent) => void;
   now?: () => number;
 }
@@ -85,6 +90,8 @@ export class BatchAuctionService {
   private readonly network: BchNetwork;
   private readonly oracleCatalog: ReadonlyArray<OracleCatalogEntry>;
   private readonly unitCodes: ReadonlyArray<string>;
+  private readonly priceGuard?: PriceGuard;
+  private readonly maxOrderLots: number;
   private readonly onEvent?: (event: BatchAuctionEvent) => void;
   private readonly now: () => number;
   private readonly running = new Set<string>();
@@ -98,6 +105,8 @@ export class BatchAuctionService {
     this.network = options.network;
     this.oracleCatalog = options.oracleCatalog;
     this.unitCodes = options.unitCodes ?? ['USD'];
+    this.priceGuard = options.priceGuard;
+    this.maxOrderLots = Math.min(options.maxOrderLots ?? MAX_ORDER_LOTS, MAX_ORDER_LOTS);
     this.onEvent = options.onEvent;
     this.now = options.now ?? Date.now;
   }
@@ -222,8 +231,8 @@ export class BatchAuctionService {
     const spec = parseSeriesId(String(req.seriesId));
     const oracle = this.oracleForSeries(spec);
     if (req.side !== 'short' && req.side !== 'long') throw new Error('side must be short or long.');
-    if (!Number.isSafeInteger(req.lots) || req.lots < 1 || req.lots > MAX_ORDER_LOTS) {
-      throw new Error(`lots must be an integer from 1 to ${MAX_ORDER_LOTS}.`);
+    if (!Number.isSafeInteger(req.lots) || req.lots < 1 || req.lots > this.maxOrderLots) {
+      throw new Error(`lots must be an integer from 1 to ${this.maxOrderLots}.`);
     }
     const nominalUnits = lotsToNominalUnits(req.lots, oracle.attestationScaling);
     if (nominalUnits < oracle.minimumNominalUnits || nominalUnits > oracle.maximumNominalUnits) {
@@ -437,6 +446,13 @@ export class BatchAuctionService {
     }
   }
 
+  private priceAccepted(seriesId: string, oracle: OracleCatalogEntry, priceValue: number): boolean {
+    const verdict = this.priceGuard?.check(oracle.unitCode, priceValue / oracle.attestationScaling);
+    if (!verdict || verdict.ok) return true;
+    console.warn(`${seriesId} not cleared: ${verdict.reason}.`);
+    return false;
+  }
+
   private async clear(seriesId: string): Promise<BatchRecord | null> {
     const state = this.store.getSeriesState(seriesId);
     if (!state) return null;
@@ -471,7 +487,8 @@ export class BatchAuctionService {
       const windowOrders = open.filter((o) => o.receivedAtMs < message.messageTimestamp * 1000);
       if (
         windowOrders.some((o) => o.side === 'short') &&
-        windowOrders.some((o) => o.side === 'long')
+        windowOrders.some((o) => o.side === 'long') &&
+        this.priceAccepted(seriesId, oracle, message.priceValue)
       ) {
         clearing = message;
         inWindow = windowOrders;

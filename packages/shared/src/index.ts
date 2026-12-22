@@ -5,3 +5,7 @@ export * from './math.js';
 export * from './series.js';
 export * from './matching.js';
 export * from './proof.js';
+export * from './offerCovenant.js';
+export * from './offerSeries.js';
+export * from './offerChecks.js';
+export * from './chainlink.js';

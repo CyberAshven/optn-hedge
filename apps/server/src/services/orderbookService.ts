@@ -26,6 +26,7 @@ import {
 import type { StateStore, StoredOfferRecord } from '../store.js';
 import type { AnyHedgeService } from './anyhedgeService.js';
 import type { OracleService } from './oracleService.js';
+import type { PriceGuard } from './priceGuard.js';
 
 export type OrderbookEvent =
   | { type: 'offer_created'; offer: EnrichedP2POffer }
@@ -96,6 +97,7 @@ export class OrderbookService {
   private readonly matchingLocks = new Set<string>();
   private readonly now: () => number;
   private readonly addressPrefix: 'bitcoincash' | 'bchtest';
+  private readonly priceGuard?: PriceGuard;
 
   constructor(args: {
     store: StateStore;
@@ -107,7 +109,10 @@ export class OrderbookService {
     /** Wall clock in milliseconds (injectable for tests). */
     now?: () => number;
     network?: 'mainnet' | 'chipnet';
+    /** Independent start-price check; contracts do not open on a price it rejects. */
+    priceGuard?: PriceGuard;
   }) {
+    this.priceGuard = args.priceGuard;
     this.addressPrefix = args.network === 'chipnet' ? 'bchtest' : 'bitcoincash';
     this.now = args.now ?? Date.now;
     this.store = args.store;
@@ -495,6 +500,11 @@ export class OrderbookService {
           continue;
         }
         assertMaturityBeforeOracleEnding(entry, tick.messageTimestamp + durationInSeconds);
+        const verdict = this.priceGuard?.check(entry.unitCode, tick.humanPrice);
+        if (verdict && !verdict.ok) {
+          failures.push(`${label}: ${verdict.reason}`);
+          continue;
+        }
         return { entry, tick };
       } catch (error) {
         failures.push(`${label}: ${error instanceof Error ? error.message : String(error)}`);

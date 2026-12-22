@@ -1,5 +1,6 @@
 import { hexToBin } from '@bitauth/libauth';
 import { OracleData } from '@generalprotocols/price-oracle';
+import { CHAINLINK_BSC_HEARTBEAT_MS, fetchChainlinkPrice } from '@optn-hedge/shared';
 import { isWithinReferenceBand, type ReferenceBand } from './difficultyReference.js';
 
 /**
@@ -9,8 +10,8 @@ import { isWithinReferenceBand, type ReferenceBand } from './difficultyReference
  * - `usd_exchange`: spot books quoted in real USD;
  * - `stablecoin_exchange`: BCH/USDT books, converted with a live USDT/USD rate
  *   (one de-peg moves all of them at once);
- * - `oracle_network`: other oracles (Chainlink, GP's oracle, Pyth). Their
- *   signatures cannot be checked by a BCH contract, so they are inputs only.
+ * - `oracle_network`: other oracles (Chainlink, GP's oracle, Pyth). AnyHedge
+ *   v0.12 cannot check Chainlink's or Pyth's signatures, so they are inputs only.
  *
  * The signed price is the median of the group medians. The signer skips a tick
  * (signs nothing) whenever the basket cannot produce a trustworthy price;
@@ -382,28 +383,7 @@ export const USDT_USD_FETCHERS: ObservationFetcher[] = [
   },
 ];
 
-/** Chainlink BCH/USD proxy on BNB Chain (heartbeat 900 s, deviation 0.3%, 8 decimals). */
-export const CHAINLINK_BSC_BCH_USD_PROXY = '0x43d80f616DAf0b0B42a928EeD32147dC59027D41';
-const LATEST_ROUND_DATA_SELECTOR = '0xfeaf968c';
-
-/** Decode latestRoundData(): (roundId, answer, startedAt, updatedAt, answeredInRound). */
-export function decodeLatestRoundData(
-  resultHex: string,
-  decimals: number,
-): { price: number; updatedAtMs: number } {
-  const hex = resultHex.startsWith('0x') ? resultHex.slice(2) : resultHex;
-  if (!/^[0-9a-fA-F]{320}$/.test(hex)) {
-    throw new Error('Unexpected latestRoundData result length');
-  }
-  const word = (i: number) => BigInt(`0x${hex.slice(i * 64, (i + 1) * 64)}`);
-  let answer = word(1);
-  if (answer >= 1n << 255n) answer -= 1n << 256n;
-  if (answer <= 0n) throw new Error('Non-positive Chainlink answer');
-  return {
-    price: Number(answer) / 10 ** decimals,
-    updatedAtMs: Number(word(3)) * 1000,
-  };
-}
+export { CHAINLINK_BSC_BCH_USD_PROXY, decodeLatestRoundData } from '@optn-hedge/shared';
 
 export function makeChainlinkFetcher(opts: {
   rpcUrls: string[];
@@ -411,37 +391,16 @@ export function makeChainlinkFetcher(opts: {
   decimals?: number;
   heartbeatMs?: number;
 }): ObservationFetcher {
-  const proxy = opts.proxyAddress ?? CHAINLINK_BSC_BCH_USD_PROXY;
-  const decimals = opts.decimals ?? 8;
-  const maxAgeMs = (opts.heartbeatMs ?? 900_000) + 60_000;
+  const maxAgeMs = (opts.heartbeatMs ?? CHAINLINK_BSC_HEARTBEAT_MS) + 60_000;
   return async () => {
-    let lastError: unknown = null;
-    for (const url of opts.rpcUrls) {
-      try {
-        const d = await fetchJsonWithTimeout<{ result?: string; error?: { message?: string } }>(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            jsonrpc: '2.0',
-            id: 1,
-            method: 'eth_call',
-            params: [{ to: proxy, data: LATEST_ROUND_DATA_SELECTOR }, 'latest'],
-          }),
-        });
-        if (!d.result) throw new Error(d.error?.message ?? 'empty eth_call result');
-        const { price, updatedAtMs } = decodeLatestRoundData(d.result, decimals);
-        return {
-          source: 'chainlink-bsc',
-          group: 'oracle_network',
-          priceUsd: price,
-          observedAtMs: updatedAtMs,
-          maxAgeMs,
-        };
-      } catch (error) {
-        lastError = error;
-      }
-    }
-    throw lastError instanceof Error ? lastError : new Error('All Chainlink RPCs failed');
+    const { price, updatedAtMs } = await fetchChainlinkPrice(opts);
+    return {
+      source: 'chainlink-bsc',
+      group: 'oracle_network',
+      priceUsd: price,
+      observedAtMs: updatedAtMs,
+      maxAgeMs,
+    };
   };
 }
 

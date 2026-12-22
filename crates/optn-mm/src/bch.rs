@@ -3,11 +3,18 @@
 //! digest, and low-S DER ECDSA signing.
 //!
 //! Signing uses ECDSA (RustCrypto `k256`), which the BCH VM accepts for P2PKH
-//! and the OPTN Hedge server accepts for order and funding-input digests, so
-//! no custom Schnorr code is needed.
+//! and the OPTN Hedge server accepts for order and funding-input digests.
+//! Oracles sign prices with BCH Schnorr, which is not BIP340, so its check is
+//! written out here on top of `k256`.
 
 use k256::ecdsa::signature::hazmat::PrehashSigner;
 use k256::ecdsa::{Signature, SigningKey};
+use k256::elliptic_curve::bigint::{ArrayEncoding, JacobiSymbol, Odd, U256};
+use k256::elliptic_curve::group::Group;
+use k256::elliptic_curve::ops::Reduce;
+use k256::elliptic_curve::sec1::ToSec1Point;
+use k256::elliptic_curve::PrimeField;
+use k256::{ProjectivePoint, PublicKey, Scalar};
 use ripemd::Ripemd160;
 use sha2::{Digest, Sha256};
 
@@ -43,6 +50,39 @@ pub fn hash256(data: &[u8]) -> [u8; 32] {
 
 pub fn hash160(data: &[u8]) -> [u8; 20] {
     Ripemd160::digest(sha256(data)).into()
+}
+
+/// The field prime of secp256k1.
+const FIELD_PRIME: Odd<U256> =
+    Odd::<U256>::from_be_hex("fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f");
+
+/// Checks a 64-byte BCH Schnorr signature (2019 upgrade) over a 32-byte
+/// digest: what `OP_CHECKDATASIG` does with the SHA-256 of a message.
+pub fn verify_schnorr(public_key: &[u8; 33], digest: &[u8; 32], signature: &[u8]) -> bool {
+    let Ok(signature) = <&[u8; 64]>::try_from(signature) else {
+        return false;
+    };
+    let (r, s) = signature.split_at(32);
+    let Ok(key) = PublicKey::from_sec1_bytes(public_key) else {
+        return false;
+    };
+    let Some(s) = <[u8; 32]>::try_from(s)
+        .ok()
+        .and_then(|bytes| Option::<Scalar>::from(Scalar::from_repr(bytes.into())))
+    else {
+        return false;
+    };
+    let challenge = sha256(&[r, public_key, digest].concat());
+    let challenge = <Scalar as Reduce<U256>>::reduce(&U256::from_be_byte_array(challenge.into()));
+    let nonce = ProjectivePoint::GENERATOR * s - key.to_projective() * challenge;
+    if bool::from(nonce.is_identity()) {
+        return false;
+    }
+    let point = nonce.to_affine().to_sec1_point(false);
+    let bytes = point.as_bytes(); // 0x04, x, y
+    let y = U256::from_be_slice(&bytes[33..65]);
+    // Comparing with a reduced x also rejects an r that is not below the prime.
+    bytes[1..33] == *r && y.jacobi_symbol_vartime(&FIELD_PRIME) == JacobiSymbol::One
 }
 
 // ---------------------------------------------------------------------------

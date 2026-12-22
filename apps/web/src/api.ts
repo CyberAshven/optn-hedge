@@ -5,6 +5,11 @@ import type {
   SubmitFundingInputsRequest,
   SubmitFundingSignatureRequest,
   MutualCloseKind,
+  OnchainOffer,
+  OnchainOfferStatus,
+  PreparedOfferSpend,
+  PriceGuardStatusDto,
+  TakeOnchainOfferRequest,
   SubmitMutualCloseRequest,
   SubmitOrderRequest,
   CreateOfferRequest,
@@ -106,9 +111,31 @@ export const api = {
       { method: 'POST' },
     ),
   health: () =>
-    jsonFetch<{ network: 'mainnet' | 'chipnet'; batchAuction?: boolean; chainVerification?: boolean }>(
-      '/api/v1/health',
-    ),
+    jsonFetch<{
+      network: 'mainnet' | 'chipnet';
+      batchAuction?: boolean;
+      onchainOffers?: boolean;
+      chainVerification?: boolean;
+      priceGuard?: PriceGuardStatusDto;
+    }>('/api/v1/health'),
+  getOnchainOffers: (status: OnchainOfferStatus = 'open') =>
+    jsonFetch<{ offers: OnchainOffer[] }>(`/api/v1/onchain-offers?status=${status}&limit=2000`),
+  submitOnchainOffer: (body: { transactionHex: string } | { txid: string }) =>
+    jsonFetch<{ offer: OnchainOffer }>('/api/v1/onchain-offers', { method: 'POST', body: JSON.stringify(body) }),
+  prepareOnchainTake: (id: string, body: TakeOnchainOfferRequest) =>
+    jsonFetch<{ prepared: PreparedOfferSpend }>(`/api/v1/onchain-offers/${encodeURIComponent(id)}/take`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  prepareOnchainCancel: (id: string) =>
+    jsonFetch<{ prepared: PreparedOfferSpend }>(`/api/v1/onchain-offers/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+    }),
+  submitOnchainSpend: (id: string, signedTransactionHex: string) =>
+    jsonFetch<{ offer: OnchainOffer }>(`/api/v1/onchain-offers/${encodeURIComponent(id)}/submit`, {
+      method: 'POST',
+      body: JSON.stringify({ signedTransactionHex }),
+    }),
   getSeries: () => jsonFetch<{ series: SeriesSummaryDto[] }>('/api/v1/series'),
   requiredFunds: (seriesId: string, side: string, lots: number, limitPremiumBps: number) =>
     jsonFetch<{ satoshis: string }>(

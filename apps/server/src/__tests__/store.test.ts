@@ -10,6 +10,7 @@ import {
   MAX_STORED_BATCHES,
   StateStore,
   type SeriesAuctionState,
+  type StoredOnchainOffer,
   type StoredOfferRecord,
 } from '../store.js';
 import { resolveBackupDir } from '../config.js';
@@ -51,6 +52,26 @@ const series = (seriesId: string, seq: number): SeriesAuctionState => ({
 });
 
 describe('StateStore (SQLite)', () => {
+  it('adds the on-chain offer table to a version 1 database and keeps its records', async () => {
+    const dir = tempDir();
+    const a = await openStore(dir);
+    await a.saveContract(contract('c1'));
+    a.close();
+    const raw = new DatabaseSync(path.join(dir, DATABASE_FILE_NAME));
+    raw.exec('DROP TABLE onchain_offers; PRAGMA user_version = 1;');
+    raw.close();
+
+    const b = await openStore(dir);
+    expect(b.getContracts()).toHaveLength(1);
+    expect(b.getOnchainOffers()).toEqual([]);
+    const posted = { id: 'tx:0', status: 'open', pendingSpends: [] } as unknown as StoredOnchainOffer;
+    await b.saveOnchainOffers([posted], [contract('c2')]);
+    b.close();
+    const c = await openStore(dir);
+    expect(c.getOnchainOffer('tx:0')).toEqual(posted);
+    expect(c.getContract('c2')).toBeDefined();
+  });
+
   it('keeps every kind of record across a restart', async () => {
     const dir = tempDir();
     const a = await openStore(dir);
@@ -155,7 +176,7 @@ describe('StateStore (SQLite)', () => {
   it('refuses a database written by a newer schema', async () => {
     const dir = tempDir();
     const db = new DatabaseSync(path.join(dir, DATABASE_FILE_NAME));
-    db.exec('PRAGMA user_version = 2;');
+    db.exec('PRAGMA user_version = 99;');
     db.close();
     await expect(new StateStore(dir).init()).rejects.toThrow(/newer than this server/);
   });

@@ -74,6 +74,8 @@ async function main(): Promise<void> {
   // Restart from the funding step so nothing in the file is taken on trust.
   await store.saveContract({
     ...input,
+    // Fees were paid by the funding transaction; paying out does not depend on them.
+    devFeeOutputs: [],
     status: 'awaiting_funding',
     createdAt: Date.now(),
     fundingTxId: undefined,
@@ -92,9 +94,12 @@ async function main(): Promise<void> {
     ),
     chain: new ElectrumChainClient(provider),
     autoBroadcast: options.broadcast,
+    scanPageSize: 500,
   });
 
-  const result = await watcher.checkContract(input.contractAddress);
+  const result = await watcher.checkUntilCaughtUp(input.contractAddress, (contract) => {
+    console.error(`Read price messages up to sequence ${contract.settlementScanSequence}.`);
+  });
   console.log(
     JSON.stringify(
       {

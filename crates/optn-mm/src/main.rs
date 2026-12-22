@@ -14,6 +14,8 @@
 //! - `MM_LOTS`             lots per quote (default 1)
 //! - `MM_MID_BPS`          mid premium in bps, positive = short pays long (default 0)
 //! - `MM_HALF_SPREAD_BPS`  distance of each quote from mid (default 25)
+//! - `MM_TAKE_LOTS`        most lots to take from one on-chain offer, 0 = none (default `MM_LOTS`)
+//! - `MM_MAX_FEE_BPS`      highest settlement fee accepted when taking short (default 100)
 //! - `MM_POLL_SECONDS`     funding check interval (default 5)
 //! - `MM_REQUOTE_SECONDS`  quote refresh interval (default 30)
 
@@ -77,15 +79,18 @@ fn run() -> Result<(), String> {
             ))
         }
     };
+    let lots = env_num("MM_LOTS", 1u64)?;
     let config = Config {
         series: env_or("MM_SERIES", "USD-HEDGE-1D,USD-LONG_2X-1D")
             .split(',')
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect(),
-        lots: env_num("MM_LOTS", 1u64)?,
+        lots,
         mid_bps: env_num("MM_MID_BPS", 0i32)?,
         half_spread_bps: env_num("MM_HALF_SPREAD_BPS", 25i32)?,
+        take_lots: env_num("MM_TAKE_LOTS", lots)?,
+        max_fee_bps: env_num("MM_MAX_FEE_BPS", 100u64)?,
         address_prefix: address_prefix.to_string(),
     };
     if config.lots == 0 || config.half_spread_bps < 0 {
@@ -104,6 +109,7 @@ fn run() -> Result<(), String> {
         "once" => {
             print_log(bot.handle_funding());
             print_log(bot.refresh_quotes(now_ms()));
+            print_log(bot.take_offers(now_ms()));
             Ok(())
         }
         "run" => {
@@ -118,6 +124,7 @@ fn run() -> Result<(), String> {
                 print_log(bot.handle_funding());
                 if last_quote.is_none_or(|t| t.elapsed() >= requote) {
                     print_log(bot.refresh_quotes(now_ms()));
+                    print_log(bot.take_offers(now_ms()));
                     last_quote = Some(Instant::now());
                 }
                 std::thread::sleep(poll);

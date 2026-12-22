@@ -11,6 +11,8 @@ import type { DappRelayResult } from '@wizardconnect/core';
 /** Riften Labs relay used by WizardConnect wallets (Paytaca, Selene). */
 const RELAY_URL = 'wss://relay.riften.net:443';
 const SESSION_KEY = 'optn-hedge-wizardconnect';
+/** How long a request waits for the wallet, so a lost one does not leave the page waiting for good. */
+const WALLET_ANSWER_TIMEOUT_MS = 5 * 60_000;
 /** Wallet addresses scanned for coins per chain (receive, change). */
 export const ADDRESS_SCAN = { receive: 20, change: 10 } as const;
 
@@ -191,18 +193,28 @@ export class WizardConnectWallet {
   }): Promise<string> {
     const manager = this.requireManager();
     const { sourceOutputToRelay } = await import('@wizardconnect/core/hdwalletv1-serialize');
-    const response = await manager.signTransaction({
-      transaction: {
-        transaction: args.transactionHex,
-        sourceOutputs: args.sourceOutputs.map((so) => ({
-          ...sourceOutputToRelay(so as unknown as Parameters<typeof sourceOutputToRelay>[0]),
-          ...relayContractFields(so),
-        })),
-        broadcast: false,
-        userPrompt: args.userPrompt,
-      },
-      inputPaths: args.inputPaths,
-    });
+    const abort = new AbortController();
+    const timer = setTimeout(
+      () => abort.abort('The wallet did not answer in 5 minutes. Open it, check that it is connected, and try again.'),
+      WALLET_ANSWER_TIMEOUT_MS,
+    );
+    const response = await manager
+      .signTransaction(
+        {
+          transaction: {
+            transaction: args.transactionHex,
+            sourceOutputs: args.sourceOutputs.map((so) => ({
+              ...sourceOutputToRelay(so as unknown as Parameters<typeof sourceOutputToRelay>[0]),
+              ...relayContractFields(so),
+            })),
+            broadcast: false,
+            userPrompt: args.userPrompt,
+          },
+          inputPaths: args.inputPaths,
+        },
+        { signal: abort.signal },
+      )
+      .finally(() => clearTimeout(timer));
     if (response.error || !response.signedTransaction) {
       throw new Error(response.error ? `Wallet refused: ${response.error}` : 'The wallet did not sign.');
     }

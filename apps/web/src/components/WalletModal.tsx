@@ -140,6 +140,14 @@ export function WalletModal({ identity, wallet, walletStatus, onSave, onClose }:
   const [label, setLabel] = useState(identity?.label ?? 'My wallet');
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', closeOnEscape);
+    return () => document.removeEventListener('keydown', closeOnEscape);
+  }, [onClose]);
+
   const handleSave = () => {
     const trimmedAddr = address.trim();
     const trimmedPub = publicKey.trim().toLowerCase();

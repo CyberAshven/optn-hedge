@@ -2,14 +2,17 @@ import type { MatchedContract } from '@optn-hedge/shared';
 import type { StateStore } from '../store.js';
 import type { AnyHedgeService } from './anyhedgeService.js';
 import type { ChainClient } from './chainClient.js';
+import { findOtherCoin, moveToCoin, settleCoin, spendsCoin } from './contractCoins.js';
 import { expectedContractOutputSatoshis, verifyFundingTransaction } from './fundingVerifier.js';
 import type { OracleService } from './oracleService.js';
 import { parsePriceMessageHex } from './priceMessage.js';
 import { scanForSettlement, type SettlementScanResult } from './settlementScanner.js';
 
-const SCAN_PAGE_SIZE = 50;
+const DEFAULT_SCAN_PAGE_SIZE = 50;
 const MAX_SCAN_PAGES_PER_CHECK = 20;
 const DEFAULT_FUNDING_WATCH_MS = 24 * 60 * 60 * 1000;
+/** How long a settled contract is still checked for a second coin at its address. */
+const SETTLED_WATCH_MS = 24 * 60 * 60 * 1000;
 
 export interface SettlementWatcherOptions {
   store: StateStore;
@@ -21,6 +24,8 @@ export interface SettlementWatcherOptions {
   autoBroadcast?: boolean;
   /** How long an unfunded contract keeps being polled for its funding tx. */
   fundingWatchMs?: number;
+  /** Price messages asked from the relay at once. */
+  scanPageSize?: number;
   onContractUpdated?: (contract: MatchedContract) => void;
   now?: () => number;
 }
@@ -32,6 +37,7 @@ export class SettlementWatcher {
   private readonly chain: ChainClient | null;
   private readonly autoBroadcast: boolean;
   private readonly fundingWatchMs: number;
+  private readonly scanPageSize: number;
   private readonly onContractUpdated?: (contract: MatchedContract) => void;
   private readonly now: () => number;
   private readonly inFlight = new Set<string>();
@@ -45,6 +51,7 @@ export class SettlementWatcher {
     this.chain = args.chain ?? null;
     this.autoBroadcast = args.autoBroadcast ?? false;
     this.fundingWatchMs = args.fundingWatchMs ?? DEFAULT_FUNDING_WATCH_MS;
+    this.scanPageSize = args.scanPageSize ?? DEFAULT_SCAN_PAGE_SIZE;
     this.onContractUpdated = args.onContractUpdated;
     this.now = args.now ?? Date.now;
   }
@@ -62,6 +69,9 @@ export class SettlementWatcher {
   }
 
   private async save(updated: MatchedContract): Promise<MatchedContract> {
+    // The offer book voids a contract whose funding vanished; a check that started earlier must not undo that.
+    const stored = this.store.getContract(updated.contractAddress);
+    if (stored?.status === 'voided') return stored;
     await this.store.saveContract(updated);
     this.onContractUpdated?.(updated);
     return updated;
@@ -158,13 +168,13 @@ export class SettlementWatcher {
       const messages = await this.oracleService.getPriceMessagesFrom(
         contract.oraclePublicKey,
         cursor,
-        SCAN_PAGE_SIZE,
+        this.scanPageSize,
       );
       const result = scanForSettlement(window, messages, cursor);
       if (result.kind !== 'none') return result;
       const advanced = result.nextCursorSequence > cursor;
       cursor = result.nextCursorSequence;
-      if (!advanced || messages.length < SCAN_PAGE_SIZE) break;
+      if (!advanced || messages.length < this.scanPageSize) break;
     }
     return { kind: 'none', nextCursorSequence: cursor };
   }
@@ -180,6 +190,10 @@ export class SettlementWatcher {
 
       if (contract.status === 'awaiting_funding' && this.chain) {
         contract = await this.verifyFunding(address);
+      }
+      if (contract.status === 'settled') {
+        const other = this.chain && (await findOtherCoin(this.chain, contract));
+        if (other) contract = await this.save(moveToCoin(contract, other));
       }
       if (contract.status !== 'funded' && contract.status !== 'settlement_ready') {
         return contract;
@@ -206,6 +220,30 @@ export class SettlementWatcher {
       }
       return saved;
     });
+  }
+
+  /**
+   * Repeats `checkContract` until every coin of the contract settled or every price message the relay has was
+   * read. One check reads a limited number of messages, which is less than a day of prices.
+   */
+  async checkUntilCaughtUp(
+    contractAddress: string,
+    onProgress?: (contract: MatchedContract) => void,
+  ): Promise<MatchedContract> {
+    let contract = await this.checkContract(contractAddress);
+    while (contract.status === 'funded' || contract.status === 'settled') {
+      const { status, settlementScanSequence, fundingTxId } = contract;
+      if (status === 'funded') onProgress?.(contract);
+      contract = await this.checkContract(contractAddress);
+      if (
+        contract.status === status &&
+        contract.settlementScanSequence === settlementScanSequence &&
+        contract.fundingTxId === fundingTxId
+      ) {
+        break;
+      }
+    }
+    return contract;
   }
 
   /**
@@ -246,24 +284,25 @@ export class SettlementWatcher {
         utxo.vout === contract.fundingOutputIndex,
     );
     if (stillUnspent) return null;
-    const history = await this.chain.getHistory(contract.contractAddress);
-    const spender = history.find((entry) => entry.txid.toLowerCase() !== contract.fundingTxId);
-    return spender ? spender.txid.toLowerCase() : null;
+    const coin = { txid: contract.fundingTxId, vout: contract.fundingOutputIndex };
+    for (const { txid } of await this.chain.getHistory(contract.contractAddress)) {
+      if (txid.toLowerCase() === coin.txid) continue;
+      if (spendsCoin(await this.chain.getRawTransaction(txid), coin)) return txid.toLowerCase();
+    }
+    return null;
   }
 
   /** The contract UTXO was spent by another tx (mutual redemption or a third-party payout). */
-  private markSettledExternally(
+  private async markSettledExternally(
     contract: MatchedContract,
     spendingTxId: string,
   ): Promise<MatchedContract> {
-    return this.save({
-      ...contract,
-      status: 'settled',
+    const settlement = {
       settlementTxId: spendingTxId,
-      settlementType: contract.mutualClose?.txId === spendingTxId ? 'mutual' : 'external',
-      settlementError: undefined,
+      settlementType: contract.mutualClose?.txId === spendingTxId ? ('mutual' as const) : ('external' as const),
       settledAtMs: this.now(),
-    });
+    };
+    return this.save(settleCoin(contract, settlement));
   }
 
   private async broadcastSettlement(contract: MatchedContract): Promise<MatchedContract> {
@@ -279,14 +318,12 @@ export class SettlementWatcher {
       }
 
       const payout = await this.anyhedgeService.settleContract(contract, evaluation);
-      return this.save({
-        ...contract,
-        status: 'settled',
+      const settlement = {
         settlementTxId: payout.settlementTransactionHash.toLowerCase(),
         settlementType: evaluation.reason,
-        settlementError: undefined,
         settledAtMs: this.now(),
-      });
+      };
+      return this.save(settleCoin(contract, settlement));
     } catch (error) {
       return this.save({
         ...contract,
@@ -298,6 +335,9 @@ export class SettlementWatcher {
   private isWatched(contract: MatchedContract): boolean {
     if (contract.status === 'funded' || contract.status === 'settlement_ready') {
       return true;
+    }
+    if (contract.status === 'settled') {
+      return this.chain !== null && this.now() - (contract.settledAtMs ?? 0) < SETTLED_WATCH_MS;
     }
     return (
       contract.status === 'awaiting_funding' &&

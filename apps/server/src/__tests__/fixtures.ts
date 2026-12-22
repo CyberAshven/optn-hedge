@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
 import {
   CashAddressType,
   SigningSerializationFlag,
@@ -32,6 +34,26 @@ import { addressToLockingBytecodeHex, expectedContractOutputSatoshis } from '../
 import { OracleService } from '../services/oracleService.js';
 import { OrderbookService } from '../services/orderbookService.js';
 import { StateStore } from '../store.js';
+
+export const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../../..');
+
+/** Builds (or reuses) the matching engine's release binary wherever CARGO_TARGET_DIR points. */
+export function buildMatchEngine(): string {
+  const build = spawnSync(
+    'cargo',
+    ['build', '--locked', '--release', '-p', 'optn-match', '--message-format=json'],
+    { cwd: REPO_ROOT, encoding: 'utf8', env: { CARGO_BUILD_JOBS: '10', ...process.env } },
+  );
+  if (build.status !== 0) throw new Error(`cargo build failed: ${build.stderr}`);
+  for (const line of build.stdout.split('\n')) {
+    if (!line.startsWith('{')) continue;
+    const message = JSON.parse(line) as { reason?: string; executable?: string | null };
+    if (message.reason === 'compiler-artifact' && message.executable?.endsWith('optn-match')) {
+      return message.executable;
+    }
+  }
+  throw new Error('cargo did not report the optn-match executable');
+}
 
 export const TEST_FEE_CONFIG = {
   ...OPTN_HEDGE_FEE_CONFIG,
@@ -150,6 +172,10 @@ export class FakeChain implements ChainClient {
   async getBlockHeight(): Promise<number> {
     return 900_000;
   }
+  medianTimePast = 0;
+  async getMedianTimePast(): Promise<number> {
+    return this.medianTimePast;
+  }
   readonly broadcasts: string[] = [];
 
   /** Records the tx and makes its outputs spendable, like a mempool accept. */
@@ -160,6 +186,7 @@ export class FakeChain implements ChainClient {
     for (const input of tx.inputs) {
       const spentTxid = binToHex(input.outpointTransactionHash);
       for (const [address, list] of this.utxos) {
+        if (list.some((u) => u.txid === spentTxid && u.vout === input.outpointIndex)) this.recordHistory(address, txid);
         this.utxos.set(
           address,
           list.filter((u) => !(u.txid === spentTxid && u.vout === input.outpointIndex)),
@@ -182,7 +209,43 @@ export class FakeChain implements ChainClient {
       const list = this.utxos.get(address.address) ?? [];
       list.push({ txid, vout, satoshis: output.valueSatoshis, height: 0 });
       this.utxos.set(address.address, list);
+      this.recordHistory(address.address, txid);
     });
+  }
+
+  private recordHistory(address: string, txid: string): void {
+    const entries = this.history.get(address) ?? [];
+    if (!entries.some((entry) => entry.txid === txid)) entries.push({ txid, height: 0 });
+    this.history.set(address, entries);
+  }
+
+  /** Puts a transaction in a block. */
+  confirm(txid: string, height = 900_001): void {
+    for (const coins of this.utxos.values()) {
+      for (const coin of coins) if (coin.txid === txid) coin.height = height;
+    }
+    for (const entries of this.history.values()) {
+      for (const entry of entries) if (entry.txid === txid) entry.height = height;
+    }
+  }
+
+  /** Removes an unconfirmed transaction, as when a conflicting one wins; its inputs are unspent again. */
+  forget(txid: string): void {
+    const tx = decodeTransaction(hexToBin(this.transactions.get(txid) ?? ''));
+    if (typeof tx === 'string') throw new Error(tx);
+    this.transactions.delete(txid);
+    for (const [address, list] of this.utxos) this.utxos.set(address, list.filter((u) => u.txid !== txid));
+    for (const [address, list] of this.history) this.history.set(address, list.filter((e) => e.txid !== txid));
+    for (const input of tx.inputs) {
+      const sourceTxid = binToHex(input.outpointTransactionHash);
+      const source = decodeTransaction(hexToBin(this.transactions.get(sourceTxid) ?? ''));
+      if (typeof source === 'string') continue;
+      const output = source.outputs[input.outpointIndex];
+      const address = lockingBytecodeToCashAddress({ bytecode: output.lockingBytecode, prefix: 'bitcoincash' });
+      if (typeof address === 'string') continue;
+      const coin = { txid: sourceTxid, vout: input.outpointIndex, satoshis: output.valueSatoshis, height: 0 };
+      this.utxos.set(address.address, [...(this.utxos.get(address.address) ?? []), coin]);
+    }
   }
 
   /** Creates a tx paying `amounts` to `address` and returns the "txid:vout" outpoints. */
@@ -274,6 +337,24 @@ export function signDigestSchnorr(digest: Uint8Array, wif: string): string {
   const signature = secp256k1.signMessageHashSchnorr(key.privateKey, digest);
   if (typeof signature === 'string') throw new Error(signature);
   return binToHex(signature);
+}
+
+/** A transaction that spends one coin to nowhere in particular; for code that only looks at inputs. */
+export function buildSpendingTransaction(txid: string, vout: number): { txid: string; hex: string } {
+  const bin = encodeTransaction({
+    version: 2,
+    locktime: 0,
+    inputs: [
+      {
+        outpointTransactionHash: hexToBin(txid),
+        outpointIndex: vout,
+        sequenceNumber: 0xffffffff,
+        unlockingBytecode: new Uint8Array(),
+      },
+    ],
+    outputs: [{ lockingBytecode: hexToBin('6a'), valueSatoshis: 0n }],
+  });
+  return { txid: hashTransaction(bin), hex: binToHex(bin) };
 }
 
 export interface FundingTxOptions {

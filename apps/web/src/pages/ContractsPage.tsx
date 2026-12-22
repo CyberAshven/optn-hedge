@@ -240,6 +240,16 @@ function MutualClose({
   );
 }
 
+/** Everything the open-source settle tool needs to pay out this contract without this site. */
+function saveContractFile(contract: MatchedContract): void {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(contract, null, 2)], { type: 'application/json' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `optn-hedge-contract-${contract.contractAddress.split(':').pop()?.slice(0, 16)}.json`;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
 export function ContractsPage({
   contracts,
   selectedAddress,
@@ -479,11 +489,9 @@ export function ContractsPage({
                   </div>
                 </div>
                 <div className="stat-box">
-                  <div className="k">Maturity Timestamp</div>
+                  <div className="k">Maturity (UTC)</div>
                   <div className="v mono">
-                    {new Date(
-                      Number(selected.maturityTimestamp) * 1000,
-                    ).toISOString()}
+                    {new Date(Number(selected.maturityTimestamp) * 1000).toISOString().slice(0, 16).replace('T', ' ')}
                   </div>
                 </div>
               </div>
@@ -571,6 +579,14 @@ export function ContractsPage({
                     onClick={handleCheckSettlement}
                   >
                     Check Settlement
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    title="Keep this file: it settles the contract without this site"
+                    onClick={() => saveContractFile(selected)}
+                  >
+                    Save contract file
                   </button>
                   {selected.status === 'settlement_ready' && (
                     <button

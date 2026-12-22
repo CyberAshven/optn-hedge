@@ -43,6 +43,40 @@ export function DocsPage({ oracles, oracleStatus }: DocsPageProps) {
       </div>
 
       <div className="card">
+        <h3 style={{ marginTop: 0 }}>Two ways to trade</h3>
+        <ul style={{ margin: 0, paddingLeft: 20, lineHeight: 1.6 }}>
+          <li>
+            <strong>Batch auction:</strong> placing an order costs nothing. After a match both traders
+            sign one funding transaction.
+          </li>
+          <li>
+            <strong>On-chain offers:</strong> you lock coins once with the terms you accept, and anyone
+            can fill them. No second signature. Cancel at any time; an expired offer is sent back to you.
+          </li>
+        </ul>
+      </div>
+
+      <div className="card">
+        <h3 style={{ marginTop: 0 }}>Know the risks</h3>
+        <ul style={{ margin: 0, paddingLeft: 20, lineHeight: 1.6 }}>
+          <li>Leveraged positions can lose all of their collateral when a liquidation price is reached.</li>
+          <li>
+            Contracts settle on the price signed by the oracle shown below. OPTN does not run that oracle
+            and cannot correct or refund a wrong price.
+          </li>
+          <li>
+            An on-chain offer is a limit order. It can be filled at any oracle price signed inside its time
+            window and price range, so keep both narrow.
+          </li>
+          <li>The on-chain offer contract is new and has not had an outside audit. Start small.</li>
+          <li>
+            Nobody can reverse a transaction. Save the contract file from the Contracts page: with it, the
+            open-source settle tool pays out the contract even when this site is gone.
+          </li>
+        </ul>
+      </div>
+
+      <div className="card">
         <div
           style={{
             display: 'flex',

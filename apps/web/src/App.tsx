@@ -17,6 +17,7 @@ import { WizardConnectWallet, type WalletStatus } from './wallet/wizardConnect';
 import { ContractsPage } from './pages/ContractsPage';
 import { DocsPage } from './pages/DocsPage';
 import { LandingPage } from './pages/LandingPage';
+import { OnchainOffersPage } from './pages/OnchainOffersPage';
 import { OrderbookPage } from './pages/OrderbookPage';
 import { TradePage } from './pages/TradePage';
 
@@ -257,6 +258,14 @@ export function App() {
         )}
         {activeTab === 'auction' && (
           <AuctionPage
+            wallet={wallet}
+            walletStatus={walletStatus}
+            onOpenWallet={() => setWalletOpen(true)}
+          />
+        )}
+        {activeTab === 'offers' && (
+          <OnchainOffersPage
+            oracles={oracles}
             wallet={wallet}
             walletStatus={walletStatus}
             onOpenWallet={() => setWalletOpen(true)}

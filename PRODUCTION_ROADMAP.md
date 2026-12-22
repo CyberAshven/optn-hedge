@@ -19,6 +19,10 @@ This document tracks everything required to take **OPTN Hedge** from its current
 | Web dApp (`apps/web`) | MVP | Live simulator, 9-oracle tickers, orderbook, contracts view, docs/audit PDFs |
 | Atomic Collaborative P2P Funding + WizardConnect | Done | Both traders fund one transaction from their wallets; signing window, price-move guard, default handling; verified on chipnet. Real Paytaca/Selene run still to do |
 | Electrum/Fulcrum UTXO Verification & Auto-Broadcast Settlement | Done (TypeScript) | Funding checked on chain; liquidation/maturation payouts broadcast automatically; verified on chipnet (maturation payout tx `d1059588…1475`) |
+| On-chain offers (offer covenant, indexer, matcher, web page, bot takes) | Built, not audited | CashScript covenant in `contracts/`; every spending path tested in the BCH 2026 VM and against the vendored library; fills, takes, cancel, refund and settlement run on chipnet 2026-12-22. Needs an outside audit before the size cap is lifted |
+| Start-price check against Chainlink | Done (TypeScript) | No new contracts while the settlement oracle and Chainlink's BCH/USD differ by more than 2% |
+| Deployment check (`npm --workspace @optn-hedge/server run preflight`) | Done | Payout addresses, Electrum servers, oracle age and end date, price check, engine, backups, size cap |
+| CI (`.github/workflows/ci.yml`) | Done | Rust, web and server, contract rebuild, and Docker images on every pull request |
 | Mutual Early Redemption (Cooperative Close) | Done (TypeScript) | Server + wallet panel; verified on chipnet; real-wallet contract-input signing still to test |
 | Production Hardening (SQLite, rate limits, HTTPS, backups) | Done (TypeScript) | SQLite store with transactions, one-time JSON import and scheduled online backups done 2026-12-12 (TypeScript, built-in `node:sqlite`, plain SQL schema portable to `crates/optn-store`). Per-IP rate limits, WebSocket caps, security headers and a Caddy HTTPS edge (automatic certificates) done 2026-12-12. Chipnet end-to-end runs done |
 
@@ -161,7 +165,7 @@ Before opening OPTN Hedge to public mainnet users, every item below must pass:
 - [ ] **Chipnet Full Lifecycle Test:**
   - [ ] Post offer (signed via WalletConnect v2) → Take offer → Atomic collaborative funding broadcast → Electrum UTXO verification.
   - [ ] Automated on-chain **liquidation** broadcast & confirmation.
-  - [ ] Automated on-chain **maturation** broadcast & confirmation (verifying `previousMessage` boundary proof).
+  - [x] Automated on-chain **maturation** broadcast & confirmation (verifying `previousMessage` boundary proof).
   - [ ] Cooperative **mutual early redemption** broadcast & confirmation.
   - [ ] Oracle Primary outage → automatic Fallback failover → automatic Primary recovery.
 - [ ] **Security & Supply-Chain Audit:**
@@ -169,7 +173,9 @@ Before opening OPTN Hedge to public mainnet users, every item below must pass:
   - [ ] `supply-chain-guard` passes with `0 hits`.
   - [ ] Zero private keys, WIFs, or personal payout addresses in git history or public API responses.
   - [ ] Browser test-key generator disabled in mainnet builds.
+- [ ] **Outside audit of the offer covenant** (`contracts/offer.template.cash`).
 - [ ] **Mainnet Canary:**
+  - [ ] `preflight` passes with the production `.env`, and `MAX_ORDER_LOTS` is set.
   - [ ] Deploy to production server with `.env` payout recipients configured.
   - [ ] Execute one small-value real BCH Hedge contract from match → atomic funding → maturation/mutual close and verify every on-chain output on a block explorer.
   - [ ] Enable automated SQLite backups and uptime alerts (server, Electrum peers, settlement watcher, oracle relay).

@@ -10,6 +10,7 @@ import {
   ANYHEDGE_DUST_LIMIT,
   buildOptnHedgeFeeOutputs,
   computeContractEconomyFromCollateral,
+  fetchChainlinkPrice,
   generatePayoutCurve,
   buildOptnUsdOracleEntries,
   buildOracleCatalog,
@@ -28,8 +29,11 @@ import {
   type MutualCloseKind,
   type SubmitMutualCloseRequest,
   type SeriesOrderStatus,
+  type OnchainOfferStatus,
+  type PrepareOfferRequest,
   type SubmitOrderRequest,
   type TakeOfferRequest,
+  type TakeOnchainOfferRequest,
 } from '@optn-hedge/shared';
 import { loadServerConfig, resolveBackupDir, type ServerConfig } from './config.js';
 import { AnyHedgeService } from './services/anyhedgeService.js';
@@ -47,6 +51,9 @@ import { BatchAuctionService } from './services/batchAuctionService.js';
 import { FundingSessionService } from './services/fundingSessionService.js';
 import { MutualCloseService } from './services/mutualCloseService.js';
 import { RustMatchEngine } from './services/matchEngine.js';
+import { OnchainOfferService } from './services/onchainOfferService.js';
+import { PriceGuard } from './services/priceGuard.js';
+import { withoutFeeAddresses } from './services/publicJson.js';
 import { StateStore } from './store.js';
 import { BackupScheduler } from './services/backupScheduler.js';
 import {
@@ -66,6 +73,8 @@ export interface OptnHedgeAppContext {
   orderbookService: OrderbookService;
   settlementWatcher: SettlementWatcher;
   batchAuction: BatchAuctionService | null;
+  onchainOffers: OnchainOfferService | null;
+  priceGuard: PriceGuard;
   fundingSessions: FundingSessionService | null;
   mutualClose: MutualCloseService | null;
   backups: BackupScheduler | null;
@@ -103,7 +112,7 @@ export async function createOptnHedgeApp(
 
   const clients = new Set<WebSocket>();
   const broadcast = (payload: unknown): void => {
-    const raw = JSON.stringify(payload);
+    const raw = JSON.stringify(payload, withoutFeeAddresses);
     for (const ws of clients) {
       if (ws.readyState === 1) {
         ws.send(raw);
@@ -140,6 +149,7 @@ export async function createOptnHedgeApp(
         oracleStatus: oracleService.getRelayStatus(),
       });
       void batchAuction?.runDueBatches();
+      void onchainOffers?.matchOffers();
     },
   );
   const networkProvider = config.electrumServers
@@ -149,6 +159,13 @@ export async function createOptnHedgeApp(
     config.feeConfig,
     new AnyHedgeManager(networkProvider ? { networkProvider } : {}),
   );
+  const priceGuard = new PriceGuard({
+    fetchReference:
+      config.chainlinkRpcUrls.length > 0
+        ? () => fetchChainlinkPrice({ rpcUrls: config.chainlinkRpcUrls })
+        : null,
+    maxDeviationBps: config.priceGuardMaxDeviationBps,
+  });
   const orderbookService = new OrderbookService({
     store,
     oracleService,
@@ -156,28 +173,49 @@ export async function createOptnHedgeApp(
     feeConfig: config.feeConfig,
     oracleCatalog,
     network: config.bchNetwork,
+    priceGuard,
     onEvent: (event: OrderbookEvent) => broadcast(event),
   });
   const chain = networkProvider ? new ElectrumChainClient(networkProvider) : null;
+  const engine = config.matchEngineBinary ? new RustMatchEngine(config.matchEngineBinary) : null;
   let batchAuction: BatchAuctionService | null = null;
   let batchAuctionUnavailable = '';
   if (!chain) {
     batchAuctionUnavailable = 'chain access is disabled (ELECTRUM_SERVERS=none)';
-  } else if (!config.matchEngineBinary) {
+  } else if (!engine) {
     batchAuctionUnavailable = 'optn-match binary not found (build it or set OPTN_MATCH_BIN)';
   } else {
     batchAuction = new BatchAuctionService({
       store,
       oracleService,
       anyhedgeService,
-      engine: new RustMatchEngine(config.matchEngineBinary),
+      engine,
       chain,
       network: config.bchNetwork,
       oracleCatalog,
       unitCodes: config.seriesUnitCodes,
+      priceGuard,
+      maxOrderLots: config.maxOrderLots,
       onEvent: (event) => broadcast(event),
     });
   }
+  const onchainOffers = chain
+    ? new OnchainOfferService({
+        store,
+        chain,
+        oracleService,
+        anyhedgeService,
+        engine,
+        priceGuard,
+        feeConfig: config.feeConfig,
+        network: config.bchNetwork,
+        oracleCatalog,
+        unitCodes: config.seriesUnitCodes,
+        maxLots: config.maxOrderLots,
+        maxPriceMoveBps: config.fundingMaxPriceMoveBps,
+        onEvent: (event) => broadcast(event),
+      })
+    : null;
   if (batchAuctionUnavailable) {
     console.warn(`Batch auction disabled: ${batchAuctionUnavailable}.`);
   }
@@ -221,10 +259,12 @@ export async function createOptnHedgeApp(
       })
     : null;
   let fundingExpiryTimer: NodeJS.Timeout | null = null;
+  let onchainOfferTimer: NodeJS.Timeout | null = null;
 
   const app = express();
   app.set('trust proxy', config.trustProxy);
   app.disable('x-powered-by');
+  app.set('json replacer', withoutFeeAddresses);
   app.use((_req: Request, res: Response, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
@@ -253,6 +293,8 @@ export async function createOptnHedgeApp(
       network: config.bchNetwork,
       chainVerification: settlementWatcher.hasChain,
       batchAuction: batchAuction !== null,
+      onchainOffers: onchainOffers !== null,
+      priceGuard: priceGuard.status(oracleService.getBchUsdHumanPrice()),
       settlementAutoBroadcast: config.settlementAutoBroadcast,
     });
   });
@@ -738,6 +780,92 @@ export async function createOptnHedgeApp(
     res.json({ batches: auction.listBatches(seriesId, limit) });
   });
 
+  const withOffers =
+    (work: (offers: OnchainOfferService, req: Request, res: Response) => Promise<void>) =>
+    async (req: Request, res: Response): Promise<void> => {
+      if (!onchainOffers) {
+        res.status(503).json({ error: 'On-chain offers need chain access (ELECTRUM_SERVERS).' });
+        return;
+      }
+      try {
+        await work(onchainOffers, req, res);
+      } catch (error) {
+        res.status(400).json({ error: error instanceof Error ? error.message : 'Request failed.' });
+      }
+    };
+
+  app.get(
+    '/api/v1/onchain-offers',
+    withOffers(async (offers, req, res) => {
+      const status = typeof req.query.status === 'string' ? req.query.status : 'open';
+      if (!['open', 'filled', 'cancelled', 'refunded', 'dropped'].includes(status)) {
+        throw new Error('status must be open, filled, cancelled, refunded or dropped.');
+      }
+      const limit = Number.parseInt(String(req.query.limit ?? ''), 10);
+      res.json({
+        offers: offers.list({
+          seriesId: typeof req.query.seriesId === 'string' ? req.query.seriesId : undefined,
+          status: status as OnchainOfferStatus,
+          limit: Number.isFinite(limit) ? limit : undefined,
+        }),
+      });
+    }),
+  );
+
+  app.get(
+    '/api/v1/onchain-offers/:id',
+    withOffers(async (offers, req, res) => {
+      const offer = offers.get(String(req.params.id ?? ''));
+      if (!offer) {
+        res.status(404).json({ error: 'Offer not found.' });
+        return;
+      }
+      res.json({ offer });
+    }),
+  );
+
+  app.post(
+    '/api/v1/onchain-offers/prepare',
+    withOffers(async (offers, req, res) => {
+      res.json({ prepared: await offers.prepareOffer((req.body ?? {}) as PrepareOfferRequest) });
+    }),
+  );
+
+  app.post(
+    '/api/v1/onchain-offers',
+    withOffers(async (offers, req, res) => {
+      const body = (req.body ?? {}) as { transactionHex?: unknown; txid?: unknown };
+      const offer = await offers.submitOffer({
+        transactionHex: typeof body.transactionHex === 'string' ? body.transactionHex : undefined,
+        txid: typeof body.txid === 'string' ? body.txid : undefined,
+      });
+      res.status(201).json({ offer });
+    }),
+  );
+
+  app.post(
+    '/api/v1/onchain-offers/:id/take',
+    withOffers(async (offers, req, res) => {
+      const request = (req.body ?? {}) as TakeOnchainOfferRequest;
+      res.json({ prepared: await offers.prepareTake(String(req.params.id ?? ''), request) });
+    }),
+  );
+
+  app.post(
+    '/api/v1/onchain-offers/:id/cancel',
+    withOffers(async (offers, req, res) => {
+      res.json({ prepared: offers.prepareCancel(String(req.params.id ?? '')) });
+    }),
+  );
+
+  app.post(
+    '/api/v1/onchain-offers/:id/submit',
+    withOffers(async (offers, req, res) => {
+      const signed = String((req.body as { signedTransactionHex?: unknown } | undefined)?.signedTransactionHex ?? '');
+      res.json({ offer: await offers.submitSpend(String(req.params.id ?? ''), signed) });
+    }),
+  );
+
   if (fs.existsSync(config.docsArchiveDir)) {
     app.use('/docs/archive', express.static(config.docsArchiveDir));
   }
@@ -786,6 +914,24 @@ export async function createOptnHedgeApp(
         void fundingSessions.expireSessions().catch(() => undefined);
       }, 15_000);
     }
+    if (onchainOffers) {
+      let following = false;
+      const followOffers = async (): Promise<void> => {
+        // A slow chain server must not pile up rounds; the next one starts after this one ends.
+        if (following) return;
+        following = true;
+        try {
+          await onchainOffers.refresh();
+          await onchainOffers.refundExpired();
+        } finally {
+          following = false;
+        }
+      };
+      onchainOfferTimer = setInterval(() => {
+        void followOffers().catch((error: unknown) => console.warn('On-chain offer poll failed:', error));
+      }, config.onchainOfferPollMs);
+    }
+    priceGuard.start();
     backups?.start();
     await new Promise<void>((resolve) => {
       server.listen(config.port, config.host, resolve);
@@ -796,6 +942,8 @@ export async function createOptnHedgeApp(
     oracleService.stopPolling();
     settlementWatcher.stop();
     if (fundingExpiryTimer) clearInterval(fundingExpiryTimer);
+    if (onchainOfferTimer) clearInterval(onchainOfferTimer);
+    priceGuard.stop();
     clearInterval(rateLimitPruneTimer);
     for (const ws of clients) {
       ws.close();
@@ -818,6 +966,8 @@ export async function createOptnHedgeApp(
     orderbookService,
     settlementWatcher,
     batchAuction,
+    onchainOffers,
+    priceGuard,
     fundingSessions,
     mutualClose,
     backups,

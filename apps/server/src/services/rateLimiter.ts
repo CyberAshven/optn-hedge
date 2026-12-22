@@ -85,11 +85,19 @@ export interface RateLimitConfig {
 }
 
 /** Endpoints that hit the chain or run simulations get the strict "heavy" budget. */
-const HEAVY_ROUTES = new Set(['POST /api/v1/chain/utxos', 'POST /api/v1/simulate']);
+const HEAVY_ROUTES = new Set([
+  'POST /api/v1/chain/utxos',
+  'POST /api/v1/simulate',
+  'POST /api/v1/onchain-offers',
+  'POST /api/v1/onchain-offers/prepare',
+]);
+/** Take and submit look up every coin they spend. */
+const HEAVY_OFFER_ROUTE = /^\/api\/v1\/onchain-offers\/[^/]+\/(take|submit)$/;
 
 export function classifyRequest(method: string, path: string): RateClass | null {
   if (!path.startsWith('/api/')) return null;
   if (HEAVY_ROUTES.has(`${method} ${path}`)) return 'heavy';
+  if (method === 'POST' && HEAVY_OFFER_ROUTE.test(path)) return 'heavy';
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return 'read';
   return 'write';
 }

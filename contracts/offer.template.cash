@@ -1,0 +1,170 @@
+pragma cashscript 0.14.0;
+
+// OPTN Hedge offer covenant.
+//
+// A trader locks coins here once, together with the terms they accept. Anyone may then fill the offer by
+// spending it into one AnyHedge v0.12 contract that matches those terms exactly; the trader signs nothing more.
+// The covenant recomputes the AnyHedge redeem script from the signed oracle price and checks the output byte for
+// byte, so the filler chooses only the counterparty, the size, and which signed price inside the window is used.
+//
+// Transaction layout for a fill (indexes are fixed so one output can never satisfy two offers):
+//   inputs[0]  short side: a short offer, or any other coin
+//   inputs[1]  long side:  a long offer, or any other coin
+//   outputs[0] the AnyHedge contract
+//   outputs[1] change or remainder of the short offer in inputs[0]
+//   outputs[2] change or remainder of the long offer in inputs[1]
+//   further inputs and outputs are free (fees, taker change)
+//
+// Known limit: script cannot prove that a price message is the latest one. The filler may use any message signed
+// inside [validFrom, validUntil] whose price is inside [minStartPrice, maxStartPrice], also after validUntil has
+// passed. The price range is therefore a limit price, and refund() exists so expired offers get swept home by anyone.
+
+// AnyHedge v0.12 fixed amounts. The payout transaction pays 1 sat/byte: 289 bytes plus the redeem script.
+int constant ANYHEDGE_DUST = 1332;
+int constant ANYHEDGE_PAYOUT_BASE_BYTES = 289;
+// Compiled AnyHedge v0.12 (vendor/anyhedge-contracts/contracts/v0.12/artifact.json), without constructor arguments.
+bytes constant ANYHEDGE_CODE = __ANYHEDGE_CODE__;
+
+int constant BPS = 10000;
+int constant P2PKH_DUST = 546;
+int constant MAX_REFUND_FEE = 2500;
+
+contract OptnHedgeOffer(
+    pubkey ownerPubkey,         // cancels the offer, receives change and payouts (P2PKH), co-signs early closes
+    int    side,                // 0 = short, 1 = long
+    pubkey oraclePubkey,
+    int    unitsXSatsPerLot,    // nominal oracle units of one lot x 1e8
+    int    lowLiquidationBps,   // of the start price
+    int    highLiquidationBps,  // of the start price
+    bool   isSimpleHedge,       // short side at 1x: the cost at high liquidation counts as zero
+    int    durationSeconds,
+    int    limitPremiumBps,     // of the nominal value; short pays at most this, long receives at least this
+    int    feeBps,              // most the filler may take for fees, of the nominal value
+    int    fixedCostSats,       // most the filler may take per fill on top (contract miner fee, dust, tx fee)
+    int    minStartPrice,
+    int    maxStartPrice,
+    int    validFrom,           // start message timestamp window
+    int    validUntil,
+    int    refundTime,          // from this median time past on, anyone may send the coins back
+    int    minFillLots,
+    bytes4 lots                 // must stay last: it is the first push of the redeem script, replaced on a partial fill
+) {
+    function fill(
+        bytes   startMessage,
+        datasig startSignature,
+        bytes   counterpartyPubkey,
+        bytes   counterpartyPkh,
+        int     fillLots
+    ) {
+        // One short offer and one long offer per transaction, each with its own change output.
+        require(this.activeInputIndex == side, "offer input index");
+        require(startMessage.length == 16, "message length");
+        require(counterpartyPubkey.length == 33, "counterparty key length");
+        require(counterpartyPkh.length == 20, "counterparty hash length");
+
+        // The start price: any price message signed by the agreed oracle inside the agreed window and range.
+        require(checkDataSig(startSignature, startMessage, oraclePubkey), "oracle signature");
+        int startTimestamp = int(startMessage.split(4)[0]);
+        require(int(startMessage.split(8)[1].split(4)[0]) > 0, "not a price message");
+        int startPrice = int(startMessage.split(12)[1]);
+        require(startTimestamp >= validFrom, "message too early");
+        require(startTimestamp <= validUntil, "message too late");
+        require(startPrice >= minStartPrice, "price below range");
+        require(startPrice <= maxStartPrice, "price above range");
+
+        // Contract amounts, with the AnyHedge library's own rounding.
+        int offeredLots = int(lots);
+        int unitsXSats = fillLots * unitsXSatsPerLot;
+        int lowPrice = (startPrice * lowLiquidationBps + 5000) / BPS;
+        int highPrice = (startPrice * highLiquidationBps + 5000) / BPS;
+        int satsAtStart = unitsXSats / startPrice;
+        int satsAtHigh = 0;
+        if (!isSimpleHedge) {
+            satsAtHigh = unitsXSats / highPrice;
+        }
+        int payoutSats = unitsXSats / lowPrice - satsAtHigh;
+
+        // What this side may spend, and who sits where in the contract.
+        int spend = fixedCostSats + satsAtStart * feeBps / BPS;
+        int premium = satsAtStart * limitPremiumBps / BPS;
+        bytes ownerLock = new LockingBytecodeP2PKH(hash160(ownerPubkey));
+        bytes counterpartyLock = new LockingBytecodeP2PKH(unsafe_bytes20(counterpartyPkh));
+        bytes shortKey = bytes(ownerPubkey);
+        bytes longKey = counterpartyPubkey;
+        bytes shortLock = ownerLock;
+        bytes longLock = counterpartyLock;
+        if (side == 0) {
+            spend = spend + satsAtStart - satsAtHigh + premium;
+        } else {
+            spend = spend + payoutSats - satsAtStart + satsAtHigh - premium;
+            shortKey = counterpartyPubkey;
+            longKey = bytes(ownerPubkey);
+            shortLock = counterpartyLock;
+            longLock = ownerLock;
+        }
+
+        // outputs[0] is the AnyHedge v0.12 contract for exactly these terms, fully funded.
+        bytes maturityBytes = bytes(startTimestamp + durationSeconds);
+        bytes highBytes = bytes(highPrice);
+        bytes lowBytes = bytes(lowPrice);
+        bytes payoutBytes = bytes(payoutSats);
+        bytes atHighBytes = bytes(satsAtHigh);
+        bytes unitsBytes = bytes(unitsXSats);
+        bytes hedgeScript =
+            toPaddedBytes(maturityBytes.length, 1) + maturityBytes
+            + 0x04 + startMessage.split(4)[0]
+            + toPaddedBytes(highBytes.length, 1) + highBytes
+            + toPaddedBytes(lowBytes.length, 1) + lowBytes
+            + toPaddedBytes(payoutBytes.length, 1) + payoutBytes
+            + toPaddedBytes(atHighBytes.length, 1) + atHighBytes
+            + toPaddedBytes(unitsBytes.length, 1) + unitsBytes
+            + 0x21 + bytes(oraclePubkey)
+            + 0x19 + longLock
+            + 0x19 + shortLock
+            + 0x51
+            + 0x21 + longKey
+            + 0x21 + shortKey
+            + ANYHEDGE_CODE;
+        require(tx.outputs[0].lockingBytecode == new LockingBytecodeP2SH32(hash256(hedgeScript)), "contract terms");
+        require(
+            tx.outputs[0].value == payoutSats + ANYHEDGE_DUST + ANYHEDGE_PAYOUT_BASE_BYTES + hedgeScript.length,
+            "contract amount"
+        );
+        require(tx.outputs[0].tokenCategory == 0x, "contract carries a token");
+
+        // Everything this side did not agree to spend goes back: to the owner, or into the same offer with fewer lots.
+        int owed = tx.inputs[this.activeInputIndex].value - spend;
+        int changeIndex = side + 1;
+        if (fillLots == offeredLots) {
+            if (owed >= P2PKH_DUST) {
+                require(tx.outputs[changeIndex].lockingBytecode == ownerLock, "change address");
+                require(tx.outputs[changeIndex].value >= owed, "change amount");
+                require(tx.outputs[changeIndex].tokenCategory == 0x, "change carries a token");
+            }
+        } else {
+            require(fillLots >= minFillLots, "fill too small");
+            require(fillLots < offeredLots, "fill too large");
+            bytes remainder = 0x04 + toPaddedBytes(offeredLots - fillLots, 4) + this.activeBytecode.split(5)[1];
+            require(
+                tx.outputs[changeIndex].lockingBytecode == new LockingBytecodeP2SH32(hash256(remainder)),
+                "remainder terms"
+            );
+            require(tx.outputs[changeIndex].value >= owed, "remainder amount");
+            require(tx.outputs[changeIndex].tokenCategory == 0x, "remainder carries a token");
+        }
+    }
+
+    // The owner takes the coins back at any time.
+    function cancel(sig ownerSignature) {
+        require(checkSig(ownerSignature, ownerPubkey), "owner signature");
+    }
+
+    // Anyone sends an expired offer home. Alone in its transaction, so no other covenant can share its output.
+    function refund() {
+        require(tx.time >= refundTime, "not refundable yet");
+        require(tx.inputs.length == 1, "refund must be alone");
+        require(tx.outputs[0].lockingBytecode == new LockingBytecodeP2PKH(hash160(ownerPubkey)), "refund address");
+        require(tx.outputs[0].value >= tx.inputs[0].value - MAX_REFUND_FEE, "refund amount");
+        require(tx.outputs[0].tokenCategory == 0x, "refund carries a token");
+    }
+}

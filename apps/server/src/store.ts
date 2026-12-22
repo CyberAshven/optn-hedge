@@ -4,6 +4,7 @@ import { backup as sqliteBackup, DatabaseSync } from 'node:sqlite';
 import type {
   BatchRecord,
   MatchedContract,
+  OnchainOffer,
   P2POffer,
   SeriesOrder,
 } from '@optn-hedge/shared';
@@ -28,6 +29,30 @@ export interface TraderReputation {
   fundingDefaults: number;
 }
 
+/** Looks at the chain in a row that did not show a transaction which should be there. */
+export interface Absence {
+  sinceMs: number;
+  looks: number;
+}
+
+/** The coin an offer sat on before an unconfirmed spend, kept to undo the spend if it never confirms. */
+export interface PendingOfferSpend {
+  txid: string;
+  seenAtMs: number;
+  absent?: Absence;
+  contractAddress?: string;
+  previous: { lots: number; txid: string; vout: number; satoshis: string; address: string };
+}
+
+export interface StoredOnchainOffer extends OnchainOffer {
+  /** Unconfirmed spends, oldest first. */
+  pendingSpends: PendingOfferSpend[];
+  /** Transaction of the last coin seen in a block; an offer on that coin cannot disappear. */
+  confirmedTxid?: string;
+  /** Set while the chain does not show the offer's coin or any spend of it. */
+  absent?: Absence;
+}
+
 /** Shape of the flat JSON file used before SQLite; imported once on first start. */
 interface LegacyJsonState {
   offers?: StoredOfferRecord[];
@@ -45,7 +70,7 @@ export const MAX_STORED_BATCHES = 5_000;
 export const DATABASE_FILE_NAME = 'optn-hedge.db';
 export const LEGACY_JSON_FILE_NAME = 'optn-hedge-state.json';
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 const SCHEMA_V1 = `
 CREATE TABLE offers (
@@ -81,6 +106,15 @@ CREATE TABLE meta (
 ) STRICT;
 `;
 
+const SCHEMA_V2 = `
+CREATE TABLE onchain_offers (
+  id TEXT PRIMARY KEY,
+  status TEXT NOT NULL,
+  body TEXT NOT NULL
+) STRICT;
+CREATE INDEX onchain_offers_status ON onchain_offers (status);
+`;
+
 /**
  * Server state in one SQLite database (WAL, synchronous=FULL).
  *
@@ -94,6 +128,7 @@ export class StateStore {
   private orders = new Map<string, SeriesOrder>();
   private batches: BatchRecord[] = [];
   private seriesStates = new Map<string, SeriesAuctionState>();
+  private onchainOffers = new Map<string, StoredOnchainOffer>();
   private nextOrderSeq = 1;
   private reputations = new Map<string, TraderReputation>();
   private readonly dirPath: string | null;
@@ -150,9 +185,10 @@ export class StateStore {
         `Database schema version ${version} is newer than this server (${SCHEMA_VERSION}).`,
       );
     }
-    if (version === 0) {
+    if (version < SCHEMA_VERSION) {
       this.transaction(() => {
-        db.exec(SCHEMA_V1);
+        if (version < 1) db.exec(SCHEMA_V1);
+        if (version < 2) db.exec(SCHEMA_V2);
         db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
       });
     }
@@ -197,6 +233,10 @@ export class StateStore {
     for (const row of db.prepare('SELECT body FROM orders').all()) {
       const order = JSON.parse(String(row.body)) as SeriesOrder;
       this.orders.set(order.id, order);
+    }
+    for (const row of db.prepare('SELECT body FROM onchain_offers').all()) {
+      const offer = JSON.parse(String(row.body)) as StoredOnchainOffer;
+      this.onchainOffers.set(offer.id, offer);
     }
     this.batches = db
       .prepare('SELECT body FROM (SELECT seq, body FROM batches ORDER BY seq DESC LIMIT ?) ORDER BY seq')
@@ -326,6 +366,31 @@ export class StateStore {
       for (const order of orders) this.writeOrder(order);
     });
     for (const order of orders) this.orders.set(order.id, order);
+  }
+
+  getOnchainOffers(): StoredOnchainOffer[] {
+    return Array.from(this.onchainOffers.values());
+  }
+
+  getOnchainOffer(id: string): StoredOnchainOffer | undefined {
+    return this.onchainOffers.get(id);
+  }
+
+  /** Persists offer changes together with the contracts a fill created or voided. */
+  async saveOnchainOffers(
+    offers: ReadonlyArray<StoredOnchainOffer>,
+    contracts: ReadonlyArray<MatchedContract> = [],
+  ): Promise<void> {
+    this.transaction(() => {
+      for (const offer of offers) {
+        this.database()
+          .prepare('INSERT OR REPLACE INTO onchain_offers (id, status, body) VALUES (?, ?, ?)')
+          .run(offer.id, offer.status, JSON.stringify(offer));
+      }
+      for (const contract of contracts) this.writeContract(contract);
+    });
+    for (const offer of offers) this.onchainOffers.set(offer.id, offer);
+    for (const contract of contracts) this.contracts.set(contract.contractAddress, contract);
   }
 
   getReputation(publicKey: string): TraderReputation {

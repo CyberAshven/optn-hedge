@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -35,13 +34,16 @@ import { BatchAuctionService } from '../services/batchAuctionService.js';
 import { FundingSessionService } from '../services/fundingSessionService.js';
 import { RustMatchEngine } from '../services/matchEngine.js';
 import { OracleService } from '../services/oracleService.js';
+import { PriceGuard } from '../services/priceGuard.js';
 import { SettlementWatcher } from '../services/settlementWatcher.js';
 import { signedMessageHash, verifyDigestSignature } from '../services/signatures.js';
 import { StateStore } from '../store.js';
 import {
   CapturingNetworkProvider,
   FakeChain,
+  REPO_ROOT,
   TEST_FEE_CONFIG,
+  buildMatchEngine,
   makeTestIdentity,
   seedMessage,
   signDigestSchnorr,
@@ -50,26 +52,11 @@ import {
   type SignedTestMessage,
 } from './fixtures.js';
 
-const REPO_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../../..');
 const CRATE = path.join(REPO_ROOT, 'crates', 'optn-match');
 let engineBinary = '';
 
 beforeAll(() => {
-  // Builds (or reuses) the release binary wherever CARGO_TARGET_DIR points.
-  const build = spawnSync(
-    'cargo',
-    ['build', '--locked', '--release', '-p', 'optn-match', '--message-format=json'],
-    { cwd: REPO_ROOT, encoding: 'utf8', env: { CARGO_BUILD_JOBS: '10', ...process.env } },
-  );
-  if (build.status !== 0) throw new Error(`cargo build failed: ${build.stderr}`);
-  for (const line of build.stdout.split('\n')) {
-    if (!line.startsWith('{')) continue;
-    const message = JSON.parse(line) as { reason?: string; executable?: string | null };
-    if (message.reason === 'compiler-artifact' && message.executable?.endsWith('optn-match')) {
-      engineBinary = message.executable;
-    }
-  }
-  if (!engineBinary) throw new Error('cargo did not report the optn-match executable');
+  engineBinary = buildMatchEngine();
 }, 300_000);
 
 describe('signing digests match crates/optn-match byte for byte', () => {
@@ -161,7 +148,9 @@ describe('verifyDigestSignature', () => {
 const START_TS = 1_760_000_000;
 const SERIES = 'USD-HEDGE-7D';
 
-async function createAuctionFixture(options: { maxPriceMoveBps?: number } = {}) {
+async function createAuctionFixture(
+  options: { maxPriceMoveBps?: number; priceGuard?: PriceGuard; maxOrderLots?: number } = {},
+) {
   const oracle = makeTestIdentity(7);
   const short = makeTestIdentity(11);
   const long = makeTestIdentity(22);
@@ -187,6 +176,8 @@ async function createAuctionFixture(options: { maxPriceMoveBps?: number } = {}) 
     chain,
     network: 'mainnet',
     oracleCatalog: [entry],
+    priceGuard: options.priceGuard,
+    maxOrderLots: options.maxOrderLots,
     now,
   });
   const watcher = new SettlementWatcher({ store, oracleService, anyhedgeService, chain, now });
@@ -313,6 +304,36 @@ describe('BatchAuctionService', () => {
     expect(second.input.orders.map((o) => o.id)).toEqual(['ord-1', late.id]);
     expect(second.result.matchedLots).toBe(6);
     expect(fx.store.getOrder('ord-1')?.status).toBe('filled');
+  });
+
+  it('clears no batch on a price Chainlink contradicts, and clears on the next one that agrees', async () => {
+    const priceGuard = new PriceGuard({
+      fetchReference: async () => ({ price: 400, updatedAtMs: Date.now() }),
+      maxDeviationBps: 200,
+    });
+    await priceGuard.refresh();
+    const fx = await createAuctionFixture({ priceGuard });
+    const shortCoins = fx.chain.fund(fx.short.address, [100_000_000n], 1);
+    const longCoins = fx.chain.fund(fx.long.address, [100_000_000n], 2);
+    await fx.auction.submitOrder(fx.order(fx.short, 'short', 10, 20, shortCoins));
+    await fx.auction.submitOrder(fx.order(fx.long, 'long', 10, 10, longCoins));
+    const wrong = await publishNext(fx, fx.start, 40_801);
+    expect(await fx.auction.runDueBatches()).toEqual([]);
+    expect(fx.store.getOrders().map((o) => o.status)).toEqual(['open', 'open']);
+    await publishNext(fx, wrong, 40_800);
+    const [batch] = await fx.auction.runDueBatches();
+    expect(batch.result.matchedLots).toBe(10);
+  });
+
+  it('caps the order size at the configured maximum', async () => {
+    const fx = await createAuctionFixture({ maxOrderLots: 10 });
+    const coins = fx.chain.fund(fx.short.address, [500_000_000n], 1);
+    await expect(fx.auction.submitOrder(fx.order(fx.short, 'short', 11, 20, coins))).rejects.toThrow(
+      'lots must be an integer from 1 to 10.',
+    );
+    await expect(fx.auction.submitOrder(fx.order(fx.short, 'short', 10, 20, coins))).resolves.toMatchObject({
+      status: 'open',
+    });
   });
 
   it('requires funds of at least the computed amount: exact passes, 1 sat less fails', async () => {

@@ -2,7 +2,7 @@ import { Wallet, ShieldCheck } from 'lucide-react';
 import type { OracleRelayStatusDto } from '@optn-hedge/shared';
 import type { OracleWithTick } from '../api';
 
-export type PageTab = 'home' | 'trade' | 'auction' | 'orderbook' | 'contracts' | 'docs';
+export type PageTab = 'home' | 'trade' | 'auction' | 'offers' | 'orderbook' | 'contracts' | 'docs';
 
 export interface UserIdentity {
   address: string;
@@ -42,6 +42,7 @@ export function Navbar({
     { id: 'home', label: 'Home' },
     { id: 'trade', label: 'Trade' },
     { id: 'auction', label: 'Auction' },
+    { id: 'offers', label: 'On-chain offers' },
     { id: 'orderbook', label: 'Orderbook' },
     { id: 'contracts', label: 'Contracts' },
     { id: 'docs', label: 'Docs & Audit' },
