@@ -282,6 +282,7 @@ mod tests {
             ("OPTN_ORACLE_PUBLIC_KEYS", "02aa"),
             ("RATE_LIMIT_EXEMPT_IPS", "bot"),
             ("TRUST_PROXY", "10.0.0.0/33"),
+            ("TRUST_PROXY", "10.0.0.1/255"),
             ("OPTN_HEDGE_FEE_RECIPIENT_2", "bitcoincash:qtypo"),
         ] {
             assert!(config(&[wrong]).is_err(), "{wrong:?}");

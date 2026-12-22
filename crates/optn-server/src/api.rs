@@ -688,3 +688,7 @@ async fn follow(app: &App, socket: &mut WebSocket) {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "api_tests.rs"]
+mod tests;

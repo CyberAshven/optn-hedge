@@ -6,27 +6,6 @@ use optn_core::types::SettlementType;
 const COINS: i64 = 1_000_000_000;
 const MINUTE: i64 = 60_000;
 
-fn request(
-    world: &World,
-    trader: &Trader,
-    side: Side,
-    lots: i64,
-    limit: i64,
-) -> PrepareOfferRequest {
-    PrepareOfferRequest {
-        series_id: SERIES.into(),
-        side,
-        owner_pubkey: trader.public_key(),
-        lots,
-        min_fill_lots: Some(1),
-        limit_premium_bps: limit,
-        price_range_bps: None,
-        valid_for_seconds: None,
-        funding_outpoints: vec![world.fund(trader, COINS)],
-        change_address: trader.address(),
-    }
-}
-
 fn from_hex(transaction_hex: String) -> SubmitOfferRequest {
     SubmitOfferRequest {
         transaction_hex: Some(transaction_hex),
@@ -41,23 +20,18 @@ fn from_txid(txid: &str) -> SubmitOfferRequest {
     }
 }
 
-async fn post_as(world: &World, trader: &Trader, request: PrepareOfferRequest) -> OnchainOffer {
-    let prepared = world.app.prepare_offer(request).await.unwrap();
-    let signed = trader.approve(&prepared.wallet_connect_request);
-    world.app.submit_offer(from_hex(signed)).await.unwrap()
-}
-
 async fn post(world: &World, side: Side, lots: i64, limit: i64) -> OnchainOffer {
     let trader = world.trader(side);
-    post_as(world, trader, request(world, trader, side, lots, limit)).await
+    let request = world.offer_request(trader, side, lots, limit);
+    world.post_offer(trader, request).await
 }
 
 /// An offer that is filled with at least `least` lots at a time.
 async fn post_strict(world: &World, side: Side, lots: i64, limit: i64, least: i64) -> OnchainOffer {
     let trader = world.trader(side);
-    let mut request = request(world, trader, side, lots, limit);
+    let mut request = world.offer_request(trader, side, lots, limit);
     request.min_fill_lots = Some(least);
-    post_as(world, trader, request).await
+    world.post_offer(trader, request).await
 }
 
 /// The signed funding of an offer with terms the server did not make.
@@ -143,7 +117,7 @@ async fn an_offer_is_listed_from_its_transaction_alone() {
     assert_eq!(posted.original_lots, 10);
     assert_eq!(posted.id, format!("{}:0", posted.txid));
     assert_eq!(world.chain.balance(&posted.address), posted.satoshis);
-    assert_eq!(open_offers(&world), [posted.id.clone()]);
+    assert_eq!(open_offers(&world), [posted.id.as_str()]);
     let open = OnchainOfferStatus::Open;
     assert!(world
         .app
@@ -201,7 +175,7 @@ async fn what_is_no_offer_is_refused() {
     assert!(spent.unwrap_err().to_string().contains("already spent"));
 
     let prepare = async |change: &dyn Fn(&mut PrepareOfferRequest)| {
-        let mut request = request(&world, &world.short, Side::Short, 10, 20);
+        let mut request = world.offer_request(&world.short, Side::Short, 10, 20);
         change(&mut request);
         let refused = world.app.prepare_offer(request).await;
         refused.unwrap_err().to_string()
@@ -229,7 +203,7 @@ async fn what_is_no_offer_is_refused() {
 async fn an_offer_nobody_could_fill_is_not_listed() {
     let world = World::new(&[]);
     let trader = &world.long;
-    let request = request(&world, trader, Side::Long, 10, 20);
+    let request = world.offer_request(trader, Side::Long, 10, 20);
     let good = world.app.prepare_offer(request).await.unwrap().terms;
     let longest = max_offer_window_seconds(&good.shape, Side::Long);
     let listed = async |change: &dyn Fn(&mut OfferTerms)| {
@@ -273,7 +247,7 @@ async fn an_offer_nobody_could_fill_is_not_listed() {
 async fn offers_are_listed_best_first() {
     let world = World::new(&[]);
     let trader = &world.short;
-    let template = request(&world, trader, Side::Short, 10, 99);
+    let template = world.offer_request(trader, Side::Short, 10, 99);
     let template = world.app.prepare_offer(template).await.unwrap().terms;
     let mut posted = Vec::new();
     for (limit, highest) in [
@@ -430,9 +404,9 @@ async fn many_strict_offers_do_not_stop_the_others() {
     let trader = &world.third;
     for index in 0..21 {
         let side = if index == 0 { Side::Long } else { Side::Short };
-        let mut request = request(&world, trader, side, 21, if index == 0 { 0 } else { 50 });
+        let mut request = world.offer_request(trader, side, 21, if index == 0 { 0 } else { 50 });
         request.min_fill_lots = Some(21);
-        post_as(&world, trader, request).await;
+        world.post_offer(trader, request).await;
     }
     let short = post(&world, Side::Short, 20, 20).await;
     post(&world, Side::Long, 20, 10).await;
@@ -619,7 +593,7 @@ async fn a_take_goes_through_near_its_price_only() {
 async fn a_new_offer_waits_for_the_next_price() {
     let world = World::new(&[]);
     let trader = &world.short;
-    let terms = request(&world, trader, Side::Short, 10, 15);
+    let terms = world.offer_request(trader, Side::Short, 10, 15);
     let mut terms = world.app.prepare_offer(terms).await.unwrap().terms;
     terms.valid_from -= 1_000;
     let funding = funding_with(&world, trader, &terms).await;
@@ -917,12 +891,12 @@ async fn an_offer_whose_funding_vanishes_is_dropped_and_may_come_back() {
     // It turns up again by itself, or its owner posts it again.
     world.chain.add(vanish().await);
     look(&world).await;
-    assert_eq!(open_offers(&world), [posted.id.clone()]);
+    assert_eq!(open_offers(&world), [posted.id.as_str()]);
     let funding = vanish().await;
     let again = world.app.submit_offer(from_hex(funding.encode_hex())).await;
     let again = again.unwrap();
     assert_eq!((&again.id, again.seq), (&posted.id, posted.seq));
-    assert_eq!(open_offers(&world), [posted.id.clone()]);
+    assert_eq!(open_offers(&world), [posted.id.as_str()]);
 
     // A week after its end nobody looks for it any more.
     world.chain.add(vanish().await);

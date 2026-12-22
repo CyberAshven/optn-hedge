@@ -521,11 +521,12 @@ async fn read_answers(reader: impl AsyncRead + Unpin, waiting: Arc<Mutex<Option<
 /// Median time of a run of raw 80-byte block headers.
 fn median_header_time(headers_hex: &str) -> Result<i64> {
     let bytes = hex::decode(headers_hex).unwrap_or_default();
-    if bytes.is_empty() || bytes.len() % 80 != 0 {
+    let (headers, rest) = bytes.as_chunks::<80>();
+    if headers.is_empty() || !rest.is_empty() {
         bail!("Block headers have an unexpected length.");
     }
-    let mut times: Vec<u32> = bytes
-        .chunks_exact(80)
+    let mut times: Vec<u32> = headers
+        .iter()
         .map(|header| u32::from_le_bytes(header[68..72].try_into().unwrap()))
         .collect();
     times.sort_unstable();

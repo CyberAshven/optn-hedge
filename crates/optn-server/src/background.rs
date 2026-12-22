@@ -126,3 +126,93 @@ fn back_up(app: &App) {
         Err(error) => eprintln!("Database backup failed: {error}"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{TempDir, World, SERIES, WEEK};
+    use optn_core::offer_series::OnchainOfferStatus;
+    use optn_core::types::{ContractStatus, Side};
+    use tokio::time::timeout;
+
+    const PATIENCE: Duration = Duration::from_secs(20);
+
+    /// With nobody asking for anything, the server clears the auction, matches
+    /// offers, settles, sends expired offers home and writes backups.
+    #[tokio::test]
+    async fn the_server_works_by_itself_until_it_is_stopped() {
+        let dir = TempDir::new();
+        let store = crate::store::Store::open(&dir.path().join("data")).unwrap();
+        let backups = dir.path().join("backups");
+        let world = World::with_store(
+            store,
+            &[
+                ("ORACLE_POLL_MS", "20"),
+                ("SETTLEMENT_POLL_MS", "20"),
+                ("ONCHAIN_OFFER_POLL_MS", "20"),
+                ("BACKUP_DIR", backups.to_str().unwrap()),
+            ],
+        );
+        let app = &world.app;
+        let contract = world.funded_contract(WEEK).await;
+        for side in [Side::Short, Side::Long] {
+            world.place(side, 10, 20).await;
+        }
+        let post = async |side, lots, limit, seconds| {
+            let trader = world.trader(side);
+            let mut request = world.offer_request(trader, side, lots, limit);
+            request.price_range_bps = Some(5_000);
+            request.valid_for_seconds = Some(seconds);
+            world.post_offer(trader, request).await
+        };
+        let crossing = [
+            post(Side::Short, 9, 20, 7_200).await,
+            post(Side::Long, 9, 20, 7_200).await,
+        ];
+        let expiring = post(Side::Short, 5, -50, 600).await;
+
+        let (stop, stopping) = watch::channel(false);
+        let mut jobs = start(app, &stopping);
+        let mut events = app.events.subscribe();
+        let wait_for = async |done: &dyn Fn() -> bool| {
+            let done = timeout(PATIENCE, async {
+                while !done() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            });
+            done.await.expect("a job did not do its work");
+        };
+        // Below the lower bound of the contract that is funded.
+        world.next_price(29_000);
+        let status = |id: &str| app.offer(id).unwrap().status;
+        wait_for(&|| !app.store.latest_batches(Some(SERIES), 1).is_empty()).await;
+        wait_for(&|| {
+            crossing
+                .iter()
+                .all(|o| status(&o.id) == OnchainOfferStatus::Filled)
+        })
+        .await;
+        let address = &contract.contract_address;
+        wait_for(&|| world.contract(address).status == ContractStatus::Settled).await;
+        let end = expiring.terms.refund_time + 1;
+        world.chain.ledger().tip.median_time_past = end;
+        world.set_clock(end * 1_000);
+        wait_for(&|| status(&expiring.id) == OnchainOfferStatus::Refunded).await;
+        wait_for(&|| std::fs::read_dir(&backups).is_ok_and(|mut files| files.next().is_some()))
+            .await;
+        let mut kinds = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            let event: serde_json::Value = serde_json::from_str(&event).unwrap();
+            kinds.push(event["type"].as_str().unwrap().to_string());
+        }
+        assert!(kinds.contains(&"prices".to_string()), "{kinds:?}");
+
+        stop.send_replace(true);
+        let ended = timeout(PATIENCE, async {
+            while let Some(job) = jobs.join_next().await {
+                job.unwrap();
+            }
+        });
+        ended.await.expect("every job ends");
+    }
+}

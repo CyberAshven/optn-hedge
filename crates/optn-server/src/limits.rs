@@ -1,6 +1,6 @@
 //! Who a request comes from, and how many it may make.
 
-use optn_core::{bail, Result};
+use optn_core::{Error, Result};
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Mutex;
@@ -74,23 +74,16 @@ impl TrustProxy {
 
 fn parse_network(text: &str) -> Result<(IpAddr, u8)> {
     let (address, bits) = match text.split_once('/') {
-        Some((address, bits)) => (address, bits.parse::<u8>().ok()),
-        None => (text, Some(u8::MAX)),
+        Some((address, bits)) => (address, Some(bits)),
+        None => (text, None),
     };
-    let address: Option<IpAddr> = address.parse().ok();
-    match (address.map(|a| a.to_canonical()), bits) {
-        (Some(address), Some(bits)) => {
-            let width = if address.is_ipv4() { 32 } else { 128 };
-            if bits == u8::MAX {
-                return Ok((address, width));
-            }
-            if bits <= width {
-                return Ok((address, bits));
-            }
-        }
-        _ => {}
-    }
-    bail!("TRUST_PROXY: \"{text}\" is not a network.")
+    let network = || {
+        let address = address.parse::<IpAddr>().ok()?.to_canonical();
+        let width = if address.is_ipv4() { 32 } else { 128 };
+        let bits = bits.map_or(Some(width), |bits| bits.parse().ok())?;
+        (bits <= width).then_some((address, bits))
+    };
+    network().ok_or_else(|| Error::new(format!("TRUST_PROXY: \"{text}\" is not a network.")))
 }
 
 fn contains((network, bits): &(IpAddr, u8), address: IpAddr) -> bool {

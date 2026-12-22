@@ -52,6 +52,7 @@ impl Http {
     }
 
     fn fetch_blocking(&self, url: &str, json_body: Option<&str>) -> Result<String> {
+        #[allow(clippy::infallible_destructuring_match)] // In tests it is not.
         let agent = match self {
             Http::Real(agent) => agent,
             #[cfg(test)]

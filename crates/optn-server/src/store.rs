@@ -403,7 +403,8 @@ fn write_changes(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::TempDir;
+    use crate::testing::{TempDir, World, COIN, SERIES, WEEK};
+    use optn_core::types::Side;
     use serde_json::json;
 
     /// An order in the words of the first versions of the server.
@@ -521,6 +522,52 @@ mod tests {
                 (1, 1)
             );
         }
+    }
+
+    /// Records of every kind, all made by a running server.
+    #[tokio::test]
+    async fn a_restarted_server_knows_what_it_knew() {
+        let dir = TempDir::new();
+        let world = World::with_store(Store::open(dir.path()).unwrap(), &[]);
+        world.funded_contract(WEEK).await;
+        for side in [Side::Short, Side::Long] {
+            world.place(side, 10, 20).await;
+        }
+        world.next_price(40_000);
+        world.app.run_due_batches().await;
+        let batch = world.app.store.latest_batches(Some(SERIES), 1)[0].clone();
+        let address = &batch.contract_addresses[0];
+        for side in [Side::Short, Side::Long] {
+            world.commit_coin(address, side, COIN).await.unwrap();
+        }
+        for side in [Side::Short, Side::Long] {
+            world.sign_funding(address, side).await.unwrap();
+        }
+        let maker = &world.short;
+        let offer = world.offer_request(maker, Side::Short, 10, 20);
+        world.post_offer(maker, offer).await;
+
+        let before = &world.app.store;
+        let after = Store::open(dir.path()).unwrap();
+        assert_eq!(after.p2p_offers(), before.p2p_offers());
+        assert_eq!(after.contracts(), before.contracts());
+        assert_eq!(after.orders(), before.orders());
+        assert_eq!(after.offers(), before.offers());
+        let batches = after.latest_batches(None, 99);
+        assert_eq!(batches, before.latest_batches(None, 99));
+        assert_eq!(after.series_states(), before.series_states());
+        let reputations = after.state().reputations.clone();
+        assert_eq!(reputations, before.state().reputations);
+        let counts = [
+            after.p2p_offers().len(),
+            after.contracts().len(),
+            after.orders().len(),
+            after.offers().len(),
+            reputations.len(),
+        ];
+        assert_eq!(counts, [1, 2, 2, 1, 2]);
+        assert!(!after.series_states().is_empty());
+        assert_eq!(after.take_order_seq(), before.take_order_seq());
     }
 
     #[test]

@@ -80,7 +80,12 @@ mod tests {
             .is_err());
 
         let coin = world.fund(trader, 20_000);
-        let coins = app.chain().unwrap().coins(&[coin.clone()]).await.unwrap();
+        let coins = app
+            .chain()
+            .unwrap()
+            .coins(std::slice::from_ref(&coin))
+            .await
+            .unwrap();
         let proof = build_proof(&coins, &DIGEST, &trader.script()).unwrap();
         let mut transaction = proof.transaction;
         let unsigned = format!("proof:{}", transaction.encode_hex());

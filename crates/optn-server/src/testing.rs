@@ -7,6 +7,7 @@ use crate::chain::{Chain, HistoryItem, Tip, Utxo};
 use crate::config::Config;
 use crate::funding::{FundingInputsRequest, FundingSignatureRequest};
 use crate::http::Http;
+use crate::offers::SubmitOfferRequest;
 use crate::orderbook::{CreateOfferRequest, TakeRequest};
 use crate::prices::OraclePrice;
 use crate::records::SeriesOrder;
@@ -14,6 +15,7 @@ use crate::store::Store;
 use optn_core::address::{address_to_locking_bytecode, p2pkh_address, Network};
 use optn_core::crypto::{hash160, sha256, Key};
 use optn_core::funding::is_p2pkh;
+use optn_core::offer_series::{OnchainOffer, PrepareOfferRequest};
 use optn_core::oracle::{parse_price_message, SignedPrice};
 use optn_core::script::{p2sh32_locking_bytecode, read_pushes};
 use optn_core::series::funding_inputs_signing_digest;
@@ -487,6 +489,38 @@ impl World {
     pub async fn place(&self, side: Side, lots: i64, limit: i64) -> SeriesOrder {
         let order = self.order(self.trader(side), side, lots, limit);
         self.app.submit_order(order).await.unwrap()
+    }
+
+    /// An on-chain offer that `trader` pays for with a new coin.
+    pub fn offer_request(
+        &self,
+        trader: &Trader,
+        side: Side,
+        lots: i64,
+        limit: i64,
+    ) -> PrepareOfferRequest {
+        PrepareOfferRequest {
+            series_id: SERIES.into(),
+            side,
+            owner_pubkey: trader.public_key(),
+            lots,
+            min_fill_lots: Some(1),
+            limit_premium_bps: limit,
+            price_range_bps: None,
+            valid_for_seconds: None,
+            funding_outpoints: vec![self.fund(trader, 5 * COIN)],
+            change_address: trader.address(),
+        }
+    }
+
+    pub async fn post_offer(&self, trader: &Trader, request: PrepareOfferRequest) -> OnchainOffer {
+        let prepared = self.app.prepare_offer(request).await.unwrap();
+        let signed = trader.approve(&prepared.wallet_connect_request);
+        let submit = SubmitOfferRequest {
+            transaction_hex: Some(signed),
+            txid: None,
+        };
+        self.app.submit_offer(submit).await.unwrap()
     }
 
     /// A side commits a new coin to the funding of a contract.

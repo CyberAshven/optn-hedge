@@ -464,7 +464,7 @@ mod tests {
         let world = World::new(&[]);
         let (offer, _) = world.app.create_p2p_offer(world.hedge_offer()).unwrap();
         let id = offer.offer.id.clone();
-        assert_eq!(open_offers(&world), [id.clone()]);
+        assert_eq!(open_offers(&world), [id.as_str()]);
         assert_eq!(offer.estimated_start_price, Some(40_000));
         assert_eq!(offer.offer.expires_at, world.now() + DAY * 1_000);
 
@@ -500,7 +500,7 @@ mod tests {
         let contract = take(&world, &first).await.unwrap();
         let refused = take(&world, &second).await.unwrap_err().to_string();
         assert!(refused.contains("already opened this same contract"));
-        assert_eq!(open_offers(&world), [second.clone()]);
+        assert_eq!(open_offers(&world), [second.as_str()]);
         world.next_price(40_000);
         let next = take(&world, &second).await.unwrap();
         assert_ne!(next.contract_address, contract.contract_address);
@@ -637,7 +637,7 @@ mod tests {
         world.chainlink_reports(500).await;
         let refused = take(&world, &id).await.unwrap_err().to_string();
         assert!(refused.contains("Chainlink"), "{refused}");
-        assert_eq!(open_offers(&world), [id.clone()]);
+        assert_eq!(open_offers(&world), [id.as_str()]);
         world.chainlink_reports(400).await;
         assert!(take(&world, &id).await.is_ok());
     }

@@ -1,0 +1,623 @@
+//! Requests over real connections: what a page, a bot or another server sees.
+
+use super::*;
+use crate::config::Config;
+use crate::http::Http;
+use crate::store::Store;
+use crate::testing::{funding_of, TempDir, Trader, World, COIN, SERIES, WEEK};
+use optn_match::cancel_signing_digest;
+use std::collections::HashMap;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+/// Serves the API on a free port of this machine.
+async fn serve(app: &Arc<App>) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let service = router(app.clone()).into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, service).await });
+    address
+}
+
+struct Answer {
+    status: u16,
+    headers: HashMap<String, String>,
+    body: String,
+}
+
+impl Answer {
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap()
+    }
+
+    fn error(&self) -> String {
+        self.json()["error"].as_str().unwrap().to_string()
+    }
+
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).map(String::as_str)
+    }
+}
+
+struct Api(SocketAddr);
+
+impl Api {
+    async fn send(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Answer {
+        let mut stream = TcpStream::connect(self.0).await.unwrap();
+        let length = body.len();
+        let mut request = format!(
+            "{method} {path} HTTP/1.1\r\nhost: x\r\nconnection: close\r\ncontent-length: {length}\r\n"
+        );
+        for (name, value) in headers {
+            request += &format!("{name}: {value}\r\n");
+        }
+        request += "\r\n";
+        request += body;
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+        let mut lines = head.lines();
+        let status = lines.next().unwrap().split(' ').nth(1).unwrap();
+        let header = |line: &str| {
+            let (name, value) = line.split_once(": ").unwrap();
+            (name.to_string(), value.to_string())
+        };
+        Answer {
+            status: status.parse().unwrap(),
+            headers: lines.map(header).collect(),
+            body: body.to_string(),
+        }
+    }
+
+    async fn get(&self, path: &str) -> Answer {
+        self.send("GET", path, &[], "").await
+    }
+
+    async fn post(&self, path: &str, body: Value) -> Answer {
+        self.send("POST", path, &[], &body.to_string()).await
+    }
+}
+
+/// A server with a chain, an oracle and traders, and its API.
+async fn world(settings: &[(&str, &str)]) -> (World, Api) {
+    let world = World::new(settings);
+    let api = Api(serve(&world.app).await);
+    (world, api)
+}
+
+/// A P2P offer of the short side, as its page sends it.
+fn offer_body(world: &World) -> Value {
+    json!({
+        "oraclePublicKey": world.oracle.public_key_hex(),
+        "makerSide": "short",
+        "mode": "hedge",
+        "makerAddress": world.short.address(),
+        "makerMutualRedeemPublicKey": world.short.public_key(),
+        "collateralBch": 1,
+        "lowLiquidationPriceMultiplier": 0.75,
+        "highLiquidationPriceMultiplier": 10,
+        "durationInSeconds": WEEK,
+    })
+}
+
+#[tokio::test]
+async fn any_page_may_read_every_answer() {
+    let (_, api) = world(&[]).await;
+    let from_elsewhere = [("origin", "https://elsewhere.example")];
+    for path in ["/api/v1/health", "/api/v1/contracts/none", "/api/nothing"] {
+        let answer = api.send("GET", path, &from_elsewhere, "").await;
+        assert_eq!(answer.header("access-control-allow-origin"), Some("*"));
+        assert_eq!(answer.header("x-content-type-options"), Some("nosniff"));
+        assert_eq!(answer.header("x-frame-options"), Some("DENY"));
+        assert_eq!(answer.header("referrer-policy"), Some("no-referrer"));
+        assert_eq!(answer.header("content-type"), Some("application/json"));
+    }
+    // What a browser asks before it sends a request of another page.
+    let question = [
+        from_elsewhere[0],
+        ("access-control-request-method", "DELETE"),
+        ("access-control-request-headers", "x-cancel-token"),
+    ];
+    let answer = api.send("OPTIONS", "/api/v1/offers/x", &question, "").await;
+    assert_eq!(answer.status, 200);
+    assert_eq!(answer.header("access-control-allow-methods"), Some("*"));
+    assert_eq!(answer.header("access-control-allow-headers"), Some("*"));
+}
+
+#[tokio::test]
+async fn a_request_that_fails_says_why() {
+    let (world, api) = world(&[]).await;
+    let missing = api.get("/api/v2/health").await;
+    assert_eq!(
+        (missing.status, missing.error()),
+        (404, "There is no such API route.".into())
+    );
+    for path in [
+        "/api/v1/contracts/x",
+        "/api/v1/orders/x",
+        "/api/v1/onchain-offers/x",
+    ] {
+        let missing = api.get(path).await;
+        assert_eq!(missing.status, 404, "{path}");
+        assert!(missing.error().contains("not found"), "{path}");
+    }
+    assert_eq!(api.get("/api/v1/simulate").await.status, 405);
+
+    let broken = api.send("POST", "/api/v1/offers", &[], "{").await;
+    assert_eq!(broken.status, 400);
+    assert!(broken.error().contains("not understood"));
+    let empty = api.send("POST", "/api/v1/offers", &[], "").await;
+    assert!(empty.error().contains("missing field"), "{}", empty.body);
+    let mut offer = offer_body(&world);
+    offer["makerSide"] = json!("both");
+    let unknown = api.post("/api/v1/offers", offer).await;
+    assert!(
+        unknown.error().contains("unknown variant"),
+        "{}",
+        unknown.body
+    );
+    let limit = api.get("/api/v1/orders?limit=many").await;
+    assert_eq!(limit.status, 400);
+    assert!(limit.error().contains("invalid digit"), "{}", limit.body);
+
+    let largest = format!("\"{}\"", "a".repeat(MAX_BODY_BYTES - 2));
+    let read = api.send("POST", "/api/v1/offers", &[], &largest).await;
+    assert_eq!(read.status, 400);
+    let too_large = api
+        .send("POST", "/api/v1/offers", &[], &(largest + " "))
+        .await;
+    assert_eq!(too_large.status, 413);
+    assert!(!too_large.error().is_empty());
+}
+
+#[tokio::test]
+async fn every_address_has_its_own_budget() {
+    let (world, api) = world(&[
+        ("RATE_LIMIT_WRITE_PER_MIN", "2"),
+        ("RATE_LIMIT_EXEMPT_IPS", "203.0.113.9"),
+    ])
+    .await;
+    let write = async |client: &str| {
+        // This machine is a trusted proxy, so the address it reports counts.
+        let headers = [("x-forwarded-for", client)];
+        api.send("POST", "/api/v1/offers", &headers, "{}").await
+    };
+    assert_eq!(write("203.0.113.1").await.status, 400);
+    assert_eq!(write("203.0.113.1").await.status, 400);
+    let refused = write("203.0.113.1").await;
+    assert_eq!(refused.status, 429);
+    assert_eq!(refused.header("retry-after"), Some("30"));
+    let expected = json!({"error": "Too many requests.", "retryAfterSeconds": 30});
+    assert_eq!(refused.json(), expected);
+    assert_eq!(refused.header("access-control-allow-origin"), Some("*"));
+    assert_eq!(write("203.0.113.2").await.status, 400);
+    for _ in 0..5 {
+        assert_eq!(write("203.0.113.9").await.status, 400);
+    }
+    let headers = [("x-forwarded-for", "203.0.113.1")];
+    let read = api.send("GET", "/api/v1/offers", &headers, "").await;
+    assert_eq!(read.status, 200);
+    world.advance(30_000);
+    assert_eq!(write("203.0.113.1").await.status, 400);
+    assert_eq!(write("203.0.113.1").await.status, 429);
+}
+
+#[tokio::test]
+async fn without_the_chain_the_routes_that_need_it_say_so() {
+    let config = Config::from_settings(|_| None).unwrap();
+    let store = Store::in_memory().unwrap();
+    let http = Http::Fake(Arc::new(|_, _| bail!("no answer")));
+    let app = App::with(config, store, None, http, Arc::new(crate::app::now_ms)).unwrap();
+    let api = Api(serve(&Arc::new(app)).await);
+    for path in [
+        "/series",
+        "/orders",
+        "/batches",
+        "/onchain-offers",
+        "/onchain-offers/x",
+    ] {
+        let answer = api.get(&format!("/api/v1{path}")).await;
+        assert_eq!(answer.status, 503, "{path}");
+        assert!(answer.error().contains("ELECTRUM_SERVERS=none"));
+    }
+    let health = api.get("/api/v1/health").await.json();
+    assert_eq!(health["chainVerification"], false);
+    assert_eq!(
+        api.get("/api/v1/offers").await.json(),
+        json!({"offers": []})
+    );
+}
+
+/// From the offer to the payout, with the requests a page makes. No answer
+/// may show where the settlement fee goes.
+#[tokio::test]
+async fn a_contract_from_offer_to_payout() {
+    let (world, api) = world(&[]).await;
+    let mut answers = String::new();
+    let mut expect = |answer: Answer, status: u16| {
+        assert_eq!(answer.status, status, "{}", answer.body);
+        answers += &answer.body;
+        answer.json()
+    };
+    let created = expect(api.post("/api/v1/offers", offer_body(&world)).await, 201);
+    let id = created["offer"]["id"].as_str().unwrap();
+    assert_eq!(created["offer"]["collateralBch"], json!(1));
+    assert_eq!(created["cancelToken"].as_str().unwrap().len(), 48);
+    let listed = expect(api.get("/api/v1/offers?takerSide=long").await, 200);
+    assert_eq!(listed["offers"][0]["id"], id);
+    assert!(listed["offers"][0].get("cancelToken").is_none());
+
+    let taker = json!({
+        "takerAddress": world.long.address(),
+        "takerMutualRedeemPublicKey": world.long.public_key(),
+    });
+    let take = format!("/api/v1/offers/{id}/take");
+    let taken = expect(api.post(&take, taker.clone()).await, 201);
+    expect(api.post(&take, taker).await, 400);
+    let address = taken["contract"]["contractAddress"].as_str().unwrap();
+    let path = format!("/api/v1/contracts/{address}");
+    let waiting = expect(api.post(&format!("{path}/funding"), json!({})).await, 409);
+    assert!(waiting["error"]
+        .as_str()
+        .unwrap()
+        .contains("not found on-chain yet"));
+    expect(api.post(&format!("{path}/settle"), json!({})).await, 400);
+
+    let txid = world.chain.add(funding_of(&world.contract(address)));
+    let funding = json!({"fundingTxId": txid});
+    let funded = expect(api.post(&format!("{path}/funding"), funding).await, 200);
+    assert_eq!(funded["contract"]["status"], "funded");
+    let preview = format!("{path}/mutual-close/preview?kind=refund");
+    let preview = expect(api.get(&preview).await, 200);
+    let short_input = &funded["contract"]["shortInputSatoshis"];
+    assert_eq!(&preview["preview"]["shortPayoutSatoshis"], short_input);
+    world.next_price(30_000);
+    let check = format!("{path}/check-settlement");
+    let settled = expect(api.post(&check, json!({})).await, 200);
+    assert_eq!(settled["contract"]["settlementType"], "liquidation");
+    assert_eq!(expect(api.get(&path).await, 200), settled);
+    let all = expect(api.get("/api/v1/contracts").await, 200);
+    assert_eq!(all["contracts"][0], settled["contract"]);
+
+    let health = expect(api.get("/api/v1/health").await, 200);
+    assert_eq!(
+        (&health["network"], &health["contractsTracked"]),
+        (&json!("chipnet"), &json!(1))
+    );
+    expect(api.get("/api/v1/fee-config").await, 200);
+    let recipients = &world.app.config.fees.recipients;
+    assert_eq!(recipients.len(), 2);
+    for recipient in recipients {
+        let (_, bare) = recipient.address.split_once(':').unwrap();
+        assert!(!answers.contains(bare), "a fee address was sent");
+    }
+}
+
+#[tokio::test]
+async fn the_maker_cancels_with_a_header_or_a_body() {
+    let (world, api) = world(&[]).await;
+    for in_header in [true, false] {
+        let created = api.post("/api/v1/offers", offer_body(&world)).await.json();
+        let id = created["offer"]["id"].as_str().unwrap();
+        let path = format!("/api/v1/offers/{id}");
+        let token = created["cancelToken"].as_str().unwrap();
+        let wrong = api
+            .send("DELETE", &path, &[("x-cancel-token", "no")], "")
+            .await;
+        assert_eq!(
+            (wrong.status, wrong.error()),
+            (400, "Invalid cancel token.".into())
+        );
+        let body = json!({"cancelToken": token}).to_string();
+        let answer = if in_header {
+            api.send("DELETE", &path, &[("x-cancel-token", token)], "")
+                .await
+        } else {
+            api.send("DELETE", &path, &[], &body).await
+        };
+        assert_eq!(answer.json(), json!({"ok": true, "offerId": id}));
+    }
+}
+
+fn order_body(world: &World, trader: &Trader, side: Side) -> Value {
+    let order = world.order(trader, side, 10, 20);
+    json!({
+        "id": order.id,
+        "seriesId": order.series_id,
+        "side": order.side,
+        "lots": order.lots,
+        "limitPremiumBps": order.limit_premium_bps,
+        "traderPubkey": order.trader_pubkey,
+        "fundingOutpoints": order.funding_outpoints,
+        "signature": order.signature,
+    })
+}
+
+#[tokio::test]
+async fn an_auction_order_from_the_book_to_a_batch() {
+    let (world, api) = world(&[]).await;
+    let funds = format!("/api/v1/series/{SERIES}/required-funds?side=short&lots=10");
+    let funds = api.get(&funds).await.json();
+    let needed: i64 = funds["satoshis"].as_str().unwrap().parse().unwrap();
+    assert!((25_000_000..30_000_000).contains(&needed));
+    let none = format!("/api/v1/series/{SERIES}/required-funds?lots=0");
+    assert_eq!(api.get(&none).await.status, 400);
+    let coins = json!({"addresses": [world.short.address()]});
+    let coin = world.fund(&world.short, COIN);
+    let coins = api.post("/api/v1/chain/utxos", coins).await.json();
+    let listed = &coins["utxos"][0];
+    assert_eq!(coin, format!("{}:0", listed["txid"].as_str().unwrap()));
+    assert_eq!(listed["satoshis"], COIN.to_string());
+    for addresses in [
+        json!([]),
+        json!(["x"]),
+        json!(vec![world.short.address(); 61]),
+    ] {
+        let refused = json!({"addresses": addresses});
+        assert_eq!(api.post("/api/v1/chain/utxos", refused).await.status, 400);
+    }
+
+    let mut ids = Vec::new();
+    for trader in [&world.short, &world.short, &world.long] {
+        let side = if ids.len() < 2 {
+            Side::Short
+        } else {
+            Side::Long
+        };
+        let answer = api
+            .post("/api/v1/orders", order_body(&world, trader, side))
+            .await;
+        assert_eq!(answer.status, 201, "{}", answer.body);
+        ids.push(answer.json()["order"]["id"].as_str().unwrap().to_string());
+    }
+    let signature = world.short.sign(&cancel_signing_digest(&ids[0]));
+    let path = format!("/api/v1/orders/{}", ids[0]);
+    assert_eq!(api.send("DELETE", &path, &[], "").await.status, 400);
+    let body = json!({"signature": signature}).to_string();
+    let cancelled = api.send("DELETE", &path, &[], &body).await;
+    assert_eq!(cancelled.json()["order"]["status"], "cancelled");
+    let open = format!("/api/v1/orders?seriesId={SERIES}&limit=1");
+    let open = api.get(&open).await.json();
+    assert_eq!(open["orders"].as_array().unwrap().len(), 1);
+    assert_eq!(open["orders"][0]["id"], ids[1]);
+    let series = api.get("/api/v1/series").await.json();
+    let mut series = series["series"].as_array().unwrap().iter();
+    let series = series.find(|series| series["id"] == SERIES).unwrap();
+    assert_eq!(
+        series["shortLevels"],
+        json!([{"premiumBps": 20, "lots": 10}])
+    );
+
+    world.next_price(40_000);
+    world.app.run_due_batches().await;
+    let batches = format!("/api/v1/batches?seriesId={SERIES}");
+    let batches = api.get(&batches).await.json();
+    assert_eq!(batches["batches"][0]["result"]["matchedLots"], 10);
+    let filled = api.get("/api/v1/orders?status=filled").await.json();
+    assert_eq!(filled["orders"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn an_onchain_offer_is_posted_taken_and_cancelled() {
+    let (world, api) = world(&[]).await;
+    let offers = "/api/v1/onchain-offers";
+    let post = async || {
+        let request = json!({
+            "seriesId": SERIES, "side": "short", "ownerPubkey": world.short.public_key(),
+            "lots": 10, "limitPremiumBps": 15, "changeAddress": world.short.address(),
+            "fundingOutpoints": [world.fund(&world.short, COIN)],
+        });
+        let prepared = api.post(&format!("{offers}/prepare"), request).await;
+        assert_eq!(prepared.status, 200, "{}", prepared.body);
+        let request = &prepared.json()["prepared"]["walletConnectRequest"];
+        let signed = world.short.approve(request.as_str().unwrap());
+        let posted = json!({"transactionHex": signed});
+        let posted = api.post(offers, posted).await;
+        assert_eq!(posted.status, 201, "{}", posted.body);
+        posted.json()["offer"]["id"].as_str().unwrap().to_string()
+    };
+    let id = post().await;
+    let listed = api.get(&format!("{offers}?seriesId={SERIES}")).await.json();
+    assert_eq!(listed["offers"][0]["id"], id);
+    world.next_price(40_000);
+    let request = json!({
+        "takerPubkey": world.long.public_key(), "lots": 4,
+        "fundingOutpoints": [world.fund(&world.long, COIN)],
+        "changeAddress": world.long.address(),
+    });
+    let prepared = api
+        .post(&format!("{offers}/{id}/take"), request)
+        .await
+        .json();
+    let request = &prepared["prepared"]["walletConnectRequest"];
+    let signed = world.long.approve(request.as_str().unwrap());
+    let signed = json!({"signedTransactionHex": signed});
+    let taken = api
+        .post(&format!("{offers}/{id}/submit"), signed.clone())
+        .await;
+    assert_eq!(taken.json()["offer"]["terms"]["lots"], 6);
+    let again = api.post(&format!("{offers}/{id}/submit"), signed).await;
+    assert_eq!(again.status, 400);
+
+    let prepared = api
+        .post(&format!("{offers}/{id}/cancel"), json!({}))
+        .await
+        .json();
+    let request = &prepared["prepared"]["walletConnectRequest"];
+    let signed = world.short.approve(request.as_str().unwrap());
+    let signed = json!({"signedTransactionHex": signed});
+    api.post(&format!("{offers}/{id}/submit"), signed).await;
+    let cancelled = api.get(&format!("{offers}/{id}")).await.json();
+    assert_eq!(cancelled["offer"]["status"], "cancelled");
+}
+
+#[tokio::test]
+async fn a_simulation_shows_what_the_contract_will_be() {
+    let (world, api) = world(&[]).await;
+    let contract = world.new_contract(WEEK).await;
+    let terms = json!({
+        "oraclePublicKey": world.oracle.public_key_hex(), "mode": "hedge", "side": "short",
+        "collateralBch": 1, "lowLiquidationPriceMultiplier": 0.75,
+        "highLiquidationPriceMultiplier": 10, "durationInSeconds": WEEK,
+    });
+    let simulated = api.post("/api/v1/simulate", terms.clone()).await.json();
+    let expected = json!(contract);
+    for field in [
+        "nominalUnits",
+        "shortInputSatoshis",
+        "longInputSatoshis",
+        "lowLiquidationPrice",
+    ] {
+        let text = |value: &Value| value.to_string().replace('"', "");
+        assert_eq!(text(&simulated[field]), text(&expected[field]), "{field}");
+    }
+    assert_eq!(
+        simulated["totalDevFeeSatoshis"],
+        expected["totalDevFeeSatoshis"]
+    );
+
+    // Whatever numbers arrive, there is an answer.
+    let fields = [
+        "collateralBch",
+        "lowLiquidationPriceMultiplier",
+        "highLiquidationPriceMultiplier",
+        "durationInSeconds",
+        "makerPremiumBps",
+        "startPriceOverride",
+    ];
+    for (index, first) in fields.iter().enumerate() {
+        for second in &fields[index + 1..] {
+            for a in [-1e308, -1.0, 0.0, 1e-12, 1e18, 1e308] {
+                for b in [-1e308, -1.0, 0.0, 1e-12, 1e18, 1e308] {
+                    let mut terms = terms.clone();
+                    (terms[first], terms[second]) = (json!(a), json!(b));
+                    let request = serde_json::from_value(terms).unwrap();
+                    let _ = world.app.simulate(request).await;
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_page_and_the_archived_documents_are_served() {
+    let dir = TempDir::new();
+    let (page, archive) = (dir.path().join("page"), dir.path().join("archive"));
+    std::fs::create_dir_all(page.join("assets")).unwrap();
+    std::fs::create_dir_all(&archive).unwrap();
+    std::fs::write(page.join("index.html"), "the page").unwrap();
+    std::fs::write(page.join("assets/app.js"), "the code").unwrap();
+    std::fs::write(archive.join("paper.txt"), "the paper").unwrap();
+    let text = |path: &std::path::Path| path.to_str().unwrap().to_string();
+    let (_, api) = world(&[
+        ("SERVE_WEB_DIST", "true"),
+        ("WEB_DIST_DIR", &text(&page)),
+        ("DOCS_ARCHIVE_DIR", &text(&archive)),
+    ])
+    .await;
+    for (path, expected) in [
+        ("/", "the page"),
+        ("/offers/new", "the page"),
+        ("/assets/app.js", "the code"),
+        ("/docs/archive/paper.txt", "the paper"),
+        ("/../../../../etc/hostname", "the page"),
+    ] {
+        let answer = api.get(path).await;
+        assert_eq!(
+            (answer.status, answer.body.as_str()),
+            (200, expected),
+            "{path}"
+        );
+        assert_eq!(answer.header("x-frame-options"), Some("DENY"));
+    }
+    assert_eq!(api.get("/api/v1/nothing").await.status, 404);
+    assert_eq!(api.get("/docs/archive/none").await.status, 404);
+}
+
+// -- events -----------------------------------------------------------------
+
+/// The page's end of a WebSocket, as far as the tests need one.
+struct Socket(TcpStream);
+
+impl Socket {
+    async fn open(api: &Api) -> Socket {
+        let mut stream = TcpStream::connect(api.0).await.unwrap();
+        let request = "GET /ws HTTP/1.1\r\nhost: x\r\nconnection: Upgrade\r\nupgrade: websocket\r\n\
+                       sec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(stream.read_u8().await.unwrap());
+        }
+        let head = String::from_utf8(head).unwrap();
+        assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+        Socket(stream)
+    }
+
+    /// The kind and the content of the next message.
+    async fn next(&mut self) -> (u8, Vec<u8>) {
+        let kind = self.0.read_u8().await.unwrap() & 0x0f;
+        let length = match self.0.read_u8().await.unwrap() {
+            126 => self.0.read_u16().await.unwrap().into(),
+            127 => self.0.read_u64().await.unwrap(),
+            short => short.into(),
+        };
+        let mut content = vec![0; length as usize];
+        self.0.read_exact(&mut content).await.unwrap();
+        (kind, content)
+    }
+
+    async fn event(&mut self) -> Value {
+        let (kind, content) = self.next().await;
+        assert_eq!(kind, 1);
+        serde_json::from_slice(&content).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn pages_hear_what_happens() {
+    let (world, api) = world(&[("WS_MAX_PER_IP", "1")]).await;
+    let mut page = Socket::open(&api).await;
+    let hello = page.event().await;
+    assert_eq!(hello["type"], "hello");
+    assert_eq!(hello["ticks"][0]["priceValue"], 40_000);
+    let contract = world.new_contract(WEEK).await;
+    assert_eq!(page.event().await["type"], "offer_created");
+    let matched = page.event().await;
+    assert_eq!(matched["type"], "offer_matched");
+    assert_eq!(
+        matched["contract"]["contractAddress"],
+        contract.contract_address
+    );
+    assert!(matched["contract"]["devFeeOutputs"][0]
+        .get("address")
+        .is_none());
+
+    // One connection per address is the limit here; the next one is told so.
+    let (kind, content) = Socket::open(&api).await.next().await;
+    assert_eq!((kind, &content[..2]), (8, &1008u16.to_be_bytes()[..]));
+    assert!(content.ends_with(b"Too many connections from this address."));
+    drop(page);
+    let reopened = timeout(Duration::from_secs(5), async {
+        while Socket::open(&api).await.next().await.0 != 1 {}
+    });
+    reopened
+        .await
+        .expect("the place of a page that left is free");
+}
+
+#[tokio::test]
+async fn a_message_that_is_too_large_ends_the_connection() {
+    let (_, api) = world(&[]).await;
+    let mut page = Socket::open(&api).await;
+    page.event().await;
+    // Text from a page is masked, here with zeros.
+    let length = MAX_FRAME_BYTES as u16 + 1;
+    let head = [&[0x81, 0x80 | 126][..], &length.to_be_bytes(), &[0; 4]].concat();
+    page.0.write_all(&head).await.unwrap();
+    page.0.write_all(&vec![b'a'; length.into()]).await.unwrap();
+    let mut rest = Vec::new();
+    let ended = timeout(Duration::from_secs(5), page.0.read_to_end(&mut rest)).await;
+    assert!(ended.is_ok());
+}
