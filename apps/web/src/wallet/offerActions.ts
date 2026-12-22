@@ -5,10 +5,11 @@ import {
   OPTN_HEDGE_FEE_CONFIG,
   ORACLE_CATALOG,
   addressToLocking,
+  buildOfferFundingTransaction,
   buildOfferTerms,
   checkPreparedCancel,
-  checkPreparedOffer,
   checkPreparedTake,
+  checkSignedPrice,
   offerFeeBpsForShape,
   offerShapeForSeries,
   parseSeriesId,
@@ -16,17 +17,20 @@ import {
   takeCostLimit,
   type ContractSide,
   type OnchainOffer,
+  type OfferTerms,
   type OracleCatalogEntry,
+  type OraclePriceTick,
+  type ParsedStartMessage,
   type PlainCoin,
-  type PrepareOfferRequest,
 } from '@optn-hedge/shared';
 import { api } from '../api';
 import { loadWalletCoins, selectCoins, type WalletCoin } from './walletActions';
 import type { HdPathName, WalletAddress, WizardConnectWallet } from './wizardConnect';
 
 /**
- * Posting, taking and cancelling on-chain offers. The server prepares each transaction; this page rebuilds it
- * from the request and hands the wallet its own copy, so a wrong transaction never reaches the wallet.
+ * Posting, taking and cancelling on-chain offers. This page builds a new offer itself, from a price it checked
+ * the oracle's signature on. The server prepares takes and cancels; the page rebuilds them and hands the wallet
+ * its own copy, so a wrong transaction never reaches the wallet.
  */
 
 export interface OfferForm {
@@ -47,20 +51,36 @@ export function oracleOfSeries(seriesId: string): OracleCatalogEntry {
   return oracle;
 }
 
+function termsOf(form: OfferForm, ownerPubkey: string, price: number, nowSeconds: number): OfferTerms {
+  const shape = offerShapeForSeries(parseSeriesId(form.seriesId), oracleOfSeries(form.seriesId));
+  return buildOfferTerms({
+    ...form,
+    shape,
+    ownerPubkey,
+    referencePrice: price,
+    nowSeconds,
+    feeBps: offerFeeBpsForShape(shape, OPTN_HEDGE_FEE_CONFIG),
+  });
+}
+
+const deviceClock = (): number => Math.floor(Date.now() / 1000);
+
 /** Coins an offer locks at the current price. Throws with the reason when the form is not valid. */
 export function offerFunds(form: OfferForm, price: number): bigint {
-  const oracle = oracleOfSeries(form.seriesId);
-  const shape = offerShapeForSeries(parseSeriesId(form.seriesId), oracle);
-  return requiredOfferSatoshis(
-    buildOfferTerms({
-      ...form,
-      shape,
-      ownerPubkey: oracle.publicKey, // any key: the amount does not depend on it
-      referencePrice: price,
-      nowSeconds: Math.floor(Date.now() / 1000),
-      feeBps: offerFeeBpsForShape(shape, OPTN_HEDGE_FEE_CONFIG),
-    }),
+  const anyKey = oracleOfSeries(form.seriesId).publicKey; // the amount does not depend on the owner
+  return requiredOfferSatoshis(termsOf(form, anyKey, price, deviceClock()));
+}
+
+/** The price the page shows, after checking that the series' oracle signed it. */
+function signedPrice(seriesId: string, tick: OraclePriceTick): ParsedStartMessage {
+  const signed = checkSignedPrice(
+    { messageHex: tick.rawMessageHex, signatureHex: tick.signatureHex },
+    oracleOfSeries(seriesId).publicKey,
   );
+  if (signed.price !== BigInt(tick.priceValue)) {
+    throw new Error('The server shows a different price than the oracle signed; nothing was signed.');
+  }
+  return signed;
 }
 
 /** Coins to bring for a take: the most it can cost at the current price, with room for a small move. */
@@ -101,24 +121,18 @@ async function sign(
 export async function postOnchainOffer(
   wallet: WizardConnectWallet,
   form: OfferForm,
-  price: number,
+  tick: OraclePriceTick,
 ): Promise<OnchainOffer> {
-  // The server quotes from its own latest price, so leave some room.
-  const needed = (offerFunds(form, price) * 101n) / 100n + 5_000n;
-  const coins = selectCoins(await loadWalletCoins(wallet), needed);
+  const { price, timestamp } = signedPrice(form.seriesId, tick);
+  // Room for the transaction's own fee.
+  const coins = selectCoins(await loadWalletCoins(wallet), offerFunds(form, Number(price)) + 5_000n);
   const owner = coins[0].owner;
-  const request: PrepareOfferRequest = {
-    ...form,
-    ownerPubkey: owner.publicKeyHex,
-    fundingOutpoints: coins.map(outpointOf),
-    changeAddress: owner.address,
-  };
-  const { prepared } = await api.prepareOnchainOffer(request);
-  const plan = checkPreparedOffer({
-    request,
-    prepared,
+  // Not before the price it is based on, even when this device's clock is behind.
+  const terms = termsOf(form, owner.publicKeyHex, Number(price), Math.max(deviceClock(), timestamp));
+  const plan = buildOfferFundingTransaction({
+    terms,
     coins: plainCoins(coins),
-    oracle: oracleOfSeries(form.seriesId),
+    changeLockingBytecode: addressToLocking(owner.address),
   });
   const signed = await sign(
     wallet,
@@ -133,8 +147,9 @@ export async function takeOnchainOffer(
   wallet: WizardConnectWallet,
   offer: OnchainOffer,
   lots: number,
-  price: number,
+  tick: OraclePriceTick,
 ): Promise<{ offer: OnchainOffer; contractAddress: string }> {
+  const price = Number(signedPrice(offer.seriesId, tick).price);
   const coins = selectCoins(await loadWalletCoins(wallet), takeFunds(offer, price, lots));
   const taker = coins[0].owner;
   const { prepared } = await api.prepareOnchainTake(offer.id, {

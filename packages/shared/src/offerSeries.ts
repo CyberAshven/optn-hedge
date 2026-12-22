@@ -1,8 +1,7 @@
 import {
-  OFFER_LONG_EXTRA_COST_SATOSHIS,
-  OFFER_TX_COST_SATOSHIS,
   assertValidOfferTerms,
   hedgeAmounts,
+  offerFixedCostSatoshis,
   type OfferShape,
   type OfferTerms,
 } from './offerCovenant.js';
@@ -68,9 +67,20 @@ export function offerFeeBpsForShape(
   return fee === 0n ? 0 : Number((fee * 10_000n + amounts.satsAtStart - 1n) / amounts.satsAtStart) + 1;
 }
 
-/** Longest an offer of this contract length may rest, see `assertValidOfferTerms`. */
-export function maxOfferWindowSeconds(durationInSeconds: number): number {
-  return Math.min(Math.floor(durationInSeconds / 2), 7 * 86_400);
+const DAY = 86_400;
+
+/**
+ * Longest an offer may rest. Whoever fills it may start from any price signed in the window and settle at once
+ * against a later one that liquidates the owner. The owner cannot prevent that, so the window is short where the
+ * liquidation price is close: 25% away on a 4x long, 50% and 100% on the 2x sides, out of reach otherwise.
+ */
+export function maxOfferWindowSeconds(
+  shape: Pick<OfferShape, 'durationInSeconds' | 'lowLiquidationBps' | 'highLiquidationBps'>,
+  side: ContractSide,
+): number {
+  const distanceBps = side === 'long' ? 10_000 - shape.lowLiquidationBps : shape.highLiquidationBps - 10_000;
+  const longest = distanceBps < 5_000 ? DAY : distanceBps <= 10_000 ? 3 * DAY : 7 * DAY;
+  return Math.min(Math.floor(shape.durationInSeconds / 2), longest);
 }
 
 export interface OfferTermsRequest {
@@ -93,13 +103,13 @@ export function buildOfferTerms(request: OfferTermsRequest): OfferTerms {
   if (!Number.isInteger(request.priceRangeBps) || request.priceRangeBps < 10 || request.priceRangeBps > 5_000) {
     throw new Error('priceRangeBps must be an integer from 10 to 5000.');
   }
-  const longestWindow = maxOfferWindowSeconds(request.shape.durationInSeconds);
+  const longestWindow = maxOfferWindowSeconds(request.shape, request.side);
   if (
     !Number.isInteger(request.validForSeconds) ||
     request.validForSeconds < 600 ||
     request.validForSeconds > longestWindow
   ) {
-    throw new Error(`validForSeconds must be an integer from 600 to ${longestWindow} for this contract length.`);
+    throw new Error(`validForSeconds must be an integer from 600 to ${longestWindow} for this side of this contract.`);
   }
   const validUntil = request.nowSeconds + request.validForSeconds;
   const terms: OfferTerms = {
@@ -108,7 +118,7 @@ export function buildOfferTerms(request: OfferTermsRequest): OfferTerms {
     side: request.side,
     limitPremiumBps: request.limitPremiumBps,
     feeBps: request.side === 'short' ? request.feeBps : 0,
-    fixedCostSatoshis: OFFER_TX_COST_SATOSHIS + (request.side === 'long' ? OFFER_LONG_EXTRA_COST_SATOSHIS : 0),
+    fixedCostSatoshis: offerFixedCostSatoshis(request.side),
     minStartPrice: Math.ceil((request.referencePrice * (10_000 - request.priceRangeBps)) / 10_000),
     maxStartPrice: Math.floor((request.referencePrice * (10_000 + request.priceRangeBps)) / 10_000),
     validFrom: request.nowSeconds,

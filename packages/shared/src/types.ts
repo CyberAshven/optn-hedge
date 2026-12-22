@@ -279,6 +279,16 @@ export interface SettlementEvaluation {
   longPayoutSatoshis?: string;
 }
 
+/** `external`: the contract UTXO was spent by someone else (e.g. the counterparty). */
+export type SettlementType = 'liquidation' | 'maturation' | 'mutual' | 'external';
+
+export interface ContractSettlement {
+  fundingTxId: string;
+  settlementTxId: string;
+  settlementType: SettlementType;
+  settledAtMs: number;
+}
+
 export interface MatchedContract {
   contractAddress: string;
   offerId: string;
@@ -331,10 +341,14 @@ export interface MatchedContract {
   settlementScanSequence?: number;
   settlementEvaluation?: SettlementEvaluation;
   settlementTxId?: string;
-  /** `external`: the contract UTXO was spent by someone else (e.g. the counterparty). */
-  settlementType?: 'liquidation' | 'maturation' | 'mutual' | 'external';
+  settlementType?: SettlementType;
   settlementError?: string;
   settledAtMs?: number;
+  /**
+   * Coins of this same contract that were paid out before the current one. The same two parties who fill the same
+   * size twice at one price share a contract address.
+   */
+  earlierSettlements?: ContractSettlement[];
   /** Set for contracts created by the batch auction. */
   batchId?: string;
   seriesId?: string;

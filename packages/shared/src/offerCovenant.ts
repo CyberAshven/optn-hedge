@@ -80,6 +80,11 @@ export const OFFER_TX_COST_SATOSHIS = 2_000;
 /** The long side also funds the payout miner fee and the contract's dust. */
 export const OFFER_LONG_EXTRA_COST_SATOSHIS = 2_100;
 
+/** What a side has to allow per fill on top of collateral, premium and fees. */
+export function offerFixedCostSatoshis(side: ContractSide): number {
+  return OFFER_TX_COST_SATOSHIS + (side === 'long' ? OFFER_LONG_EXTRA_COST_SATOSHIS : 0);
+}
+
 // ---------------------------------------------------------------------------
 // Terms
 
@@ -118,8 +123,9 @@ export function assertValidOfferTerms(terms: OfferTerms): void {
   assertInteger('refundTime', terms.refundTime, terms.validUntil, UINT31);
   assertInteger('lots', terms.lots, 1, OFFER_MAX_LOTS);
   assertInteger('minFillLots', terms.minFillLots, 1, OFFER_MAX_LOTS);
-  // A filler may pick any price signed in the window. Keeping the window inside half the contract's life
-  // means nobody can fill with a start price whose settlement is already known.
+  // A filler may pick any price signed in the window. Keeping the window inside half the contract's life means
+  // nobody can fill with a start price whose maturity price is already known. A later price in the window may
+  // still liquidate the new contract at once, which is what `maxOfferWindowSeconds` keeps unlikely.
   if ((terms.refundTime - terms.validFrom) * 2 > terms.durationInSeconds) {
     throw new Error('Offer window (validFrom to refundTime) must be at most half the contract duration.');
   }
@@ -405,7 +411,8 @@ export function offerSpendLimit(terms: OfferTerms, startPrice: bigint, lots: num
  * largest at the lowest accepted price; what a fill does not use comes back as change.
  */
 export function requiredOfferSatoshis(terms: OfferTerms): bigint {
-  const maxFills = BigInt(Math.max(1, Math.floor(terms.lots / terms.minFillLots)));
+  // Every fill but the last takes at least `minFillLots`.
+  const maxFills = BigInt(Math.ceil(terms.lots / terms.minFillLots));
   const oneFill = offerSpendLimit(terms, BigInt(terms.minStartPrice), terms.lots);
   // Each extra fill pays the fixed costs again and may round a few sats up.
   return oneFill + (maxFills - 1n) * BigInt(terms.fixedCostSatoshis) + maxFills * 4n;
@@ -577,6 +584,16 @@ function outputSize(output: Output): bigint {
   return 9n + BigInt(output.lockingBytecode.length);
 }
 
+/** A fill that cannot be built because of one of the offers in it. */
+export class OfferFillError extends Error {
+  constructor(
+    readonly side: ContractSide,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 /**
  * Builds the transaction that turns two sides into one AnyHedge contract. The short side pays its collateral,
  * the premium and the fee outputs; the long side pays its collateral, the payout miner fee and the contract's
@@ -603,14 +620,18 @@ export function buildFillTransaction(args: {
       continue;
     }
     if (leg.terms.side !== side) throw new Error(`The ${side} side was given a ${leg.terms.side} offer.`);
-    if (!sameOfferShape(leg.terms, shape)) throw new Error(`The ${side} offer has different contract terms.`);
+    if (!sameOfferShape(leg.terms, shape)) {
+      throw new OfferFillError(side, `The ${side} offer has different contract terms.`);
+    }
     const rejection = fillRejection(leg.terms, start, lots, leg.coin.satoshis);
-    if (rejection) throw new Error(`The ${side} offer cannot be filled: ${rejection}.`);
+    if (rejection) throw new OfferFillError(side, `The ${side} offer cannot be filled: ${rejection}.`);
     const crossed =
       side === 'short'
         ? args.premiumBps <= leg.terms.limitPremiumBps
         : args.premiumBps >= leg.terms.limitPremiumBps;
-    if (!crossed) throw new Error(`Premium ${args.premiumBps} bps is outside the ${side} offer's limit.`);
+    if (!crossed) {
+      throw new OfferFillError(side, `Premium ${args.premiumBps} bps is outside the ${side} offer's limit.`);
+    }
   }
 
   const amounts = hedgeAmounts(shape, start.price, lots);
@@ -669,11 +690,13 @@ export function buildFillTransaction(args: {
     const cost = due + (inputBytes + changeBytes + shared) * feeRate;
     const limit = offerSpendLimit(leg.terms, start.price, lots);
     if (cost > limit) {
-      throw new Error(`The fill costs the ${side} offer ${cost} sats; its terms allow ${limit}.`);
+      throw new OfferFillError(side, `The fill costs the ${side} offer ${cost} sats; its terms allow ${limit}.`);
     }
     const change = leg.coin.satoshis - cost;
     if (partial) {
-      if (change < P2SH32_DUST_SATOSHIS) throw new Error(`The ${side} offer's remainder would be dust.`);
+      if (change < P2SH32_DUST_SATOSHIS) {
+        throw new OfferFillError(side, `The ${side} offer's remainder would be dust.`);
+      }
       const remainder = { ...leg.terms, lots: leg.terms.lots - lots };
       return {
         inputs: [input],

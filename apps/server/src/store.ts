@@ -29,10 +29,17 @@ export interface TraderReputation {
   fundingDefaults: number;
 }
 
+/** Looks at the chain in a row that did not show a transaction which should be there. */
+export interface Absence {
+  sinceMs: number;
+  looks: number;
+}
+
 /** The coin an offer sat on before an unconfirmed spend, kept to undo the spend if it never confirms. */
 export interface PendingOfferSpend {
   txid: string;
   seenAtMs: number;
+  absent?: Absence;
   contractAddress?: string;
   previous: { lots: number; txid: string; vout: number; satoshis: string; address: string };
 }
@@ -40,6 +47,10 @@ export interface PendingOfferSpend {
 export interface StoredOnchainOffer extends OnchainOffer {
   /** Unconfirmed spends, oldest first. */
   pendingSpends: PendingOfferSpend[];
+  /** Transaction of the last coin seen in a block; an offer on that coin cannot disappear. */
+  confirmedTxid?: string;
+  /** Set while the chain does not show the offer's coin or any spend of it. */
+  absent?: Absence;
 }
 
 /** Shape of the flat JSON file used before SQLite; imported once on first start. */
@@ -365,10 +376,10 @@ export class StateStore {
     return this.onchainOffers.get(id);
   }
 
-  /** Persists offer changes together with the contract a fill created or voided, if any. */
+  /** Persists offer changes together with the contracts a fill created or voided. */
   async saveOnchainOffers(
     offers: ReadonlyArray<StoredOnchainOffer>,
-    contract?: MatchedContract,
+    contracts: ReadonlyArray<MatchedContract> = [],
   ): Promise<void> {
     this.transaction(() => {
       for (const offer of offers) {
@@ -376,10 +387,10 @@ export class StateStore {
           .prepare('INSERT OR REPLACE INTO onchain_offers (id, status, body) VALUES (?, ?, ?)')
           .run(offer.id, offer.status, JSON.stringify(offer));
       }
-      if (contract) this.writeContract(contract);
+      for (const contract of contracts) this.writeContract(contract);
     });
     for (const offer of offers) this.onchainOffers.set(offer.id, offer);
-    if (contract) this.contracts.set(contract.contractAddress, contract);
+    for (const contract of contracts) this.contracts.set(contract.contractAddress, contract);
   }
 
   getReputation(publicKey: string): TraderReputation {

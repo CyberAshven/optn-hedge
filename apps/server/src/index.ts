@@ -915,9 +915,17 @@ export async function createOptnHedgeApp(
       }, 15_000);
     }
     if (onchainOffers) {
+      let following = false;
       const followOffers = async (): Promise<void> => {
-        await onchainOffers.refresh();
-        await onchainOffers.refundExpired();
+        // A slow chain server must not pile up rounds; the next one starts after this one ends.
+        if (following) return;
+        following = true;
+        try {
+          await onchainOffers.refresh();
+          await onchainOffers.refundExpired();
+        } finally {
+          following = false;
+        }
       };
       onchainOfferTimer = setInterval(() => {
         void followOffers().catch((error: unknown) => console.warn('On-chain offer poll failed:', error));

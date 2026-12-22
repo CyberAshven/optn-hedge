@@ -7,9 +7,7 @@ import type {
   MutualCloseKind,
   OnchainOffer,
   OnchainOfferStatus,
-  PreparedOffer,
   PreparedOfferSpend,
-  PrepareOfferRequest,
   PriceGuardStatusDto,
   TakeOnchainOfferRequest,
   SubmitMutualCloseRequest,
@@ -122,11 +120,6 @@ export const api = {
     }>('/api/v1/health'),
   getOnchainOffers: (status: OnchainOfferStatus = 'open') =>
     jsonFetch<{ offers: OnchainOffer[] }>(`/api/v1/onchain-offers?status=${status}&limit=2000`),
-  prepareOnchainOffer: (body: PrepareOfferRequest) =>
-    jsonFetch<{ prepared: PreparedOffer }>('/api/v1/onchain-offers/prepare', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
   submitOnchainOffer: (body: { transactionHex: string } | { txid: string }) =>
     jsonFetch<{ offer: OnchainOffer }>('/api/v1/onchain-offers', { method: 'POST', body: JSON.stringify(body) }),
   prepareOnchainTake: (id: string, body: TakeOnchainOfferRequest) =>

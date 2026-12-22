@@ -13,6 +13,7 @@ import {
 import {
   OFFER_CANCEL_ABI,
   OFFER_CONTRACT_NAME,
+  OfferFillError,
   addressToLocking,
   buildFillTransaction,
   buildOfferCancelTransaction,
@@ -30,6 +31,7 @@ import {
   maxOfferWindowSeconds,
   offerFeeAllowance,
   offerFeeBpsForShape,
+  offerFixedCostSatoshis,
   offerLockingBytecode,
   offerShapeForSeries,
   parseSeriesId,
@@ -57,10 +59,11 @@ import {
   type StartMessage,
   type TakeOnchainOfferRequest,
 } from '@optn-hedge/shared';
-import type { StateStore, StoredOnchainOffer } from '../store.js';
+import type { Absence, StateStore, StoredOnchainOffer } from '../store.js';
 import type { AnyHedgeService } from './anyhedgeService.js';
 import { verifyTransaction } from './bchVm.js';
 import type { BchNetwork, ChainClient } from './chainClient.js';
+import { findOtherCoin, moveToCoin, spendsCoin } from './contractCoins.js';
 import { resolveFundingInputs } from './fundingCoordinator.js';
 import { verifyFundingTransaction } from './fundingVerifier.js';
 import type { MatchEngine } from './matchEngine.js';
@@ -72,9 +75,17 @@ const MAX_FUNDING_OUTPOINTS = 20;
 const MAX_SPEND_INPUTS = 30;
 const DEFAULT_PRICE_RANGE_BPS = 300;
 const DEFAULT_VALID_SECONDS = 86_400;
-/** A spend or funding transaction unknown to the chain for this long is treated as gone. */
-const DROPPED_AFTER_MS = 10 * 60_000;
-const MAX_LENIENT_ROUNDS = 10;
+/** A spend or funding transaction the chain does not show for this long, at this many looks in a row, is gone. */
+const GONE_AFTER_MS = 10 * 60_000;
+const GONE_AFTER_LOOKS = 5;
+/** A dropped offer may still turn up, for example when a chain server was behind. Keep looking this long. */
+const LOOK_FOR_DROPPED_SECONDS = 7 * 86_400;
+/** An offer is listed while its price range comes within this factor of the current price. */
+const MAX_PRICE_DISTANCE = 2;
+/** Engine runs per series and price that leave offers in for longer, before all strict ones are left out. */
+const MAX_CLEARING_RUNS = 30;
+/** Times one price is matched again after leaving out an offer that could not be filled. */
+const MAX_MATCH_ROUNDS = 10;
 export const MAX_LISTED_ONCHAIN_OFFERS = 2_000;
 
 const OUTPOINT_PATTERN = /^([0-9a-f]{64}):(0|[1-9][0-9]{0,9})$/;
@@ -104,8 +115,20 @@ export interface OnchainOfferServiceOptions {
 }
 
 /** What the API shows: the stored record without its bookkeeping. */
-export function publicOffer({ pendingSpends: _pendingSpends, ...offer }: StoredOnchainOffer): OnchainOffer {
+export function publicOffer({
+  pendingSpends: _pendingSpends,
+  confirmedTxid: _confirmedTxid,
+  absent: _absent,
+  ...offer
+}: StoredOnchainOffer): OnchainOffer {
   return offer;
+}
+
+/** Most attractive to a taker first, then oldest first, so a full list cannot be crowded with poor offers. */
+function byPriority(a: OnchainOffer, b: OnchainOffer): number {
+  const cost = ({ terms }: OnchainOffer): number =>
+    terms.side === 'short' ? -terms.limitPremiumBps : terms.limitPremiumBps;
+  return cost(a) - cost(b) || a.seq - b.seq;
 }
 
 function decodeHex(transactionHex: string): { transaction: TransactionCommon; txid: string } {
@@ -138,7 +161,7 @@ export class OnchainOfferService {
     return this.options.store
       .getOnchainOffers()
       .filter((offer) => offer.status === status && (!filter.seriesId || offer.seriesId === filter.seriesId))
-      .sort((a, b) => a.seq - b.seq)
+      .sort(byPriority)
       .slice(0, limit)
       .map(publicOffer);
   }
@@ -202,7 +225,7 @@ export class OnchainOfferService {
   }
 
   /** Series of an offer this book lists; throws with the reason otherwise. */
-  private assertListable(terms: OfferTerms, satoshis: bigint): string {
+  private async assertListable(terms: OfferTerms, satoshis: bigint): Promise<string> {
     const oracle = this.oracleByKey(terms.oraclePublicKey);
     const seriesId = seriesIdForShape(terms, oracle);
     if (!seriesId) throw new Error('The offer terms match no listed series.');
@@ -215,6 +238,18 @@ export class OnchainOfferService {
     const required = requiredOfferSatoshis(terms);
     if (satoshis < required) {
       throw new Error(`The offer holds ${satoshis} sats; ${required} are needed to fill it at every accepted price.`);
+    }
+    // An offer nobody can fill would only stand in the way of the others.
+    const fixedCosts = offerFixedCostSatoshis(terms.side);
+    if (terms.fixedCostSatoshis < fixedCosts) {
+      throw new Error(`fixedCostSatoshis is ${terms.fixedCostSatoshis}; a fill needs ${fixedCosts}.`);
+    }
+    const { priceValue } = await this.options.oracleService.getOrFetchLatestTick(oracle.publicKey);
+    if (
+      terms.minStartPrice > priceValue * MAX_PRICE_DISTANCE ||
+      terms.maxStartPrice * MAX_PRICE_DISTANCE < priceValue
+    ) {
+      throw new Error('The accepted price range is too far from the current price.');
     }
     return seriesId;
   }
@@ -324,7 +359,7 @@ export class OnchainOfferService {
       priceRangeBps: request.priceRangeBps ?? DEFAULT_PRICE_RANGE_BPS,
       nowSeconds: this.nowSeconds(),
       validForSeconds:
-        request.validForSeconds ?? Math.min(DEFAULT_VALID_SECONDS, maxOfferWindowSeconds(shape.durationInSeconds)),
+        request.validForSeconds ?? Math.min(DEFAULT_VALID_SECONDS, maxOfferWindowSeconds(shape, request.side)),
       feeBps: offerFeeBpsForShape(shape, this.options.feeConfig),
     });
     const plan = buildOfferFundingTransaction({
@@ -332,7 +367,7 @@ export class OnchainOfferService {
       coins: await this.resolveCoins(request.fundingOutpoints),
       changeLockingBytecode: this.changeLocking(request.changeAddress),
     });
-    this.assertListable(terms, plan.satoshis);
+    await this.assertListable(terms, plan.satoshis);
     return {
       terms,
       address: lockingBytecodeToAddress(offerLockingBytecode(terms), this.addressPrefix),
@@ -371,9 +406,9 @@ export class OnchainOfferService {
       const vout = transaction.outputs.findIndex((output) => binToHex(output.lockingBytecode) === lockingBytecode);
       if (vout === -1) throw new Error('No output of the transaction holds the announced offer.');
       const existing = store.getOnchainOffer(`${txid}:${vout}`);
-      if (existing) return publicOffer(existing);
+      if (existing && existing.status !== 'dropped') return publicOffer(existing);
       const satoshis = transaction.outputs[vout].valueSatoshis;
-      const seriesId = this.assertListable(terms, satoshis);
+      const seriesId = await this.assertListable(terms, satoshis);
       const address = lockingBytecodeToAddress(transaction.outputs[vout].lockingBytecode, this.addressPrefix);
 
       if (request.transactionHex) {
@@ -383,6 +418,10 @@ export class OnchainOfferService {
         if (!utxos.some((utxo) => utxo.txid === txid && utxo.vout === vout)) {
           throw new Error('The offer coin is already spent.');
         }
+      }
+      if (existing) {
+        await this.followCoin(existing.id);
+        return publicOffer(store.getOnchainOffer(existing.id) as StoredOnchainOffer);
       }
       const offer: StoredOnchainOffer = {
         id: `${txid}:${vout}`,
@@ -421,7 +460,9 @@ export class OnchainOfferService {
     const tick = await this.freshTick(oracle);
     const verdict = this.options.priceGuard.check(oracle.unitCode, tick.humanPrice);
     if (!verdict.ok) throw new Error(`New contracts are paused: ${verdict.reason}.`);
-    if (tick.messageTimestamp < terms.validFrom) {
+    // The owner can put any `validFrom` in the terms, so also go by when the offer showed up here. Otherwise
+    // whoever sees the market move first could post an offer and have it taken at the price before the move.
+    if (tick.messageTimestamp < terms.validFrom || tick.messageTimestamp * 1000 <= offer.createdAtMs) {
       throw new Error('This offer is newer than the latest signed price. Try again in about a minute.');
     }
     const startPrice = BigInt(tick.priceValue);
@@ -452,6 +493,10 @@ export class OnchainOfferService {
         offerIsShort ? offerFeeAllowance(terms, startPrice, request.lots) : undefined,
       ),
     });
+    const contractAddress = lockingBytecodeToAddress(p2sh32LockingBytecode(plan.hedgeScript), this.addressPrefix);
+    if (this.isContractInUse(contractAddress)) {
+      throw new Error('You already opened this same contract at this price. Try again in about a minute.');
+    }
     return {
       offerId: id,
       unsignedTransactionHex: binToHex(encodeTransaction(plan.transaction)),
@@ -461,9 +506,18 @@ export class OnchainOfferService {
         `OPTN Hedge: take ${request.lots} lots of ${offer.seriesId} (${offerIsShort ? 'long' : 'short'} side)`,
       ),
       takerPaysSatoshis: (offerIsShort ? plan.longPays : plan.shortPays).toString(),
-      contractAddress: lockingBytecodeToAddress(p2sh32LockingBytecode(plan.hedgeScript), this.addressPrefix),
+      contractAddress,
       startPrice: tick.priceValue,
     };
+  }
+
+  /**
+   * The same two keys, size and price message always give the same contract address. Two such fills would share
+   * it, so ours wait for the next price. Fills others make are still followed, see `contractCoins.ts`.
+   */
+  private isContractInUse(contractAddress: string): boolean {
+    const contract = this.options.store.getContract(contractAddress);
+    return contract !== undefined && contract.status !== 'voided';
   }
 
   /** Transaction that returns the coins; only the owner's signature completes it. */
@@ -625,7 +679,7 @@ export class OnchainOfferService {
       });
     }
     if (updates.length === 0) return;
-    await store.saveOnchainOffers(updates, contract);
+    await store.saveOnchainOffers(updates, contract ? [contract] : []);
     for (const offer of updates) this.emit(offer);
     if (contract) this.options.onEvent?.({ type: 'contract_created', contract });
   }
@@ -638,7 +692,12 @@ export class OnchainOfferService {
     premiumBps: number,
   ): Promise<MatchedContract | undefined> {
     const known = this.options.store.getContract(contractAddress);
-    if (known) return known;
+    if (known && known.status !== 'voided') {
+      const { txid } = decodeHex(transactionHex);
+      const seen = known.earlierSettlements?.some((settlement) => settlement.fundingTxId === txid);
+      if (known.status !== 'settled' || known.fundingTxId === txid || seen) return known;
+      return moveToCoin(known, { txid, vout: known.fundingOutputIndex ?? 0 });
+    }
     const oracle = this.oracleByKey(offer.terms.oraclePublicKey);
     const spec = parseSeriesId(offer.seriesId);
     const start = parseStartMessage(spend.start.messageHex);
@@ -731,21 +790,39 @@ export class OnchainOfferService {
     });
   }
 
-  /** Brings every open or recently spent offer in line with the chain. */
-  refresh(): Promise<void> {
-    return this.exclusive(async () => {
-      const watched = this.options.store
-        .getOnchainOffers()
-        .filter((offer) => offer.status === 'open' || offer.pendingSpends.length > 0);
-      for (const { id } of watched) {
-        try {
+  /**
+   * Brings every open or recently spent offer in line with the chain. Takes the lock once per offer, so posting,
+   * taking and matching do not wait for the whole book.
+   */
+  async refresh(): Promise<void> {
+    const lookUntil = this.nowSeconds() - LOOK_FOR_DROPPED_SECONDS;
+    const watched = this.options.store
+      .getOnchainOffers()
+      .filter(
+        (offer) =>
+          offer.status === 'open' ||
+          offer.pendingSpends.length > 0 ||
+          (offer.status === 'dropped' && offer.terms.refundTime > lookUntil),
+      );
+    for (const { id } of watched) {
+      try {
+        await this.exclusive(async () => {
           await this.settlePendingSpends(id);
           await this.followCoin(id);
-        } catch (error) {
-          console.warn(`Offer ${id} skipped:`, error instanceof Error ? error.message : error);
-        }
+        });
+      } catch (error) {
+        console.warn(`Offer ${id} skipped:`, error instanceof Error ? error.message : error);
       }
-    });
+    }
+  }
+
+  private absence(previous: Absence | undefined): Absence {
+    return { sinceMs: previous?.sinceMs ?? this.now(), looks: (previous?.looks ?? 0) + 1 };
+  }
+
+  /** One empty answer proves nothing: a chain server may be restarting, behind, or a different one than before. */
+  private isGone({ sinceMs, looks }: Absence): boolean {
+    return looks >= GONE_AFTER_LOOKS && this.now() - sinceMs >= GONE_AFTER_MS;
   }
 
   /** Forgets confirmed spends; undoes a spend that vanished before it confirmed. */
@@ -753,90 +830,122 @@ export class OnchainOfferService {
     const { chain, store } = this.options;
     const offer = store.getOnchainOffer(id);
     if (!offer) return;
+    let { confirmedTxid } = offer;
     for (const [index, pending] of offer.pendingSpends.entries()) {
       const history = await chain.getHistory(pending.previous.address);
       const entry = history.find((item) => item.txid === pending.txid);
-      if (entry && entry.height > 0) continue;
-      if (entry || this.now() - pending.seenAtMs < DROPPED_AFTER_MS) {
-        if (index > 0) await store.saveOnchainOffers([{ ...offer, pendingSpends: offer.pendingSpends.slice(index) }]);
+      if (entry && entry.height > 0) {
+        confirmedTxid = pending.txid;
+        continue;
+      }
+      const { absent: seenAbsent, ...spend } = pending;
+      const absent = entry ? undefined : this.absence(seenAbsent);
+      if (!absent || !this.isGone(absent)) {
+        if (index > 0 || absent || seenAbsent) {
+          const waiting = absent ? { ...spend, absent } : spend;
+          const pendingSpends = [waiting, ...offer.pendingSpends.slice(index + 1)];
+          await store.saveOnchainOffers([{ ...offer, confirmedTxid, pendingSpends }]);
+        }
         return;
       }
-      const lost = new Set(offer.pendingSpends.slice(index).map((spend) => spend.txid));
+      const lost = offer.pendingSpends.slice(index);
+      const lostTxids = new Set(lost.map((item) => item.txid));
       const { lots, ...coin } = pending.previous;
       const { closedTxid: _closedTxid, ...rest } = offer;
       const restored: StoredOnchainOffer = {
         ...rest,
         ...coin,
+        confirmedTxid,
         status: 'open',
         terms: { ...offer.terms, lots },
-        fills: offer.fills.filter((fill) => !lost.has(fill.txid)),
+        fills: offer.fills.filter((fill) => !lostTxids.has(fill.txid)),
         pendingSpends: offer.pendingSpends.slice(0, index),
       };
-      const contract = pending.contractAddress ? store.getContract(pending.contractAddress) : undefined;
-      await store.saveOnchainOffers(
-        [restored],
-        contract?.status === 'funded'
-          ? { ...contract, status: 'voided', fundingIssue: 'The funding transaction was replaced before it confirmed.' }
-          : undefined,
-      );
+      const contracts: MatchedContract[] = [];
+      for (const { txid, contractAddress } of lost) {
+        const contract = contractAddress ? store.getContract(contractAddress) : undefined;
+        if (contract?.status !== 'funded' || contract.fundingTxId !== txid) continue;
+        const other = await findOtherCoin(chain, contract);
+        contracts.push(
+          other
+            ? moveToCoin(contract, other)
+            : {
+                ...contract,
+                status: 'voided',
+                fundingIssue: 'The funding transaction was replaced before it confirmed.',
+              },
+        );
+      }
+      await store.saveOnchainOffers([restored], contracts);
       this.emit(restored);
       return;
     }
-    if (offer.pendingSpends.length > 0) await store.saveOnchainOffers([{ ...offer, pendingSpends: [] }]);
+    if (offer.pendingSpends.length > 0) {
+      await store.saveOnchainOffers([{ ...offer, confirmedTxid, pendingSpends: [] }]);
+    }
   }
 
-  /** Finds out how an open offer's coin was spent, if it was. */
+  /** Finds out how an open offer's coin was spent, if it was. A dropped offer that shows up again reopens. */
   private async followCoin(id: string): Promise<void> {
     const { chain, store } = this.options;
     const offer = store.getOnchainOffer(id);
-    if (!offer || offer.status !== 'open') return;
+    if (!offer || (offer.status !== 'open' && offer.status !== 'dropped')) return;
+    const save = async (change: Partial<StoredOnchainOffer>): Promise<void> => {
+      const updated: StoredOnchainOffer = { ...offer, ...change };
+      await store.saveOnchainOffers([updated]);
+      if (updated.status !== offer.status) this.emit(updated);
+    };
+    const isHere = async (confirmedTxid = offer.confirmedTxid): Promise<void> => {
+      if (offer.status === 'open' && !offer.absent && offer.confirmedTxid === confirmedTxid) return;
+      await save({ status: 'open', absent: undefined, confirmedTxid });
+    };
+
     const utxos = await chain.getUtxos(offer.address);
-    if (utxos.some((utxo) => utxo.txid === offer.txid && utxo.vout === offer.vout)) return;
+    const coin = utxos.find((utxo) => utxo.txid === offer.txid && utxo.vout === offer.vout);
+    if (coin) return isHere(coin.height > 0 ? offer.txid : undefined);
     const history = await chain.getHistory(offer.address);
     for (const { txid } of history) {
       if (txid === offer.txid) continue;
       const transactionHex = await chain.getRawTransaction(txid);
-      const spends = decodeHex(transactionHex).transaction.inputs.some(
-        (input) => binToHex(input.outpointTransactionHash) === offer.txid && input.outpointIndex === offer.vout,
-      );
-      if (spends) {
+      if (spendsCoin(transactionHex, offer)) {
+        await isHere();
         await this.recordTransaction(transactionHex);
         return;
       }
     }
-    const known = history.some((entry) => entry.txid === offer.txid);
-    if (!known && offer.pendingSpends.length === 0 && this.now() - offer.createdAtMs > DROPPED_AFTER_MS) {
-      const dropped: StoredOnchainOffer = { ...offer, status: 'dropped' };
-      await store.saveOnchainOffers([dropped]);
-      this.emit(dropped);
-    }
+    if (history.some((entry) => entry.txid === offer.txid)) return isHere();
+    if (offer.status === 'dropped' || offer.pendingSpends.length > 0 || offer.confirmedTxid === offer.txid) return;
+    const absent = this.absence(offer.absent);
+    await save(this.isGone(absent) ? { status: 'dropped', absent: undefined } : { absent });
   }
 
   /** Sends expired offers home. The covenant lets anyone do it and fixes the destination. */
-  refundExpired(): Promise<number> {
-    return this.exclusive(async () => {
-      const { chain, store } = this.options;
-      const expired = store
-        .getOnchainOffers()
-        .filter((offer) => offer.status === 'open' && offer.terms.refundTime <= this.nowSeconds());
-      if (expired.length === 0) return 0;
-      const clock = await chain.getMedianTimePast();
-      let refunded = 0;
-      for (const offer of expired) {
-        // A locktime is final once the median time past is above it.
-        if (clock <= offer.terms.refundTime) continue;
-        try {
+  async refundExpired(): Promise<number> {
+    const { chain, store } = this.options;
+    const isExpired = (offer: StoredOnchainOffer): boolean =>
+      offer.status === 'open' && offer.terms.refundTime <= this.nowSeconds();
+    const expired = store.getOnchainOffers().filter(isExpired);
+    if (expired.length === 0) return 0;
+    const clock = await chain.getMedianTimePast();
+    let refunded = 0;
+    for (const { id, terms } of expired) {
+      // A locktime is final once the median time past is above it.
+      if (clock <= terms.refundTime) continue;
+      try {
+        await this.exclusive(async () => {
+          const offer = store.getOnchainOffer(id);
+          if (!offer || !isExpired(offer)) return;
           const plan = buildOfferRefundTransaction({ terms: offer.terms, coin: this.coinOf(offer) });
           const transactionHex = binToHex(encodeTransaction(plan.transaction));
           await chain.sendRawTransaction(transactionHex);
           await this.recordTransaction(transactionHex);
           refunded += 1;
-        } catch (error) {
-          console.warn(`Refund of offer ${offer.id} failed:`, error instanceof Error ? error.message : error);
-        }
+        });
+      } catch (error) {
+        console.warn(`Refund of offer ${id} failed:`, error instanceof Error ? error.message : error);
       }
-      return refunded;
-    });
+    }
+    return refunded;
   }
 
   // -- matching ------------------------------------------------------------
@@ -845,7 +954,8 @@ export class OnchainOfferService {
   matchOffers(): Promise<number> {
     return this.exclusive(async () => {
       if (!this.options.engine) return 0;
-      const seriesIds = new Set(this.list({ limit: MAX_LISTED_ONCHAIN_OFFERS }).map((offer) => offer.seriesId));
+      const open = this.options.store.getOnchainOffers().filter((offer) => offer.status === 'open');
+      const seriesIds = new Set(open.map((offer) => offer.seriesId));
       let created = 0;
       for (const seriesId of seriesIds) {
         try {
@@ -865,71 +975,97 @@ export class OnchainOfferService {
     if (!tick) return 0;
     const start = parseStartMessage(tick.rawMessageHex);
     // Offers wait for the first price signed after they were posted, like every order in a batch.
-    const eligible = store
-      .getOnchainOffers()
-      .filter(
-        (offer) =>
-          offer.status === 'open' &&
-          offer.seriesId === seriesId &&
-          offer.createdAtMs < start.timestamp * 1000 &&
-          fillRejection(offer.terms, start, offer.terms.lots, BigInt(offer.satoshis)) === null,
-      );
+    const eligible = (leftOut: ReadonlySet<string>): StoredOnchainOffer[] =>
+      store
+        .getOnchainOffers()
+        .filter(
+          (offer) =>
+            offer.status === 'open' &&
+            offer.seriesId === seriesId &&
+            offer.createdAtMs < start.timestamp * 1000 &&
+            !leftOut.has(offer.id) &&
+            fillRejection(offer.terms, start, offer.terms.lots, BigInt(offer.satoshis)) === null,
+        );
     const crossing = (offers: StoredOnchainOffer[]): boolean => {
       const best = (side: ContractSide): number[] =>
         offers.filter((offer) => offer.terms.side === side).map((offer) => offer.terms.limitPremiumBps);
       return Math.max(...best('short')) >= Math.min(...best('long'));
     };
-    if (!crossing(eligible)) return 0;
-    const verdict = priceGuard.check(oracle.unitCode, tick.humanPrice);
-    if (!verdict.ok) {
-      console.warn(`${seriesId} not matched: ${verdict.reason}.`);
-      return 0;
-    }
 
-    const result = await this.clearWithMinimumFills(seriesId, engine, eligible, tick);
+    // An offer that turns out not to be fillable is left out and the rest is cleared again, so that one bad
+    // offer never stops the others.
+    const leftOut = new Set<string>();
     let created = 0;
-    for (const fill of result.fills) {
-      const short = store.getOnchainOffer(fill.shortOrderId);
-      const long = store.getOnchainOffer(fill.longOrderId);
-      if (!short || !long || short.status !== 'open' || long.status !== 'open') continue;
-      try {
-        const plan = buildFillTransaction({
-          shape: short.terms,
-          short: { kind: 'offer', terms: short.terms, coin: this.coinOf(short) },
-          long: { kind: 'offer', terms: long.terms, coin: this.coinOf(long) },
-          start: { messageHex: tick.rawMessageHex, signatureHex: tick.signatureHex },
-          lots: fill.lots,
-          premiumBps: fill.premiumBps,
-          feeOutputs: this.feeOutputs(
-            short.terms,
-            start.price,
-            fill.lots,
-            `${short.txid}:${short.vout}`,
-            offerFeeAllowance(short.terms, start.price, fill.lots),
-          ),
-        });
-        const verified = verifyTransaction(plan.transaction, plan.sourceOutputs);
-        if (verified !== true) throw new Error(verified);
-        const transactionHex = binToHex(encodeTransaction(plan.transaction));
-        await this.options.chain.sendRawTransaction(transactionHex);
-        await this.recordTransaction(transactionHex, fill.premiumBps);
-        created += 1;
-      } catch (error) {
-        console.warn(
-          `Fill of ${short.id} against ${long.id} failed:`,
-          error instanceof Error ? error.message : error,
-        );
-        // One of the coins may be gone; look before the next round.
-        await this.followCoin(short.id).catch(() => undefined);
-        await this.followCoin(long.id).catch(() => undefined);
+    for (let round = 0; round < MAX_MATCH_ROUNDS; round += 1) {
+      const offers = eligible(leftOut);
+      if (!crossing(offers)) return created;
+      const verdict = priceGuard.check(oracle.unitCode, tick.humanPrice);
+      if (!verdict.ok) {
+        console.warn(`${seriesId} not matched: ${verdict.reason}.`);
+        return created;
       }
+      const result = await this.clearWithMinimumFills(seriesId, engine, offers, tick);
+      const known = leftOut.size;
+      for (const fill of result.fills) {
+        const failed = await this.fillPair(fill, tick);
+        if (failed.length === 0) created += 1;
+        for (const id of failed) leftOut.add(id);
+      }
+      if (leftOut.size === known) return created;
     }
     return created;
   }
 
+  /** Fills one short offer against one long offer. Returns the offers to leave out of this price when it fails. */
+  private async fillPair(fill: EngineBatchResult['fills'][number], tick: OraclePriceTick): Promise<string[]> {
+    const { store } = this.options;
+    const short = store.getOnchainOffer(fill.shortOrderId);
+    const long = store.getOnchainOffer(fill.longOrderId);
+    if (!short || !long || short.status !== 'open' || long.status !== 'open') {
+      return [fill.shortOrderId, fill.longOrderId];
+    }
+    const startPrice = BigInt(tick.priceValue);
+    try {
+      const plan = buildFillTransaction({
+        shape: short.terms,
+        short: { kind: 'offer', terms: short.terms, coin: this.coinOf(short) },
+        long: { kind: 'offer', terms: long.terms, coin: this.coinOf(long) },
+        start: { messageHex: tick.rawMessageHex, signatureHex: tick.signatureHex },
+        lots: fill.lots,
+        premiumBps: fill.premiumBps,
+        feeOutputs: this.feeOutputs(
+          short.terms,
+          startPrice,
+          fill.lots,
+          `${short.txid}:${short.vout}`,
+          offerFeeAllowance(short.terms, startPrice, fill.lots),
+        ),
+      });
+      const address = lockingBytecodeToAddress(p2sh32LockingBytecode(plan.hedgeScript), this.addressPrefix);
+      // The same pair at the same price and size again: the next price gives it a contract of its own.
+      if (this.isContractInUse(address)) return [long.id];
+      const verified = verifyTransaction(plan.transaction, plan.sourceOutputs);
+      if (verified !== true) throw new Error(verified);
+      const transactionHex = binToHex(encodeTransaction(plan.transaction));
+      await this.options.chain.sendRawTransaction(transactionHex);
+      await this.recordTransaction(transactionHex, fill.premiumBps);
+      return [];
+    } catch (error) {
+      console.warn(`Fill of ${short.id} against ${long.id} failed:`, error instanceof Error ? error.message : error);
+      if (error instanceof OfferFillError) return [error.side === 'short' ? short.id : long.id];
+      // Most likely one of the coins is gone. If so, the other offer can still match in this round.
+      const ids = [short.id, long.id];
+      for (const id of ids) await this.followCoin(id).catch(() => undefined);
+      const closed = ids.filter((id) => store.getOnchainOffer(id)?.status !== 'open');
+      return closed.length > 0 ? closed : ids;
+    }
+  }
+
   /**
-   * Runs the deterministic matching engine, leaves out offers whose pairing would break a minimum fill, and
-   * runs again, so the fills are always a uniform-price clearing of the offers left in.
+   * Runs the deterministic matching engine and leaves offers out until no fill breaks a minimum, so the fills are
+   * always a uniform-price clearing of the offers left in. A strict offer first gets the chance to match without
+   * the counterparties that are too small for it. If that does not fill it, it is left out itself and the small
+   * ones come back, so neither can keep the other from matching.
    */
   private async clearWithMinimumFills(
     seriesId: string,
@@ -937,9 +1073,9 @@ export class OnchainOfferService {
     offers: StoredOnchainOffer[],
     tick: OraclePriceTick,
   ): Promise<EngineBatchResult> {
-    let candidates = offers;
-    for (let round = 0; ; round += 1) {
-      const result = await engine.clear({
+    const terms = new Map(offers.map((offer) => [offer.id, offer.terms]));
+    const clear = (candidates: StoredOnchainOffer[]): Promise<EngineBatchResult> =>
+      engine.clear({
         seriesId,
         openOracleSequence: tick.priceSequence - 1,
         clearingOracleSequence: tick.priceSequence,
@@ -949,28 +1085,54 @@ export class OnchainOfferService {
         orders: candidates.map(toEngineOrder),
         cancels: [],
       });
-      const terms = new Map(candidates.map((offer) => [offer.id, offer.terms]));
-      const left = new Map(candidates.map((offer) => [offer.id, offer.terms.lots]));
-      const dropped = new Set<string>();
-      for (const { shortOrderId, longOrderId, lots } of result.fills) {
-        for (const [id, counterparty] of [
+    /** Fills smaller than what one side accepts, as [strict offer, counterparty]. */
+    const tooSmall = (result: EngineBatchResult): Array<[string, string]> => {
+      const left = new Map(offers.map((offer) => [offer.id, offer.terms.lots]));
+      return result.fills.flatMap(({ shortOrderId, longOrderId, lots }) => {
+        const pairs: Array<[string, string]> = [
           [shortOrderId, longOrderId],
           [longOrderId, shortOrderId],
-        ]) {
+        ];
+        return pairs.filter(([id]) => {
           const remaining = left.get(id) ?? 0;
-          const minimum = terms.get(id)?.minFillLots ?? 1;
-          if (lots !== remaining && lots < minimum) {
-            // Leave out a counterparty that is too small for this offer anyway, so that small offers cannot
-            // keep a large one from matching. Later rounds drop the strict offer, which ends quickly.
-            const tooSmall = (terms.get(counterparty)?.lots ?? 0) < minimum;
-            dropped.add(tooSmall && round < MAX_LENIENT_ROUNDS ? counterparty : id);
-          }
           left.set(id, remaining - lots);
+          return lots !== remaining && lots < (terms.get(id)?.minFillLots ?? 1);
+        });
+      });
+    };
+
+    const strictLeftOut = new Set<string>();
+    let candidates = offers;
+    /** Strict offers that had smaller counterparties left out for them. */
+    let favoured = new Set<string>();
+    for (let run = 0; run < MAX_CLEARING_RUNS; run += 1) {
+      const result = await clear(candidates);
+      const broken = tooSmall(result);
+      const small = new Set<string>();
+      const hopeless = new Set<string>();
+      for (const [strict, counterparty] of broken) {
+        if ((terms.get(counterparty)?.lots ?? 0) < (terms.get(strict)?.minFillLots ?? 1)) {
+          small.add(counterparty);
+          favoured.add(strict);
+        } else {
+          hopeless.add(strict);
         }
       }
-      if (dropped.size === 0) return result;
-      candidates = candidates.filter((offer) => !dropped.has(offer.id));
+      if (broken.length === 0) {
+        const filled = new Set(result.fills.flatMap((fill) => [fill.shortOrderId, fill.longOrderId]));
+        for (const id of favoured) if (!filled.has(id)) hopeless.add(id);
+        if (hopeless.size === 0) return result;
+      }
+      if (hopeless.size === 0) {
+        candidates = candidates.filter((offer) => !small.has(offer.id));
+        continue;
+      }
+      for (const id of hopeless) strictLeftOut.add(id);
+      favoured = new Set();
+      candidates = offers.filter((offer) => !strictLeftOut.has(offer.id));
     }
+    // Without minimum fills nothing can break one, so this always ends.
+    return clear(offers.filter((offer) => offer.terms.minFillLots === 1));
   }
 }
 

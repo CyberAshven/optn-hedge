@@ -221,6 +221,9 @@ export class FakeChain implements ChainClient {
 
   /** Puts a transaction in a block. */
   confirm(txid: string, height = 900_001): void {
+    for (const coins of this.utxos.values()) {
+      for (const coin of coins) if (coin.txid === txid) coin.height = height;
+    }
     for (const entries of this.history.values()) {
       for (const entry of entries) if (entry.txid === txid) entry.height = height;
     }
@@ -334,6 +337,24 @@ export function signDigestSchnorr(digest: Uint8Array, wif: string): string {
   const signature = secp256k1.signMessageHashSchnorr(key.privateKey, digest);
   if (typeof signature === 'string') throw new Error(signature);
   return binToHex(signature);
+}
+
+/** A transaction that spends one coin to nowhere in particular; for code that only looks at inputs. */
+export function buildSpendingTransaction(txid: string, vout: number): { txid: string; hex: string } {
+  const bin = encodeTransaction({
+    version: 2,
+    locktime: 0,
+    inputs: [
+      {
+        outpointTransactionHash: hexToBin(txid),
+        outpointIndex: vout,
+        sequenceNumber: 0xffffffff,
+        unlockingBytecode: new Uint8Array(),
+      },
+    ],
+    outputs: [{ lockingBytecode: hexToBin('6a'), valueSatoshis: 0n }],
+  });
+  return { txid: hashTransaction(bin), hex: binToHex(bin) };
 }
 
 export interface FundingTxOptions {

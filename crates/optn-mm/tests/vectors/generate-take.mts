@@ -1,6 +1,7 @@
-// Regenerates take.json and series.json. take.json: takes of on-chain offers built by the code the server runs, so the Rust bot's own
+// Regenerates take.json, series.json and schnorr.json. take.json: takes of on-chain offers built by the code the server runs, so the Rust bot's own
 // check and signature are held to it. Every signed transaction is verified in the 2026 VM. Test keys only.
 // series.json: the terms of every series, so the bot's own table stays in step.
+// schnorr.json: signatures and what libauth says of them. Half use a nonce point that BCH Schnorr forbids.
 //   npm --workspace @optn-hedge/shared run build
 //   node --import tsx crates/optn-mm/tests/vectors/generate-take.mts
 import fs from 'node:fs';
@@ -134,4 +135,27 @@ const series = ORACLE_CATALOG.flatMap((entry) =>
   })),
 );
 fs.writeFileSync(new URL('./series.json', import.meta.url), `${JSON.stringify(series)}\n`);
+
+const bytes = (value: Uint8Array | string): Uint8Array => {
+  if (typeof value === 'string') throw new Error(value);
+  return value;
+};
+const schnorr = Array.from({ length: 24 }, (_, i) => {
+  const secret = sha256.hash(Uint8Array.of(1, i));
+  const nonce = sha256.hash(Uint8Array.of(2, i));
+  const digest = sha256.hash(Uint8Array.of(3, i));
+  const publicKey = bytes(secp256k1.derivePublicKeyCompressed(secret));
+  const r = bytes(secp256k1.derivePublicKeyCompressed(nonce)).slice(1);
+  const challenge = sha256.hash(flattenBinArray([r, publicKey, digest]));
+  // s = nonce + challenge * secret, without negating the nonce when its point has the wrong y.
+  const s = bytes(secp256k1.addTweakPrivateKey(bytes(secp256k1.mulTweakPrivateKey(secret, challenge)), nonce));
+  const signature = flattenBinArray([r, s]);
+  return {
+    publicKeyHex: binToHex(publicKey),
+    digestHex: binToHex(digest),
+    signatureHex: binToHex(signature),
+    valid: secp256k1.verifySignatureSchnorr(signature, publicKey, digest),
+  };
+});
+fs.writeFileSync(new URL('./schnorr.json', import.meta.url), `${JSON.stringify(schnorr, null, 2)}\n`);
 console.log(`wrote take.json (${vectors.length} takes) and series.json (${series.length} series)`);

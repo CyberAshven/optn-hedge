@@ -1,7 +1,7 @@
 //! On-chain offers: the bot's choice of offers, and its own check of the
 //! transactions the server prepares, against `vectors/generate-take.mts`.
 
-use optn_mm::bch::{Key, Transaction};
+use optn_mm::bch::{verify_schnorr, Key, Transaction};
 use optn_mm::hedge::{check_take, has_terms_of_series, lots_to_take, OfferTerms, OnchainOffer};
 use optn_mm::{sign_own_inputs, Coin, SideInput};
 use serde::Deserialize;
@@ -78,8 +78,7 @@ fn rejects_any_other_contract() {
         assert!(check(take, &tx).unwrap_err().contains("not the contract"));
 
         // Every term that ends up in the contract matters.
-        let changes: [fn(&mut OnchainOffer); 6] = [
-            |o| o.terms.oracle_public_key = o.terms.owner_pubkey.clone(),
+        let changes: [fn(&mut OnchainOffer); 5] = [
             |o| o.terms.owner_pubkey = o.terms.oracle_public_key.clone(),
             |o| o.terms.duration_in_seconds += 1,
             |o| o.terms.low_liquidation_bps += 1,
@@ -100,6 +99,18 @@ fn rejects_any_other_contract() {
             );
             assert!(result.unwrap_err().contains("not the contract"));
         }
+        let mut offer = take.offer.clone();
+        offer.terms.oracle_public_key = offer.terms.owner_pubkey.clone();
+        let result = check_take(
+            &good,
+            &offer,
+            take.lots,
+            &bot(),
+            &take.coin,
+            MAX_FEE_BPS,
+            NOW,
+        );
+        assert!(result.unwrap_err().contains("not signed"));
         let more = check_take(
             &good,
             &take.offer,
@@ -169,7 +180,67 @@ fn rejects_a_start_price_outside_the_offer() {
 }
 
 #[test]
-fn rejects_an_old_start_price() {
+fn checks_schnorr_signatures_like_libauth() {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Case {
+        public_key_hex: String,
+        digest_hex: String,
+        signature_hex: String,
+        valid: bool,
+    }
+    let cases: Vec<Case> = serde_json::from_str(include_str!("vectors/schnorr.json")).unwrap();
+    let bytes = |text: &str| hex::decode(text).unwrap();
+    for case in &cases {
+        let key: [u8; 33] = bytes(&case.public_key_hex).try_into().unwrap();
+        let digest: [u8; 32] = bytes(&case.digest_hex).try_into().unwrap();
+        let signature = bytes(&case.signature_hex);
+        assert_eq!(verify_schnorr(&key, &digest, &signature), case.valid);
+        for at in [0, 31, 32, 63] {
+            let mut changed = signature.clone();
+            changed[at] ^= 1;
+            assert!(!verify_schnorr(&key, &digest, &changed));
+        }
+        let mut other = digest;
+        other[0] ^= 1;
+        assert!(!verify_schnorr(&key, &other, &signature));
+        assert!(!verify_schnorr(&key, &digest, &signature[..63]));
+    }
+    // Both kinds are in the file, so the rule about the nonce point is really tested.
+    let valid = cases.iter().filter(|case| case.valid).count();
+    assert!(valid >= 6 && cases.len() - valid >= 6);
+}
+
+#[test]
+fn rejects_a_start_price_the_oracle_did_not_sign() {
+    for take in &takes() {
+        let offer_index = if take.offer.terms.side == "short" {
+            0
+        } else {
+            1
+        };
+        let good = decode(&take.unsigned_tx_hex);
+        let script = &good.inputs[offer_index].unlocking_bytecode;
+        // Pushes: lots, 20-byte hash, 33-byte key, 64-byte signature, 16-byte message.
+        let lots_push = if script[0] <= 75 {
+            1 + script[0] as usize
+        } else {
+            1
+        };
+        let signature_at = lots_push + 21 + 34 + 1;
+        assert_eq!(script[signature_at - 1], 64);
+        let mut zeroed = good.clone();
+        zeroed.inputs[offer_index].unlocking_bytecode[signature_at..signature_at + 64].fill(0);
+        assert!(check(take, &zeroed).unwrap_err().contains("not signed"));
+        // A better-looking price under the old signature is no price either.
+        let mut forged = good.clone();
+        forged.inputs[offer_index].unlocking_bytecode[signature_at + 64 + 1 + 12] ^= 1;
+        assert!(check(take, &forged).unwrap_err().contains("not signed"));
+    }
+}
+
+#[test]
+fn rejects_a_start_price_from_the_wrong_time() {
     let take = &takes()[0];
     let tx = decode(&take.unsigned_tx_hex);
     let at = |now| {
@@ -185,6 +256,8 @@ fn rejects_an_old_start_price() {
     };
     assert!(at(1_800_000_360).is_ok());
     assert!(at(1_800_000_361).unwrap_err().contains("301 seconds old"));
+    assert!(at(1_799_999_760).is_ok());
+    assert!(at(1_799_999_759).unwrap_err().contains("301 seconds ahead"));
 }
 
 #[test]

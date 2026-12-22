@@ -8,6 +8,7 @@ import {
   hash256,
   hexToBin,
   secp256k1,
+  stringify,
   type Input,
   type Output,
 } from '@bitauth/libauth';
@@ -16,12 +17,18 @@ import {
   ORACLE_CATALOG,
   SIGNATURE_PLACEHOLDER,
   addressToLocking,
+  buildOfferFundingTransaction,
+  buildOfferTerms,
   checkPreparedCancel,
-  checkPreparedOffer,
   checkPreparedTake,
+  checkSignedPrice,
   decodeOfferSpend,
+  offerFeeBpsForShape,
+  offerShapeForSeries,
+  parseSeriesId,
   parseStartMessage,
   hedgeAmounts,
+  type OfferTerms,
   type OnchainOffer,
   type OracleCatalogEntry,
   type PlainCoin,
@@ -30,6 +37,7 @@ import {
 import { beforeAll, describe, expect, it } from 'vitest';
 import { AnyHedgeService } from '../services/anyhedgeService.js';
 import { verifyTransaction } from '../services/bchVm.js';
+import { moveToCoin } from '../services/contractCoins.js';
 import { RustMatchEngine } from '../services/matchEngine.js';
 import { OnchainOfferService } from '../services/onchainOfferService.js';
 import { OracleService } from '../services/oracleService.js';
@@ -215,6 +223,21 @@ async function createFixture(options: { priceGuard?: PriceGuard; maxLots?: numbe
   };
 }
 
+type Fixture = Awaited<ReturnType<typeof createFixture>>;
+
+/** Posts an offer whose owner changed the usual terms; the covenant accepts any valid ones. */
+async function postChanged(fx: Fixture, who: Identity, like: OfferTerms, change: Partial<OfferTerms>) {
+  const [txid] = fx.fund(who)[0].split(':');
+  const coin = fx.chain.utxos.get(who.address)!.find((unspent) => unspent.txid === txid)!;
+  const { transaction, sourceOutputs } = buildOfferFundingTransaction({
+    terms: { ...like, ownerPubkey: who.publicKeyHex, ...change },
+    coins: [{ ...coin, lockingBytecode: addressToLocking(who.address) }],
+    changeLockingBytecode: addressToLocking(who.address),
+  });
+  const request = stringify({ transaction: binToHex(encodeTransaction(transaction)), sourceOutputs });
+  return fx.service.submitOffer({ transactionHex: walletSignTransaction(request, who.wif) });
+}
+
 const balance = (chain: FakeChain, address: string): bigint =>
   (chain.utxos.get(address) ?? []).reduce((sum, coin) => sum + coin.satoshis, 0n);
 
@@ -259,6 +282,32 @@ describe('posting on-chain offers', () => {
     await fx.service.submitSpend(offer.id, walletSignCancel(cancel.walletConnectRequest, fx.shorty.wif));
     const other = await fx.addOperator();
     await expect(other.service.submitOffer({ txid: offer.txid })).rejects.toThrow(/already spent/);
+  });
+
+  it('refuses offers nobody could fill, which would only be in the way', async () => {
+    const fx = await createFixture();
+    const { terms } = await fx.post(fx.shorty, 'short', 10, 20);
+    const post = (change: Partial<OfferTerms>) => postChanged(fx, fx.third, terms, change);
+    const cost = terms.fixedCostSatoshis;
+    await expect(post({ fixedCostSatoshis: cost - 1 })).rejects.toThrow(`a fill needs ${cost}`);
+    await expect(post({ fixedCostSatoshis: cost })).resolves.toMatchObject({ status: 'open' });
+    // The current price is 40,000.
+    await expect(post({ minStartPrice: 80_001, maxStartPrice: 90_000 })).rejects.toThrow(/too far/);
+    await expect(post({ minStartPrice: 80_000, maxStartPrice: 90_000 })).resolves.toMatchObject({ status: 'open' });
+    await expect(post({ minStartPrice: 10_000, maxStartPrice: 19_999 })).rejects.toThrow(/too far/);
+    await expect(post({ minStartPrice: 10_000, maxStartPrice: 20_000 })).resolves.toMatchObject({ status: 'open' });
+  });
+
+  it('lists the offers best for a taker first, then the oldest', async () => {
+    const fx = await createFixture();
+    const premiums = (side: 'short' | 'long') =>
+      fx.service.list().filter((offer) => offer.terms.side === side).map((offer) => offer.terms.limitPremiumBps);
+    for (const premium of [5, 20, 10]) await fx.post(fx.shorty, 'short', 1, premium);
+    for (const premium of [40, 25, 30]) await fx.post(fx.longy, 'long', 1, premium);
+    expect(premiums('short')).toEqual([20, 10, 5]);
+    expect(premiums('long')).toEqual([25, 30, 40]);
+    const later = await fx.post(fx.shorty, 'short', 1, 20);
+    expect(fx.service.list().filter((offer) => offer.terms.limitPremiumBps === 20).at(-1)?.id).toBe(later.id);
   });
 });
 
@@ -358,6 +407,47 @@ describe('matching on-chain offers', () => {
     expect(fx.service.get(long.id)?.status).toBe('filled');
   });
 
+  it('does not let a strict offer that cannot be filled keep the others apart', async () => {
+    const fx = await createFixture();
+    // Pays the most, so it comes first, but only small offers cross it.
+    const strict = await fx.post(fx.shorty, 'short', 100, 50, { minFillLots: 50 });
+    const normal = await fx.post(fx.shorty, 'short', 4, 20);
+    const smalls = [await fx.post(fx.third, 'long', 2, 10), await fx.post(fx.longy, 'long', 2, 10)];
+    await fx.nextPrice();
+    expect(await fx.service.matchOffers()).toBe(2);
+    expect(fx.service.get(normal.id)?.status).toBe('filled');
+    for (const small of smalls) expect(fx.service.get(small.id)?.status).toBe('filled');
+    expect(fx.service.get(strict.id)).toEqual(strict);
+  });
+
+  it('fills the other offers in the same round when one of them turns out to be gone', async () => {
+    const fx = await createFixture();
+    const gone = await fx.post(fx.shorty, 'short', 5, 50);
+    const good = await fx.post(fx.shorty, 'short', 5, 20);
+    const long = await fx.post(fx.longy, 'long', 5, 10);
+    // Its owner cancelled somewhere else, and this server has not seen that yet.
+    const cancel = fx.service.prepareCancel(gone.id);
+    await fx.chain.sendRawTransaction(walletSignCancel(cancel.walletConnectRequest, fx.shorty.wif));
+    await fx.nextPrice();
+    expect(await fx.service.matchOffers()).toBe(1);
+    expect(fx.service.get(gone.id)?.status).toBe('cancelled');
+    expect(fx.service.get(good.id)?.status).toBe('filled');
+    expect(fx.service.get(long.id)?.status).toBe('filled');
+  });
+
+  it('gives the same two parties a second contract at the next price', async () => {
+    const fx = await createFixture();
+    for (let i = 0; i < 2; i += 1) {
+      await fx.post(fx.shorty, 'short', 5, 20);
+      await fx.post(fx.longy, 'long', 5, 10);
+    }
+    await fx.nextPrice();
+    expect(await fx.service.matchOffers()).toBe(1);
+    await fx.nextPrice();
+    expect(await fx.service.matchOffers()).toBe(1);
+    expect(new Set(fx.store.getContracts().map((contract) => contract.contractAddress)).size).toBe(2);
+  });
+
   it('matches nothing while the oracle price disagrees with Chainlink', async () => {
     const priceGuard = new PriceGuard({
       fetchReference: async () => ({ price: 500, updatedAtMs: Date.now() }),
@@ -436,6 +526,51 @@ describe('taking an offer with own coins', () => {
   });
 });
 
+describe('takes at the edges', () => {
+  const takeRequest = (fx: Fixture, who: Identity, lots: number) => ({
+    takerPubkey: who.publicKeyHex,
+    lots,
+    fundingOutpoints: fx.fund(who),
+    changeAddress: who.address,
+  });
+
+  it('fills an offer in its smallest steps down to an odd last one, at the price that costs the most', async () => {
+    for (const side of ['short', 'long'] as const) {
+      const fx = await createFixture();
+      const offer = await fx.post(fx.shorty, side, 10, 15, { minFillLots: 3 });
+      for (const lots of [3, 3, 3, 1]) {
+        await fx.nextPrice(offer.terms.minStartPrice);
+        const prepared = await fx.service.prepareTake(offer.id, takeRequest(fx, fx.third, lots));
+        const signed = walletSignTransaction(prepared.walletConnectRequest, fx.third.wif);
+        await fx.service.submitSpend(offer.id, signed);
+      }
+      expect(fx.service.get(offer.id)).toMatchObject({ status: 'filled' });
+    }
+  });
+
+  it('does not take at a price from before the offer showed up, whatever its terms say', async () => {
+    const fx = await createFixture();
+    const { terms } = await fx.post(fx.shorty, 'short', 10, 20);
+    const offer = await postChanged(fx, fx.shorty, terms, { validFrom: START_TS - 600 });
+    await expect(fx.service.prepareTake(offer.id, takeRequest(fx, fx.third, 10))).rejects.toThrow();
+    await fx.nextPrice();
+    await expect(fx.service.prepareTake(offer.id, takeRequest(fx, fx.third, 10))).resolves.toBeDefined();
+  });
+
+  it('does not open the same contract twice at one price', async () => {
+    const fx = await createFixture();
+    const offers = [await fx.post(fx.shorty, 'short', 5, 20), await fx.post(fx.shorty, 'short', 5, 20)];
+    await fx.nextPrice();
+    const prepared = await fx.service.prepareTake(offers[0].id, takeRequest(fx, fx.third, 5));
+    await fx.service.submitSpend(offers[0].id, walletSignTransaction(prepared.walletConnectRequest, fx.third.wif));
+    await expect(fx.service.prepareTake(offers[1].id, takeRequest(fx, fx.third, 5))).rejects.toThrow(/about a minute/);
+    // Another size or another price is another contract.
+    await expect(fx.service.prepareTake(offers[1].id, takeRequest(fx, fx.third, 4))).resolves.toBeDefined();
+    await fx.nextPrice();
+    await expect(fx.service.prepareTake(offers[1].id, takeRequest(fx, fx.third, 5))).resolves.toBeDefined();
+  });
+});
+
 /** When the start price in a prepared take was signed. */
 function signedAt(prepared: { unsignedTransactionHex: string }): number {
   const transaction = decodeTransaction(hexToBin(prepared.unsignedTransactionHex));
@@ -454,7 +589,31 @@ describe('what a signer checks before signing', () => {
       return { ...coin, lockingBytecode: addressToLocking(who.address) };
     });
 
-  it('accepts the offer that was asked for and nothing else', async () => {
+  it('trusts a price only with the oracle signature on it, and only while it is recent', async () => {
+    const fx = await createFixture();
+    const { messageHex, signatureHex, timestamp } = fx.message;
+    const key = fx.entry.publicKey;
+    const signed = { messageHex, signatureHex };
+    expect(checkSignedPrice(signed, key, timestamp).price).toBe(40_000n);
+    expect(() => checkSignedPrice(signed, key, timestamp + 600)).not.toThrow();
+    expect(() => checkSignedPrice(signed, key, timestamp + 601)).toThrow(/signed 601 seconds ago/);
+    expect(() => checkSignedPrice(signed, key, timestamp - 600)).not.toThrow();
+    expect(() => checkSignedPrice(signed, key, timestamp - 601)).toThrow(/signed 601 seconds from now/);
+
+    const other = await signPriceMessage(fx.third.wif, timestamp, 100, 40_000);
+    const otherPrice = await signPriceMessage(fx.oracle.wif, timestamp, 100, 40_001);
+    const forged = [
+      { messageHex, signatureHex: other.signatureHex },
+      { messageHex: otherPrice.messageHex, signatureHex },
+      { messageHex, signatureHex: '' },
+      { messageHex, signatureHex: signatureHex.slice(2) },
+    ];
+    for (const attempt of forged) {
+      expect(() => checkSignedPrice(attempt, key, timestamp)).toThrow(/not signed by the oracle/);
+    }
+  });
+
+  it('builds the same offer on its own as the server would prepare', async () => {
     const fx = await createFixture();
     const fundingOutpoints = fx.fund(fx.shorty);
     const request: PrepareOfferRequest = {
@@ -464,31 +623,31 @@ describe('what a signer checks before signing', () => {
       lots: 10,
       minFillLots: 2,
       limitPremiumBps: 20,
+      priceRangeBps: 300,
       validForSeconds: 3_600,
       fundingOutpoints,
       changeAddress: fx.shorty.address,
     };
     const prepared = await fx.service.prepareOffer(request);
-    const args = { request, prepared, coins: coinsOf(fx.chain, fx.shorty, fundingOutpoints), oracle: fx.entry };
-    expect(checkPreparedOffer(args).satoshis.toString()).toBe(prepared.satoshis);
-
-    const changes: Array<Partial<PrepareOfferRequest>> = [
-      { lots: 9 },
-      { minFillLots: 1 },
-      { limitPremiumBps: 19 },
-      { side: 'long' },
-      { ownerPubkey: fx.third.publicKeyHex },
-      { validForSeconds: 3_601 },
-      { seriesId: 'USD-HEDGE-1D' },
-      { changeAddress: fx.third.address },
-    ];
-    for (const change of changes) {
-      expect(() => checkPreparedOffer({ ...args, request: { ...request, ...change } }), JSON.stringify(change)).toThrow();
-    }
-    expect(() => checkPreparedOffer({ ...args, oracle: { ...fx.entry, publicKey: fx.third.publicKeyHex } })).toThrow(
-      /does not have the terms/,
-    );
-    expect(() => checkPreparedOffer({ ...args, prepared: { ...prepared, satoshis: '1' } })).toThrow(/different amount/);
+    const shape = offerShapeForSeries(parseSeriesId(SERIES), fx.entry);
+    const plan = buildOfferFundingTransaction({
+      terms: buildOfferTerms({
+        shape,
+        side: 'short',
+        ownerPubkey: fx.shorty.publicKeyHex,
+        lots: 10,
+        minFillLots: 2,
+        limitPremiumBps: 20,
+        referencePrice: 40_000,
+        priceRangeBps: 300,
+        nowSeconds: START_TS + 30,
+        validForSeconds: 3_600,
+        feeBps: offerFeeBpsForShape(shape, TEST_FEE_CONFIG),
+      }),
+      coins: coinsOf(fx.chain, fx.shorty, fundingOutpoints),
+      changeLockingBytecode: addressToLocking(fx.shorty.address),
+    });
+    expect(binToHex(encodeTransaction(plan.transaction))).toBe(prepared.unsignedTransactionHex);
   });
 
   for (const side of ['short', 'long'] as const) {
@@ -544,6 +703,14 @@ describe('what a signer checks before signing', () => {
         expect(() => checkPreparedTake({ ...args, now: signedAt(prepared) + 600 })).not.toThrow();
         expect(() => checkPreparedTake({ ...args, now: signedAt(prepared) + 601 })).toThrow(/signed 601 seconds ago/);
         expect(() => checkPreparedTake({ ...args, changeAddress: fx.longy.address })).toThrow();
+
+        // The bytes around the signature stay the same, so only the signature check can catch this.
+        const forged = (await signPriceMessage(fx.third.wif, fx.message.timestamp, 101, 40_000)).signatureHex;
+        const unsignedTransactionHex = prepared.unsignedTransactionHex.replace(fx.message.signatureHex, forged);
+        expect(unsignedTransactionHex).not.toBe(prepared.unsignedTransactionHex);
+        expect(() => checkPreparedTake({ ...args, prepared: { ...prepared, unsignedTransactionHex } })).toThrow(
+          /not signed by the oracle/,
+        );
       });
     }
   }
@@ -636,6 +803,14 @@ describe('following the chain', () => {
     });
   });
 
+  /** Looks at the chain `times` times, one minute apart. */
+  const look = async (fx: Fixture, times: number): Promise<void> => {
+    for (let i = 0; i < times; i += 1) {
+      await fx.service.refresh();
+      fx.advance(60_000);
+    }
+  };
+
   it('puts an offer back when its fill disappears before confirming, and only then', async () => {
     const fx = await createFixture();
     const short = await fx.post(fx.shorty, 'short', 10, 20);
@@ -643,21 +818,154 @@ describe('following the chain', () => {
     await fx.nextPrice();
     await fx.service.matchOffers();
     const [contract] = fx.store.getContracts();
+    const fill = await fx.chain.getRawTransaction(contract.fundingTxId!);
     fx.chain.forget(contract.fundingTxId!);
 
-    fx.advance(9 * 60_000);
-    await fx.service.refresh();
+    await look(fx, 10);
     expect(fx.service.get(long.id)?.status).toBe('filled');
-    fx.advance(60_000);
-    await fx.service.refresh();
+    await look(fx, 1);
     expect(fx.service.get(short.id)).toEqual(short);
     expect(fx.service.get(long.id)).toEqual(long);
     expect(fx.store.getContract(contract.contractAddress)?.status).toBe('voided');
 
-    // The same offers can be matched again.
+    // It was only out of sight. The contract is watched again, not forgotten.
+    await fx.chain.sendRawTransaction(fill);
+    await fx.service.refresh();
+    expect(fx.service.get(long.id)?.status).toBe('filled');
+    expect(fx.service.get(short.id)?.terms.lots).toBe(6);
+    expect(fx.store.getContract(contract.contractAddress)).toMatchObject({
+      status: 'funded',
+      fundingTxId: contract.fundingTxId,
+    });
+  });
+
+  it('does not take a chain server that forgets for a chain without the fill', async () => {
+    const fx = await createFixture();
+    const short = await fx.post(fx.shorty, 'short', 10, 20);
+    await fx.post(fx.longy, 'long', 10, 10);
     await fx.nextPrice();
+    await fx.service.matchOffers();
+    const real = fx.chain.history;
+    const filled = () => fx.service.get(short.id)?.status === 'filled';
+
+    // One empty answer after a long pause, or a few in quick succession.
+    fx.chain.history = new Map();
+    await fx.service.refresh();
+    fx.advance(24 * 3_600_000);
+    await fx.service.refresh();
+    expect(filled()).toBe(true);
+    fx.chain.history = real;
+    await fx.service.refresh();
+    fx.chain.history = new Map();
+    for (let i = 0; i < 20; i += 1) await fx.service.refresh();
+    expect(filled()).toBe(true);
+    // Seeing it again starts the count anew.
+    await look(fx, 10);
+    fx.chain.history = real;
+    await fx.service.refresh();
+    fx.chain.history = new Map();
+    await look(fx, 10);
+    expect(filled()).toBe(true);
+    await look(fx, 1);
+    expect(filled()).toBe(false);
+  });
+
+  it('voids the contracts of every fill in a chain of fills that disappears', async () => {
+    const fx = await createFixture();
+    const short = await fx.post(fx.shorty, 'short', 10, 20);
+    for (const lots of [4, 6]) {
+      await fx.post(lots === 4 ? fx.longy : fx.third, 'long', lots, 10);
+      await fx.nextPrice();
+      expect(await fx.service.matchOffers()).toBe(1);
+    }
+    const contracts = fx.store.getContracts();
+    expect(contracts).toHaveLength(2);
+    const [first, second] = fx.service.get(short.id)!.fills.map((fill) => fill.txid);
+    fx.chain.forget(second);
+    fx.chain.forget(first);
+    await look(fx, 11);
+    expect(fx.store.getContracts().map((contract) => contract.status)).toEqual(['voided', 'voided']);
+    expect(fx.service.get(short.id)).toEqual(short);
+  });
+
+  it('moves to the other coin when one of two equal fills disappears', async () => {
+    const fx = await createFixture();
+    const mine = await fx.post(fx.shorty, 'short', 5, 20);
+    const theirs = await fx.post(fx.shorty, 'short', 5, 20);
+    const other = await fx.addOperator();
+    await other.service.submitOffer({ txid: theirs.txid });
     await fx.nextPrice();
-    expect(await fx.service.matchOffers()).toBe(1);
+    // The other server does not know about the first fill, so it makes an equal one.
+    for (const [service, id] of [
+      [fx.service, mine.id],
+      [other.service, theirs.id],
+    ] as const) {
+      const prepared = await service.prepareTake(id, {
+        takerPubkey: fx.third.publicKeyHex,
+        lots: 5,
+        fundingOutpoints: fx.fund(fx.third),
+        changeAddress: fx.third.address,
+      });
+      await service.submitSpend(id, walletSignTransaction(prepared.walletConnectRequest, fx.third.wif));
+    }
+    await fx.service.refresh();
+    const [contract, ...more] = fx.store.getContracts();
+    expect(more).toEqual([]);
+    const [firstFill, secondFill] = [mine, theirs].map((offer) => fx.service.get(offer.id)!.fills[0]);
+    expect(firstFill.contractAddress).toBe(secondFill.contractAddress);
+    expect(contract).toMatchObject({ status: 'funded', fundingTxId: firstFill.txid });
+
+    fx.chain.forget(firstFill.txid);
+    await look(fx, 11);
+    expect(fx.store.getContract(contract.contractAddress)).toMatchObject({
+      status: 'funded',
+      fundingTxId: secondFill.txid,
+    });
+    expect(fx.service.get(mine.id)?.status).toBe('open');
+    expect(fx.service.get(theirs.id)?.status).toBe('filled');
+  });
+
+  it('opens a settled contract again when an equal fill turns up later', async () => {
+    const fx = await createFixture();
+    const settled = {
+      status: 'settled',
+      fundingTxId: '01',
+      fundingOutputIndex: 0,
+      settlementTxId: '02',
+      settlementType: 'mutual',
+      settledAtMs: 5,
+    } as Parameters<typeof moveToCoin>[0];
+    expect(moveToCoin(settled, { txid: '03', vout: 0 })).toMatchObject({
+      status: 'funded',
+      fundingTxId: '03',
+      settlementTxId: undefined,
+      earlierSettlements: [{ fundingTxId: '01', settlementTxId: '02', settlementType: 'mutual', settledAtMs: 5 }],
+    });
+
+    const offers = [await fx.post(fx.shorty, 'short', 5, 20), await fx.post(fx.shorty, 'short', 5, 20)];
+    const other = await fx.addOperator();
+    await other.service.submitOffer({ txid: offers[1].txid });
+    await fx.nextPrice();
+    const take = async (service: typeof fx.service, id: string): Promise<string> => {
+      const prepared = await service.prepareTake(id, {
+        takerPubkey: fx.third.publicKeyHex,
+        lots: 5,
+        fundingOutpoints: fx.fund(fx.third),
+        changeAddress: fx.third.address,
+      });
+      await service.submitSpend(id, walletSignTransaction(prepared.walletConnectRequest, fx.third.wif));
+      return prepared.contractAddress!;
+    };
+    const address = await take(fx.service, offers[0].id);
+    const closed = { ...fx.store.getContract(address)!, status: 'settled' as const, settlementTxId: 'aa'.repeat(32) };
+    await fx.store.saveContract({ ...closed, settlementType: 'mutual', settledAtMs: 1 });
+    await take(other.service, offers[1].id);
+    await fx.service.refresh();
+    expect(fx.store.getContract(address)).toMatchObject({
+      status: 'funded',
+      fundingTxId: fx.service.get(offers[1].id)!.fills[0].txid,
+      earlierSettlements: [{ fundingTxId: closed.fundingTxId, settlementTxId: 'aa'.repeat(32) }],
+    });
   });
 
   it('treats a confirmed fill as final', async () => {
@@ -673,14 +981,36 @@ describe('following the chain', () => {
     expect(fx.store.getOnchainOffer(short.id)).toMatchObject({ status: 'filled', pendingSpends: [] });
   });
 
-  it('drops an offer whose funding transaction never made it', async () => {
+  it('drops an offer whose funding transaction never made it, and lists it again if it returns', async () => {
     const fx = await createFixture();
     const offer = await fx.post(fx.shorty, 'short', 10, 20);
+    const funding = await fx.chain.getRawTransaction(offer.txid);
     fx.chain.forget(offer.txid);
-    await fx.service.refresh();
+    await look(fx, 10);
     expect(fx.service.get(offer.id)?.status).toBe('open');
-    fx.advance(10 * 60_000 + 1);
-    await fx.service.refresh();
+    await look(fx, 1);
     expect(fx.service.get(offer.id)?.status).toBe('dropped');
+
+    await fx.chain.sendRawTransaction(funding);
+    await fx.service.refresh();
+    expect(fx.service.get(offer.id)).toEqual(offer);
+    // Posting it again does the same without waiting for the next look.
+    fx.chain.forget(offer.txid);
+    await look(fx, 11);
+    expect(fx.service.get(offer.id)?.status).toBe('dropped');
+    expect(await fx.service.submitOffer({ transactionHex: funding })).toEqual(offer);
+    expect(fx.service.list()).toEqual([offer]);
+  });
+
+  it('never drops an offer whose coin was in a block', async () => {
+    const fx = await createFixture();
+    const offer = await fx.post(fx.shorty, 'short', 10, 20);
+    fx.chain.confirm(offer.txid);
+    await fx.service.refresh();
+    expect(fx.service.get(offer.id)).toEqual(offer);
+    fx.chain.utxos = new Map();
+    fx.chain.history = new Map();
+    await look(fx, 30);
+    expect(fx.service.get(offer.id)).toEqual(offer);
   });
 });

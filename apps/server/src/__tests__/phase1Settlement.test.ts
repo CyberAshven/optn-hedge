@@ -24,6 +24,7 @@ import { SettlementWatcher } from '../services/settlementWatcher.js';
 import {
   FakeChain,
   buildFundingTransaction,
+  buildSpendingTransaction,
   createContractFixture,
   seedMessage,
   signPriceMessage,
@@ -473,17 +474,66 @@ describe('SettlementWatcher (Phase 1)', () => {
     });
     await watcher.checkContract(fx.contract.contractAddress);
 
-    const mutualRedeemTxId = 'cd'.repeat(32);
+    // An empty answer, or somebody else's payment to the address, does not mean the coin was spent.
+    const unrelated = buildSpendingTransaction('ab'.repeat(32), 0);
+    const wrongOutput = buildSpendingTransaction(funding.txid, 1);
+    const payout = buildSpendingTransaction(funding.txid, 0);
+    for (const { txid, hex } of [unrelated, wrongOutput, payout]) chain.transactions.set(txid, hex);
     chain.utxos.set(fx.contract.contractAddress, []);
-    chain.history.set(fx.contract.contractAddress, [
-      { txid: funding.txid, height: 900_000 },
-      { txid: mutualRedeemTxId, height: 900_001 },
-    ]);
+    expect((await watcher.checkContract(fx.contract.contractAddress)).status).toBe('funded');
+    const history = [funding, unrelated, wrongOutput].map(({ txid }) => ({ txid, height: 900_000 }));
+    chain.history.set(fx.contract.contractAddress, history);
+    expect((await watcher.checkContract(fx.contract.contractAddress)).status).toBe('funded');
+
+    chain.history.set(fx.contract.contractAddress, [...history, { txid: payout.txid, height: 900_001 }]);
     const settled = await watcher.checkContract(fx.contract.contractAddress);
     expect(settled.status).toBe('settled');
     expect(settled.settlementType).toBe('external');
-    expect(settled.settlementTxId).toBe(mutualRedeemTxId);
+    expect(settled.settlementTxId).toBe(payout.txid);
     expect(fx.provider.sent.size).toBe(0);
+  });
+
+  it('settles every coin when the same contract was funded twice', async () => {
+    const fx = await createContractFixture();
+    const chain = new FakeChain();
+    const satoshis = expectedContractOutputSatoshis(fx.contract);
+    const first = buildFundingTransaction(fx.contract);
+    const second = 'ef'.repeat(32);
+    chain.transactions.set(first.txid, first.hex);
+    const address = fx.contract.contractAddress;
+    chain.utxos.set(address, [{ txid: first.txid, vout: 0, satoshis, height: 0 }]);
+    const watcher = new SettlementWatcher({
+      store: fx.store,
+      oracleService: fx.oracleService,
+      anyhedgeService: fx.anyhedgeService,
+      chain,
+    });
+    await watcher.checkContract(address);
+
+    const spend = (txid: string): string => {
+      const spending = buildSpendingTransaction(txid, 0);
+      chain.transactions.set(spending.txid, spending.hex);
+      chain.history.set(address, [...(chain.history.get(address) ?? []), { txid: spending.txid, height: 0 }]);
+      chain.utxos.set(address, (chain.utxos.get(address) ?? []).filter((coin) => coin.txid !== txid));
+      return spending.txid;
+    };
+    chain.utxos.get(address)!.push(
+      { txid: '01'.repeat(32), vout: 0, satoshis: satoshis - 1n, height: 0 },
+      { txid: '02'.repeat(32), vout: 0, satoshis, height: 0, hasToken: true },
+      { txid: second, vout: 0, satoshis, height: 0 },
+    );
+    const firstSettlement = spend(first.txid);
+    expect(await watcher.checkContract(address)).toMatchObject({
+      status: 'funded',
+      fundingTxId: second,
+      earlierSettlements: [{ fundingTxId: first.txid, settlementTxId: firstSettlement, settlementType: 'external' }],
+    });
+    const secondSettlement = spend(second);
+    expect(await watcher.checkContract(address)).toMatchObject({
+      status: 'settled',
+      fundingTxId: second,
+      settlementTxId: secondSettlement,
+    });
   });
 
   it('stops polling an unfunded contract after the funding watch window', async () => {

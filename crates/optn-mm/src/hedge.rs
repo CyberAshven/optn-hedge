@@ -7,7 +7,10 @@
 //! `packages/shared/src/offerCovenant.ts`; `tests/vectors/take.json` holds
 //! both to it.
 
-use crate::bch::{hash160, hash256, outpoint_string, p2pkh_locking_bytecode, Key, Transaction};
+use crate::bch::{
+    hash160, hash256, outpoint_string, p2pkh_locking_bytecode, sha256, verify_schnorr, Key,
+    Transaction,
+};
 use crate::Coin;
 use serde::Deserialize;
 
@@ -53,8 +56,8 @@ pub struct OnchainOffer {
     pub vout: u32,
 }
 
-/// Oldest start price the bot accepts. The covenant checks the oracle's
-/// signature, so a server can only offer real prices, but it could pick an old one.
+/// Oldest start price the bot accepts, and how far ahead of its clock one may
+/// be. The signature proves a price is real; the server could still pick an old one.
 const MAX_PRICE_AGE_SECONDS: u64 = 300;
 
 /// Public oracle key and scaling per currency, as in `packages/shared/src/oracles.ts`.
@@ -270,10 +273,53 @@ fn p2sh32_locking_bytecode(redeem_script: &[u8]) -> Vec<u8> {
     script
 }
 
-/// `(timestamp, price)` of the start message: the fifth push of a fill's
-/// unlocking script (lots, payout hash, key, signature, message, ...).
-fn start_message(unlocking: &[u8]) -> Result<(u64, u64), String> {
+/// A price message as the oracle signed it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignedPrice {
+    pub timestamp: u64,
+    pub price: u64,
+}
+
+/// Reads a price message after checking the oracle's signature and its age.
+pub fn check_signed_price(
+    message: &[u8],
+    signature: &[u8],
+    oracle_public_key: &[u8],
+    now_seconds: u64,
+) -> Result<SignedPrice, String> {
+    let oracle: &[u8; 33] = oracle_public_key
+        .try_into()
+        .map_err(|_| "oracle key is not 33 bytes")?;
+    let message: &[u8; 16] = message.try_into().map_err(|_| "no price message")?;
+    if !verify_schnorr(oracle, &sha256(message), signature) {
+        return Err("the start price is not signed by the oracle".into());
+    }
+    let word = |at: usize| i32::from_le_bytes(message[at..at + 4].try_into().unwrap());
+    let (timestamp, price_sequence, price) = (word(0), word(8), word(12));
+    if timestamp <= 0 || price_sequence <= 0 || price <= 0 {
+        return Err("the start message is not a price".into());
+    }
+    let (timestamp, price) = (timestamp as u64, price as u64);
+    if timestamp + MAX_PRICE_AGE_SECONDS < now_seconds {
+        return Err(format!(
+            "the start price is {} seconds old",
+            now_seconds - timestamp
+        ));
+    }
+    if timestamp > now_seconds + MAX_PRICE_AGE_SECONDS {
+        return Err(format!(
+            "the start price is {} seconds ahead of the clock",
+            timestamp - now_seconds
+        ));
+    }
+    Ok(SignedPrice { timestamp, price })
+}
+
+/// `(message, signature)` of a fill's unlocking script, whose pushes are
+/// lots, payout hash, key, signature, message, ...
+fn start_message(unlocking: &[u8]) -> Result<(&[u8], &[u8]), String> {
     let mut rest = unlocking;
+    let mut signature: &[u8] = &[];
     for index in 0.. {
         let (&opcode, tail) = rest.split_first().ok_or("the offer input is not a fill")?;
         let length = if opcode <= 75 { opcode as usize } else { 0 };
@@ -281,16 +327,10 @@ fn start_message(unlocking: &[u8]) -> Result<(u64, u64), String> {
             return Err("the offer input is cut short".into());
         }
         let (data, tail) = tail.split_at(length);
-        if index == 4 {
-            let message: &[u8; 16] = data
-                .try_into()
-                .map_err(|_| "the offer input has no price message")?;
-            let word = |at: usize| i32::from_le_bytes(message[at..at + 4].try_into().unwrap());
-            let (timestamp, price_sequence, price) = (word(0), word(8), word(12));
-            if timestamp <= 0 || price_sequence <= 0 || price <= 0 {
-                return Err("the start message is not a price".into());
-            }
-            return Ok((timestamp as u64, price as u64));
+        match index {
+            3 => signature = data,
+            4 => return Ok((data, signature)),
+            _ => {}
         }
         rest = tail;
     }
@@ -342,18 +382,15 @@ pub fn check_take(
     if outpoint_string(&tx.inputs[1 - offer_index]) != coin.outpoint() {
         return Err("the transaction spends a different coin".into());
     }
-    let (timestamp, price) = start_message(&tx.inputs[offer_index].unlocking_bytecode)?;
+    let oracle = hex::decode(&terms.oracle_public_key).map_err(|e| format!("oracle key: {e}"))?;
+    let (message, signature) = start_message(&tx.inputs[offer_index].unlocking_bytecode)?;
+    let SignedPrice { timestamp, price } =
+        check_signed_price(message, signature, &oracle, now_seconds)?;
     if price < terms.min_start_price || price > terms.max_start_price {
         return Err(format!("start price {price} is outside the offer's range"));
     }
     if timestamp < terms.valid_from || timestamp > terms.valid_until {
         return Err("the start price was signed outside the offer's window".into());
-    }
-    if timestamp + MAX_PRICE_AGE_SECONDS < now_seconds {
-        return Err(format!(
-            "the start price is {} seconds old",
-            now_seconds - timestamp
-        ));
     }
     let owner = hex::decode(&terms.owner_pubkey).map_err(|e| format!("owner key: {e}"))?;
     if owner.len() != 33 {

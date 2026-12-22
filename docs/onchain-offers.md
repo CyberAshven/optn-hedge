@@ -16,7 +16,9 @@ The contract is [contracts/offer.template.cash](../contracts/offer.template.cash
 
 ## What it cannot guarantee
 
-BCH script cannot tell whether a signed price is the latest one. A filler may use any price signed inside the window that is inside the range, so an offer behaves like a limit order: expect to be filled at the edge of the range when the price moves. Post short windows and narrow ranges. The window is at most half the contract's duration and at most 7 days, which keeps every possible fill well before maturity.
+BCH script cannot tell whether a signed price is the latest one. A filler may use any price signed inside the window that is inside the range, so an offer behaves like a limit order: expect to be filled at the edge of the range when the price moves. Post short windows and narrow ranges.
+
+A filler can also wait. If the price passes through your range and later reaches your liquidation price, a fill at the older price opens a contract that is liquidated at once, and you lose the collateral. This is why the book limits how long an offer may rest: half the contract's duration at most, and 1 day on the long side of a 4x long, 3 days where the liquidation price is up to 100% away, and 7 days elsewhere (`maxOfferWindowSeconds`). The covenant itself only knows the window in the offer. A later version of the covenant could rule this out by not letting liquidation start until some time after the start price.
 
 This server only fills offers at the latest signed price, checked against Chainlink.
 
@@ -70,6 +72,14 @@ Positions are fixed, so one output can never satisfy two offers:
 | POST | `/api/v1/onchain-offers/:id/cancel` | Unsigned cancel |
 | POST | `/api/v1/onchain-offers/:id/submit` | Broadcast a signed take or cancel: `{ "signedTransactionHex" }` |
 
-The server only prepares; the signer decides. Rebuild every prepared transaction before signing it: `checkPreparedOffer`, `checkPreparedTake` and `checkPreparedCancel` in `packages/shared/src/offerChecks.ts` do this for TypeScript, and `check_take` in `crates/optn-mm/src/hedge.rs` does it for Rust. The web page and the market maker refuse anything that differs.
+The server only prepares; the signer decides. The web page builds a new offer itself, with `buildOfferTerms` and `buildOfferFundingTransaction`, from a price whose oracle signature it checked with `checkSignedPrice`. Rebuild every other prepared transaction before signing it: `checkPreparedTake` and `checkPreparedCancel` in `packages/shared/src/offerChecks.ts` do this for TypeScript, and `check_take` in `crates/optn-mm/src/hedge.rs` does it for Rust.
+
+A taker must check the oracle signature on the start price as well. The covenant checks it too, but a taker cannot see that the other input really is an offer: a server could invent an offer and a price, and the taker's signature would still be valid. The web page and the market maker refuse a price without a valid signature, an old price, and anything that differs from what they asked for.
+
+The book lists an offer when it belongs to a listed series, holds enough coins to be filled in its smallest steps, allows the usual fixed cost per fill, and accepts a price within a factor of two of the current one. Offers are listed best price first, then oldest first.
+
+An offer or a fill that disappears from the chain before it confirms is undone, but only after at least 5 looks in a row over at least 10 minutes. If it comes back, the server picks it up again.
+
+The contract address follows from the two keys, the size and the signed start price. The server does not open the same contract twice at one price; the next price, about a minute later, gives a new address. If somebody else does it, the contract record follows one coin after the other until both are settled.
 
 Fills made elsewhere are picked up from the chain, recorded and settled like any other contract.

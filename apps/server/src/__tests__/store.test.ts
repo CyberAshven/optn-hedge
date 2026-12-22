@@ -65,7 +65,7 @@ describe('StateStore (SQLite)', () => {
     expect(b.getContracts()).toHaveLength(1);
     expect(b.getOnchainOffers()).toEqual([]);
     const posted = { id: 'tx:0', status: 'open', pendingSpends: [] } as unknown as StoredOnchainOffer;
-    await b.saveOnchainOffers([posted], contract('c2'));
+    await b.saveOnchainOffers([posted], [contract('c2')]);
     b.close();
     const c = await openStore(dir);
     expect(c.getOnchainOffer('tx:0')).toEqual(posted);

@@ -1,28 +1,35 @@
-import { binToHex, decodeTransaction, encodeTransaction, hash160, hexToBin } from '@bitauth/libauth';
+import {
+  binToHex,
+  decodeTransaction,
+  encodeTransaction,
+  hash160,
+  hexToBin,
+  secp256k1,
+  sha256,
+} from '@bitauth/libauth';
 import {
   offerShapeForSeries,
   type OnchainOffer,
-  type PreparedOffer,
   type PreparedOfferSpend,
-  type PrepareOfferRequest,
 } from './offerSeries.js';
 import {
   addressToLocking,
   buildFillTransaction,
   buildOfferCancelTransaction,
-  buildOfferFundingTransaction,
   decodeOfferSpend,
   hedgeAmounts,
   lockingBytecodeToAddress,
   offerLockingBytecode,
   ownerLockingBytecode,
   p2sh32LockingBytecode,
-  requiredOfferSatoshis,
+  parseStartMessage,
   sameOfferShape,
   type FillLeg,
   type FillPlan,
   type OfferTerms,
+  type ParsedStartMessage,
   type PlainCoin,
+  type StartMessage,
 } from './offerCovenant.js';
 import { parseSeriesId } from './series.js';
 import type { OracleCatalogEntry } from './types.js';
@@ -30,7 +37,8 @@ import type { OracleCatalogEntry } from './types.js';
 /**
  * Checks for transactions a server prepared, made by the side that signs. Each one rebuilds the transaction
  * from what the signer asked for and what the server claims, and returns the local copy only if it is
- * identical, so a signer never signs bytes it did not compute itself.
+ * identical, so a signer never signs bytes it did not compute itself. A new offer needs no check: build it with
+ * `buildOfferTerms` and `buildOfferFundingTransaction` from a price that passed `checkSignedPrice`.
  */
 
 type SeriesOracle = Pick<OracleCatalogEntry, 'publicKey' | 'attestationScaling'>;
@@ -47,38 +55,35 @@ function assertSeries(terms: OfferTerms, seriesId: string, oracle: SeriesOracle)
   }
 }
 
-/** The funding transaction of the offer that was asked for. `coins` are the ones named in the request. */
-export function checkPreparedOffer(args: {
-  request: PrepareOfferRequest;
-  prepared: PreparedOffer;
-  coins: ReadonlyArray<PlainCoin>;
-  oracle: SeriesOracle;
-}): ReturnType<typeof buildOfferFundingTransaction> {
-  const { request, prepared } = args;
-  const { terms } = prepared;
-  assertSeries(terms, request.seriesId, args.oracle);
-  const asked: Array<[string, unknown, unknown]> = [
-    ['side', terms.side, request.side],
-    ['owner', terms.ownerPubkey, request.ownerPubkey],
-    ['lots', terms.lots, request.lots],
-    ['premium', terms.limitPremiumBps, request.limitPremiumBps],
-    ['minimum fill', terms.minFillLots, request.minFillLots ?? terms.minFillLots],
-    ['time limit', terms.validUntil - terms.validFrom, request.validForSeconds ?? terms.validUntil - terms.validFrom],
-    ['refund time', terms.refundTime, terms.validUntil],
-  ];
-  for (const [name, got, wanted] of asked) {
-    if (got !== wanted) throw new Error(`The server changed the ${name} from ${String(wanted)} to ${String(got)}.`);
+/** Oldest price a signer acts on, and how far ahead of this device's clock one may be. */
+export const MAX_SIGNED_PRICE_AGE_SECONDS = 600;
+
+/**
+ * Reads a price message after checking that the oracle signed it, the same way the contracts do, and that it
+ * is recent. A server can then neither invent a price nor bring back an old one.
+ */
+export function checkSignedPrice(
+  signed: StartMessage,
+  oraclePublicKey: string,
+  now = Math.floor(Date.now() / 1000),
+): ParsedStartMessage {
+  const signature = hexToBin(signed.signatureHex);
+  const digest = sha256.hash(hexToBin(signed.messageHex));
+  if (
+    signature.length !== 64 ||
+    !secp256k1.verifySignatureSchnorr(signature, hexToBin(oraclePublicKey), digest)
+  ) {
+    throw new Error('The price is not signed by the oracle of this series; nothing was signed.');
   }
-  const plan = buildOfferFundingTransaction({
-    terms,
-    coins: args.coins,
-    changeLockingBytecode: addressToLocking(request.changeAddress),
-  });
-  assertSame(plan.transaction, prepared.unsignedTransactionHex);
-  if (plan.satoshis !== requiredOfferSatoshis(terms) || prepared.satoshis !== plan.satoshis.toString()) {
-    throw new Error('The server named a different amount than the offer locks.');
+  const price = parseStartMessage(signed.messageHex);
+  const age = now - price.timestamp;
+  if (age > MAX_SIGNED_PRICE_AGE_SECONDS) {
+    throw new Error(`The price was signed ${age} seconds ago; nothing was signed. Check this device's clock.`);
   }
-  return plan;
+  if (-age > MAX_SIGNED_PRICE_AGE_SECONDS) {
+    throw new Error(`The price was signed ${-age} seconds from now; nothing was signed. Check this device's clock.`);
+  }
+  return price;
 }
 
 /** Highest settlement fee a taker accepts, of the nominal value. The longest contracts cost 0.83%. */
@@ -87,8 +92,6 @@ const TAKE_MAX_FEE_BPS = 100n;
 const TAKE_FIXED_ALLOWANCE = 4_600n;
 /** A take whose start price is further than this from the price the taker sees is refused. */
 const TAKE_MAX_PRICE_MOVE_BPS = 100;
-/** Oldest start price a taker accepts. Wide enough for a device clock that is a few minutes off. */
-const TAKE_MAX_PRICE_AGE_SECONDS = 600;
 
 /** The most a taker can end up paying to fill `lots` of an offer at `startPrice`. */
 export function takeCostLimit(terms: OfferTerms, startPrice: bigint, lots: number): bigint {
@@ -166,14 +169,11 @@ export function checkPreparedTake(args: {
     feeOutputs,
   });
   assertSame(plan.transaction, prepared.unsignedTransactionHex);
+  // The covenant checks this signature too, but only if the offer really is one: the signer cannot see that.
+  checkSignedPrice(spend.start, args.oracle.publicKey, args.now);
   const moved = Math.abs(Number(plan.startPrice) - args.currentPrice) / args.currentPrice;
   if (!(moved * 10_000 <= TAKE_MAX_PRICE_MOVE_BPS)) {
     throw new Error('The contract would start at a price more than 1% away from the current one; try again.');
-  }
-  // The covenant checks the oracle's signature, so the price is real, but the server could pick an old one.
-  const age = (args.now ?? Math.floor(Date.now() / 1000)) - plan.startTimestamp;
-  if (age > TAKE_MAX_PRICE_AGE_SECONDS) {
-    throw new Error(`The contract would start at a price signed ${age} seconds ago; nothing was signed.`);
   }
   const takerPays = terms.side === 'short' ? plan.longPays : plan.shortPays;
   const limit = takeCostLimit(terms, plan.startPrice, lots);

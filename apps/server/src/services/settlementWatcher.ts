@@ -2,6 +2,7 @@ import type { MatchedContract } from '@optn-hedge/shared';
 import type { StateStore } from '../store.js';
 import type { AnyHedgeService } from './anyhedgeService.js';
 import type { ChainClient } from './chainClient.js';
+import { findOtherCoin, settleCoin, spendsCoin } from './contractCoins.js';
 import { expectedContractOutputSatoshis, verifyFundingTransaction } from './fundingVerifier.js';
 import type { OracleService } from './oracleService.js';
 import { parsePriceMessageHex } from './priceMessage.js';
@@ -66,6 +67,9 @@ export class SettlementWatcher {
   }
 
   private async save(updated: MatchedContract): Promise<MatchedContract> {
+    // The offer book voids a contract whose funding vanished; a check that started earlier must not undo that.
+    const stored = this.store.getContract(updated.contractAddress);
+    if (stored?.status === 'voided') return stored;
     await this.store.saveContract(updated);
     this.onContractUpdated?.(updated);
     return updated;
@@ -268,24 +272,25 @@ export class SettlementWatcher {
         utxo.vout === contract.fundingOutputIndex,
     );
     if (stillUnspent) return null;
-    const history = await this.chain.getHistory(contract.contractAddress);
-    const spender = history.find((entry) => entry.txid.toLowerCase() !== contract.fundingTxId);
-    return spender ? spender.txid.toLowerCase() : null;
+    const coin = { txid: contract.fundingTxId, vout: contract.fundingOutputIndex };
+    for (const { txid } of await this.chain.getHistory(contract.contractAddress)) {
+      if (txid.toLowerCase() === coin.txid) continue;
+      if (spendsCoin(await this.chain.getRawTransaction(txid), coin)) return txid.toLowerCase();
+    }
+    return null;
   }
 
   /** The contract UTXO was spent by another tx (mutual redemption or a third-party payout). */
-  private markSettledExternally(
+  private async markSettledExternally(
     contract: MatchedContract,
     spendingTxId: string,
   ): Promise<MatchedContract> {
-    return this.save({
-      ...contract,
-      status: 'settled',
+    const settlement = {
       settlementTxId: spendingTxId,
-      settlementType: contract.mutualClose?.txId === spendingTxId ? 'mutual' : 'external',
-      settlementError: undefined,
+      settlementType: contract.mutualClose?.txId === spendingTxId ? ('mutual' as const) : ('external' as const),
       settledAtMs: this.now(),
-    });
+    };
+    return this.save(settleCoin(contract, settlement, this.chain && (await findOtherCoin(this.chain, contract))));
   }
 
   private async broadcastSettlement(contract: MatchedContract): Promise<MatchedContract> {
@@ -300,15 +305,14 @@ export class SettlementWatcher {
         return this.markSettledExternally(contract, spender);
       }
 
+      const next = this.chain && (await findOtherCoin(this.chain, contract));
       const payout = await this.anyhedgeService.settleContract(contract, evaluation);
-      return this.save({
-        ...contract,
-        status: 'settled',
+      const settlement = {
         settlementTxId: payout.settlementTransactionHash.toLowerCase(),
         settlementType: evaluation.reason,
-        settlementError: undefined,
         settledAtMs: this.now(),
-      });
+      };
+      return this.save(settleCoin(contract, settlement, next));
     } catch (error) {
       return this.save({
         ...contract,

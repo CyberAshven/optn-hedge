@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   maxOfferWindowSeconds,
+  offerShapeForSeries,
   parseSeriesId,
   type ContractSide,
   type OnchainOffer,
@@ -12,6 +13,7 @@ import {
   cancelOnchainOffer,
   offerFunds,
   offerOwner,
+  oracleOfSeries,
   postOnchainOffer,
   takeFunds,
   takeOnchainOffer,
@@ -74,10 +76,12 @@ export function OnchainOffersPage({ oracles, wallet, walletStatus, onOpenWallet 
   const [message, setMessage] = useState<{ kind: 'error' | 'success' | 'info'; text: string } | null>(null);
 
   const usd = oracles.find((oracle) => oracle.unitCode === 'USD');
-  const price = usd?.latestTick?.priceValue ?? null;
+  const tick = usd?.latestTick ?? null;
+  const price = tick?.priceValue ?? null;
   const seriesId = `USD-${product}-${tenor}`;
   const productInfo = PRODUCTS.find((p) => p.id === product)!;
-  const maxHours = Math.floor(maxOfferWindowSeconds(parseSeriesId(seriesId).durationInSeconds) / HOUR);
+  const shape = offerShapeForSeries(parseSeriesId(seriesId), oracleOfSeries(seriesId));
+  const maxHours = Math.floor(maxOfferWindowSeconds(shape, side) / HOUR);
   const connected = walletStatus.state === 'connected' && wallet !== null;
 
   const refresh = useCallback(async () => {
@@ -178,7 +182,7 @@ export function OnchainOffersPage({ oracles, wallet, walletStatus, onOpenWallet 
           Start price {(terms.minStartPrice / 100).toFixed(2)} to {(terms.maxStartPrice / 100).toFixed(2)} USD
           {terms.minFillLots > 1 ? `, at least ${terms.minFillLots} lots` : ''}
         </div>
-        {connected && !own && price !== null && (
+        {connected && !own && tick !== null && price !== null && (
           <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 6, flexWrap: 'wrap' }}>
             <input
               aria-label="Lots to take"
@@ -198,7 +202,7 @@ export function OnchainOffersPage({ oracles, wallet, walletStatus, onOpenWallet 
               disabled={busy || !sizeOk || guard?.status === 'deviates'}
               onClick={() =>
                 void run(async () => {
-                  const taken = await takeOnchainOffer(wallet, offer, wanted, price);
+                  const taken = await takeOnchainOffer(wallet, offer, wanted, tick);
                   return `Contract ${taken.contractAddress} is open. It settles by itself; see the Contracts tab.`;
                 })
               }
@@ -224,7 +228,11 @@ export function OnchainOffersPage({ oracles, wallet, walletStatus, onOpenWallet 
         limit ends, the coins go back to your address.
       </p>
       <GuardLine guard={guard} />
-      {message && <div className={`alert alert-${message.kind}`}>{message.text}</div>}
+      {message && (
+        <div className={`alert alert-${message.kind}`} style={{ marginBottom: 14 }}>
+          {message.text}
+        </div>
+      )}
 
       <div className="grid-trade">
         <div className="card">
@@ -344,8 +352,12 @@ export function OnchainOffersPage({ oracles, wallet, walletStatus, onOpenWallet 
             </div>
           </div>
           <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', margin: '4px 0 0' }}>
-            Your offer can be filled at any price in the range while it is open, so a narrow range and a short time
-            protect you when the market moves. Coins a fill does not need come back to your address.
+            Your offer can be filled at any price in the range that the oracle signs while the offer is open, also after
+            the market moved on. So a narrow range and a short time protect you.
+            {side === 'long' || shape.highLiquidationBps <= 20_000
+              ? ' If the price passes through your range and then reaches the liquidation price, a fill can cost you the whole collateral at once.'
+              : ''}{' '}
+            Coins a fill does not need come back to your address.
           </p>
           <div style={{ marginTop: 10, fontSize: '0.88rem' }}>
             Size: <strong>{lots * LOT_CURRENCY_UNITS} USD</strong>
@@ -361,10 +373,10 @@ export function OnchainOffersPage({ oracles, wallet, walletStatus, onOpenWallet 
               type="button"
               className="btn btn-primary"
               style={{ marginTop: 12 }}
-              disabled={busy || locked === null || price === null}
+              disabled={busy || locked === null || tick === null}
               onClick={() =>
                 void run(async () => {
-                  const offer = await postOnchainOffer(wallet, form, price!);
+                  const offer = await postOnchainOffer(wallet, form, tick!);
                   return `The offer is on the chain with ${formatBch(BigInt(offer.satoshis))} locked.`;
                 })
               }
