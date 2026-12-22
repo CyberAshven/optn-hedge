@@ -325,6 +325,56 @@ describe('BatchAuctionService', () => {
     expect(batch.result.matchedLots).toBe(10);
   });
 
+  it('keeps no record of windows in which nothing crosses, and matches the order that does', async () => {
+    const fx = await createAuctionFixture();
+    const coins = [
+      fx.chain.fund(fx.short.address, [100_000_000n], 1),
+      fx.chain.fund(fx.long.address, [100_000_000n], 2),
+      fx.chain.fund(fx.short.address, [100_000_000n], 3),
+    ];
+    await fx.auction.submitOrder(fx.order(fx.short, 'short', 1, -25, coins[0]));
+    await fx.auction.submitOrder(fx.order(fx.long, 'long', 1, 25, coins[1]));
+    let tick = fx.start;
+    for (let i = 0; i < 3; i += 1) tick = await publishNext(fx, tick);
+    expect(await fx.auction.runDueBatches()).toEqual([]);
+    expect(fx.store.getBatches()).toEqual([]);
+    expect(fx.store.getSeriesState(SERIES)?.openOracleSequence).toBe(103);
+
+    fx.setClock(tick.timestamp * 1000 + 1);
+    const crossing = await fx.auction.submitOrder(fx.order(fx.short, 'short', 1, 25, coins[2]));
+    await publishNext(fx, tick);
+    const [batch] = await fx.auction.runDueBatches();
+    expect(batch.id).toBe(`${SERIES}:104`);
+    expect(batch.input.openOracleSequence).toBe(103);
+    expect(batch.result.fills.map((f) => f.shortOrderId)).toEqual([crossing.id]);
+  });
+
+  it('after an outage clears at a price up to 300 seconds old, not at one of 301', async () => {
+    const fx = await createAuctionFixture();
+    const shortCoins = fx.chain.fund(fx.short.address, [100_000_000n], 1);
+    const longCoins = fx.chain.fund(fx.long.address, [100_000_000n], 2);
+    await fx.auction.submitOrder(fx.order(fx.short, 'short', 10, 20, shortCoins));
+    await fx.auction.submitOrder(fx.order(fx.long, 'long', 10, 10, longCoins));
+    let tick = fx.start;
+    for (let i = 0; i < 60; i += 1) tick = await publishNext(fx, tick);
+    // Messages 101 to 160, a minute apart: 155 is 301 seconds old, 156 is 241.
+    fx.setClock((START_TS + 55 * 60 + 301) * 1000);
+    const [batch] = await fx.auction.runDueBatches();
+    expect(batch.id).toBe(`${SERIES}:156`);
+    expect(batch.input.openOracleSequence).toBe(155);
+
+    const exact = await createAuctionFixture();
+    await exact.auction.submitOrder(
+      exact.order(exact.short, 'short', 10, 20, exact.chain.fund(exact.short.address, [100_000_000n], 1)),
+    );
+    await exact.auction.submitOrder(
+      exact.order(exact.long, 'long', 10, 10, exact.chain.fund(exact.long.address, [100_000_000n], 2)),
+    );
+    const first = await publishNext(exact, exact.start);
+    exact.setClock((first.timestamp + 300) * 1000);
+    expect((await exact.auction.runDueBatches()).map((b) => b.id)).toEqual([`${SERIES}:101`]);
+  });
+
   it('caps the order size at the configured maximum', async () => {
     const fx = await createAuctionFixture({ maxOrderLots: 10 });
     const coins = fx.chain.fund(fx.short.address, [500_000_000n], 1);

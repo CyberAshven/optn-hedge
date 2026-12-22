@@ -11,6 +11,7 @@ import {
   type BatchRecord,
   type ContractSide,
   type EngineBatchInput,
+  type EngineBatchResult,
   type EngineOrder,
   type MatchedContract,
   type OracleCatalogEntry,
@@ -37,6 +38,13 @@ export const MAX_FUNDING_OUTPOINTS = 20;
 export const MAX_FUNDING_DEFAULTS = 3;
 /** Most orders one book request returns. */
 export const MAX_LISTED_ORDERS = 2_000;
+/**
+ * Oldest oracle price a batch may clear at. After an outage the auction goes on
+ * at the current price: nobody should sign a contract that starts at an old one.
+ */
+export const MAX_CLEARING_PRICE_AGE_SECONDS = 300;
+/** Most oracle messages one run walks through; far more than the age limit spans. */
+const MAX_WINDOWS_PER_RUN = 50;
 /** Collateral headroom for price moves between order time and the clearing tick. */
 const COLLATERAL_HEADROOM_BPS = 500n;
 const FUNDING_MINER_MARGIN_SATS = 3_000n;
@@ -432,9 +440,9 @@ export class BatchAuctionService {
   }
 
   /**
-   * Clears one batch for a series if the oracle message after the window's
-   * opening tick is available. Returns the batch transcript, or null when
-   * there was nothing to clear.
+   * Clears the next batch of a series: the first oracle message after the
+   * window's opening tick at which orders cross. Returns the batch transcript,
+   * or null when nothing crossed.
    */
   async runBatch(seriesId: string): Promise<BatchRecord | null> {
     if (this.running.has(seriesId)) return null;
@@ -473,51 +481,62 @@ export class BatchAuctionService {
       return null;
     }
 
-    // Walk forward one oracle message at a time; windows where only one side
-    // has orders clear nothing and their orders carry over with their seq.
+    // Walk forward one oracle message at a time. A window in which nothing
+    // crosses leaves no record: its orders carry over with their seq, so the
+    // auction catches up in one run after an outage.
+    let openSequence = Math.max(
+      state.openOracleSequence,
+      (latest?.priceSequence ?? 0) - MAX_WINDOWS_PER_RUN,
+    );
     const messages = await this.oracleService.getPriceMessagesFrom(
       oracle.publicKey,
-      state.openOracleSequence + 1,
-      50,
+      openSequence + 1,
+      MAX_WINDOWS_PER_RUN,
     );
-    let openSequence = state.openOracleSequence;
-    let clearing: (typeof messages)[number] | undefined;
-    let inWindow: SeriesOrder[] = [];
+    const oldestTimestamp = Math.floor(this.now() / 1000) - MAX_CLEARING_PRICE_AGE_SECONDS;
+    let cleared: {
+      clearing: (typeof messages)[number];
+      inWindow: SeriesOrder[];
+      input: EngineBatchInput;
+      result: EngineBatchResult;
+    } | null = null;
     for (const message of messages) {
-      const windowOrders = open.filter((o) => o.receivedAtMs < message.messageTimestamp * 1000);
+      const inWindow = open.filter((o) => o.receivedAtMs < message.messageTimestamp * 1000);
       if (
-        windowOrders.some((o) => o.side === 'short') &&
-        windowOrders.some((o) => o.side === 'long') &&
+        message.messageTimestamp >= oldestTimestamp &&
+        inWindow.some((o) => o.side === 'short') &&
+        inWindow.some((o) => o.side === 'long') &&
         this.priceAccepted(seriesId, oracle, message.priceValue)
       ) {
-        clearing = message;
-        inWindow = windowOrders;
-        break;
+        const input: EngineBatchInput = {
+          seriesId,
+          openOracleSequence: openSequence,
+          clearingOracleSequence: message.priceSequence,
+          clearingOracleTimestamp: message.messageTimestamp,
+          clearingOracleMessageHex: message.messageHex,
+          previousClearingPremiumBps: state.previousClearingPremiumBps,
+          orders: inWindow.map((o) => toEngineOrder(o)),
+          cancels: [],
+        };
+        const result = await this.engine.clear(input);
+        if (result.fills.length > 0 || result.rejected.length > 0) {
+          cleared = { clearing: message, inWindow, input, result };
+          break;
+        }
       }
       openSequence = message.priceSequence;
     }
-    if (!clearing) {
+    if (!cleared) {
       if (openSequence !== state.openOracleSequence) {
         await this.store.saveSeriesState({ ...state, openOracleSequence: openSequence });
       }
       return null;
     }
+    const { clearing, inWindow, input, result } = cleared;
     const nextState: SeriesAuctionState = {
       ...state,
       openOracleSequence: clearing.priceSequence,
     };
-
-    const input: EngineBatchInput = {
-      seriesId,
-      openOracleSequence: openSequence,
-      clearingOracleSequence: clearing.priceSequence,
-      clearingOracleTimestamp: clearing.messageTimestamp,
-      clearingOracleMessageHex: clearing.messageHex,
-      previousClearingPremiumBps: state.previousClearingPremiumBps,
-      orders: inWindow.map((o) => toEngineOrder(o)),
-      cancels: [],
-    };
-    const result = await this.engine.clear(input);
     const batchId = `${seriesId}:${clearing.priceSequence}`;
 
     const byId = new Map(inWindow.map((o) => [o.id, { ...o }]));

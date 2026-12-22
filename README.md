@@ -65,6 +65,8 @@ npm run dev:oracle   # Optional self-hosted Price Oracle on :7080
 
 ## Trading API (batch auction)
 
+A batch clears at the first oracle price after its orders at which orders cross. A price at which nothing crosses leaves no batch record; the orders wait for the next one. After an outage the auction goes on at the current price: it never clears at one more than 5 minutes old.
+
 On-chain offers have their own routes under `/api/v1/onchain-offers`, listed in [docs/onchain-offers.md](docs/onchain-offers.md).
 
 | Method | Path | Purpose |
