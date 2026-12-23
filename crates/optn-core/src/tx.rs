@@ -1,8 +1,10 @@
 //! Transactions: encoding, signing digests, and P2PKH signatures.
 
 use crate::crypto::{hash160, hash256, verify_any, Key};
+use crate::number;
 use crate::script::{p2pkh_locking_bytecode, push_data, read_pushes};
 use crate::{bail, Error, Result};
+use serde::{Deserialize, Serialize};
 
 /// `SIGHASH_ALL | SIGHASH_FORKID`: covers every input and output.
 pub const SIGHASH_ALL_FORKID: u8 = 0x41;
@@ -12,6 +14,37 @@ pub const SEQUENCE_FINAL: u32 = 0xffff_ffff;
 
 /// First byte of a locking field that carries CashTokens.
 const TOKEN_PREFIX: u8 = 0xef;
+/// Bits of the byte after the token category.
+const HAS_AMOUNT: u8 = 0x10;
+const HAS_NFT: u8 = 0x20;
+
+/// Satoshis, and the fungible tokens that sit on the same output.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Assets {
+    #[serde(with = "number::text")]
+    pub satoshis: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<TokenAmount>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenAmount {
+    /// In display order, like a txid.
+    pub category: String,
+    /// In the token's smallest unit.
+    #[serde(with = "number::text")]
+    pub amount: i64,
+}
+
+impl TokenAmount {
+    /// The category as scripts and transactions carry it.
+    pub fn category_bytes(&self) -> Result<[u8; 32]> {
+        let mut category = parse_txid(&self.category)
+            .map_err(|_| Error::new(format!("Invalid token category \"{}\".", self.category)))?;
+        category.reverse();
+        Ok(category)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TxInput {
@@ -46,6 +79,50 @@ impl TxOutput {
             }),
             Err(_) => bail!("an output cannot hold {value} sats"),
         }
+    }
+
+    /// An output that holds `assets`.
+    pub fn holding(assets: &Assets, locking_bytecode: &[u8]) -> Result<TxOutput> {
+        let mut field = Vec::new();
+        if let Some(token) = &assets.token {
+            let amount = u64::try_from(token.amount).unwrap_or_default();
+            if amount == 0 {
+                bail!("An output cannot hold {} tokens.", token.amount);
+            }
+            field.push(TOKEN_PREFIX);
+            field.extend_from_slice(&token.category_bytes()?);
+            field.push(HAS_AMOUNT);
+            write_varint(&mut field, amount);
+        }
+        field.extend_from_slice(locking_bytecode);
+        TxOutput::new(assets.satoshis, field)
+    }
+
+    /// What the output holds, and its locking script. Outputs with an NFT are
+    /// refused: nothing here deals with them.
+    pub fn contents(&self) -> Result<(Assets, &[u8])> {
+        let satoshis =
+            i64::try_from(self.value).map_err(|_| Error::new("an output holds too many sats"))?;
+        let Some((&TOKEN_PREFIX, rest)) = self.locking_field.split_first() else {
+            let token = None;
+            return Ok((Assets { satoshis, token }, &self.locking_field));
+        };
+        let mut reader = Reader { data: rest, pos: 0 };
+        let mut category: [u8; 32] = reader.array()?;
+        category.reverse();
+        match reader.array::<1>()? {
+            [HAS_AMOUNT] => {}
+            [bits] if bits & HAS_NFT != 0 => bail!("the output holds an NFT"),
+            [bits] => bail!("unknown token bits {bits:#04x}"),
+        }
+        let Some(amount) = i64::try_from(reader.varint()?).ok().filter(|&n| n > 0) else {
+            bail!("the output holds an impossible amount of tokens");
+        };
+        let token = Some(TokenAmount {
+            category: hex::encode(category),
+            amount,
+        });
+        Ok((Assets { satoshis, token }, &rest[reader.pos..]))
     }
 
     pub fn has_token(&self) -> bool {
@@ -452,6 +529,62 @@ mod tests {
         // Two inputs written as a 3-byte count.
         let long_count = [&bytes[..4], &[0xfd, 2, 0], &bytes[5..]].concat();
         assert!(Transaction::decode(&long_count).is_err());
+    }
+
+    #[test]
+    fn tokens_round_trip_next_to_the_locking_script() {
+        let locking = p2pkh_locking_bytecode(&[7; 20]);
+        let mut category = [0xab; 32];
+        category[0] = 1;
+        let holding = |amount| {
+            let token = Some(TokenAmount {
+                category: hex::encode(category),
+                amount,
+            });
+            let satoshis = 1_000;
+            Assets { satoshis, token }
+        };
+        for amount in [1, 0xfc, 0xfd, 0xffff, 0x1_0000, 0xffff_ffff, i64::MAX] {
+            let output = TxOutput::holding(&holding(amount), &locking).unwrap();
+            assert!(output.has_token());
+            assert_eq!(output.contents(), Ok((holding(amount), &locking[..])));
+        }
+        for amount in [0, -1] {
+            assert!(TxOutput::holding(&holding(amount), &locking).is_err());
+        }
+        // The category is written like the txid of an input: last byte first.
+        let output = TxOutput::holding(&holding(5), &locking).unwrap();
+        assert_eq!(output.locking_field[..3], [0xef, 0xab, 0xab]);
+        assert_eq!(output.locking_field[32..35], [1, 0x10, 5]);
+
+        let plain = TxOutput::new(900, locking.clone()).unwrap();
+        let (satoshis, token) = (900, None);
+        assert_eq!(
+            plain.contents(),
+            Ok((Assets { satoshis, token }, &locking[..]))
+        );
+        // An NFT, an unknown bit, no tokens at all, and more than there can be.
+        let with = |rest: &[u8]| TxOutput {
+            value: 1_000,
+            locking_field: [&output.locking_field[..33], rest, &locking].concat(),
+        };
+        assert!(with(&[0x10, 5]).contents().is_ok());
+        for bad in [
+            &[0x20][..],
+            &[0x30, 5],
+            &[0x62, 1, 0xaa],
+            &[0x00],
+            &[0x90, 5],
+            &[0x10, 0],
+            &[0x10, 0xff, 0, 0, 0, 0, 0, 0, 0, 0x80],
+        ] {
+            assert!(with(bad).contents().is_err(), "{bad:02x?}");
+        }
+        for cut in 1..35 {
+            let mut short = output.clone();
+            short.locking_field.truncate(cut);
+            assert!(short.contents().is_err(), "{cut}");
+        }
     }
 
     #[test]

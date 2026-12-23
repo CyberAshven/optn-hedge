@@ -1,0 +1,53 @@
+{
+  "contractName": "TestTokenFaucet",
+  "constructorInputs": [
+    {
+      "name": "perClaim",
+      "type": "int"
+    }
+  ],
+  "abi": [
+    {
+      "name": "claim",
+      "inputs": []
+    }
+  ],
+  "bytecode": "OP_INPUTINDEX OP_DUP OP_OUTPUTBYTECODE OP_OVER OP_UTXOBYTECODE OP_EQUALVERIFY OP_DUP OP_OUTPUTVALUE OP_OVER OP_UTXOVALUE OP_GREATERTHANOREQUAL OP_VERIFY OP_DUP OP_OUTPUTTOKENCATEGORY OP_OVER OP_UTXOTOKENCATEGORY OP_EQUALVERIFY OP_DUP OP_OUTPUTTOKENAMOUNT OP_SWAP OP_UTXOTOKENAMOUNT OP_ROT OP_SUB OP_GREATERTHANOREQUAL",
+  "source": "pragma cashscript 0.14.0;\n\n// Test dollars for chipnet, for anyone and without a key: each transaction may take up to `perClaim` tokens as long as\n// the rest goes back into this script. Not for tokens that are worth something.\n\ncontract TestTokenFaucet(int perClaim) {\n    function claim() {\n        int i = this.activeInputIndex;\n        require(tx.outputs[i].lockingBytecode == tx.inputs[i].lockingBytecode, \"faucet script\");\n        require(tx.outputs[i].value >= tx.inputs[i].value, \"faucet value\");\n        require(tx.outputs[i].tokenCategory == tx.inputs[i].tokenCategory, \"faucet category\");\n        require(tx.outputs[i].tokenAmount >= tx.inputs[i].tokenAmount - perClaim, \"claim too large\");\n    }\n}\n",
+  "fingerprint": "df306310d40fc61e60b8b0e19f81aeb16916c6072ab5db198361efdf09a439e7",
+  "debug": {
+    "bytecode": "c076cd78c78876cc78c6a26976d178ce8876d37cd07b94a2",
+    "sourceMap": "8:16:8:37;9:27:9:28;:16::45:1;:59::60:0;:49::77:1;:8::96;10:27:10:28:0;:16::35:1;:49::50:0;:39::57:1;:16;:8::75;11:27:11:28:0;:16::43:1;:57::58:0;:47::73:1;:8::94;12:27:12:28:0;:16::41:1;:55::56:0;:45::69:1;:72::80:0;:45:::1;:8::101",
+    "logs": [],
+    "requires": [
+      {
+        "ip": 6,
+        "line": 9,
+        "message": "faucet script"
+      },
+      {
+        "ip": 12,
+        "line": 10,
+        "message": "faucet value"
+      },
+      {
+        "ip": 17,
+        "line": 11,
+        "message": "faucet category"
+      },
+      {
+        "ip": 25,
+        "line": 12,
+        "message": "claim too large"
+      }
+    ]
+  },
+  "compiler": {
+    "name": "cashc",
+    "version": "0.14.0",
+    "options": {
+      "enforceFunctionParameterTypes": true,
+      "enforceLocktimeGuard": true
+    }
+  }
+}

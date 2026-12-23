@@ -69,14 +69,14 @@ const P2SH32_DUST: i128 = 576;
 pub const P2PKH_INPUT_BYTES: i128 = 148;
 pub const P2PKH_OUTPUT_BYTES: i128 = 34;
 const P2SH32_OUTPUT_BYTES: i128 = 44;
-const SEQUENCE_LOCKTIME: u32 = 0xffff_fffe;
+pub(crate) const SEQUENCE_LOCKTIME: u32 = 0xffff_fffe;
 pub const MAX_LOTS: i64 = 100_000;
 pub const MAX_FEE_BPS: i64 = 1_000;
 /// Covers a side's covenant input, change output and share of the common bytes.
 const TX_COST_SATOSHIS: i64 = 2_000;
 /// The long side also funds the payout miner fee and the contract's dust.
 const LONG_EXTRA_COST_SATOSHIS: i64 = 2_100;
-const UINT31: i64 = 0x7fff_ffff;
+pub(crate) const UINT31: i64 = 0x7fff_ffff;
 
 /// What a side has to allow per fill on top of collateral, premium and fees.
 pub fn fixed_cost_satoshis(side: Side) -> i64 {
@@ -86,14 +86,14 @@ pub fn fixed_cost_satoshis(side: Side) -> i64 {
     }
 }
 
-fn check_range(name: &str, value: i64, min: i64, max: i64) -> Result<()> {
+pub(crate) fn check_range(name: &str, value: i64, min: i64, max: i64) -> Result<()> {
     if value < min || value > max {
-        bail!("Offer {name} must be an integer from {min} to {max}, got {value}.");
+        bail!("{name} must be an integer from {min} to {max}, got {value}.");
     }
     Ok(())
 }
 
-fn is_lower_hex_key(text: &str) -> bool {
+pub(crate) fn is_lower_hex_key(text: &str) -> bool {
     text.len() == 66
         && (text.starts_with("02") || text.starts_with("03"))
         && text
@@ -149,7 +149,7 @@ impl OfferTerms {
             ("minFillLots", self.min_fill_lots, 1, MAX_LOTS),
         ];
         for (name, value, min, max) in checks {
-            check_range(name, value, min, max)?;
+            check_range(&format!("Offer {name}"), value, min, max)?;
         }
         // A filler may pick any price signed in the window. Keeping the window inside half the contract's life
         // means nobody can fill with a start price whose maturity price is already known. A later price in the

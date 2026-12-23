@@ -2,6 +2,7 @@
 //! wallet protocols, in the extended JSON those wallets read.
 
 use crate::offer::Unsigned;
+use crate::Result;
 use serde::Serialize;
 
 /// Tells a wallet that the first input runs a contract function and which
@@ -33,7 +34,15 @@ struct SourceOutput<'a> {
     locking_bytecode: String,
     value_satoshis: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    token: Option<Token>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     contract: Option<Contract<'a>>,
+}
+
+#[derive(Serialize)]
+struct Token {
+    category: String,
+    amount: String,
 }
 
 #[derive(Serialize)]
@@ -68,17 +77,26 @@ fn bytes(data: &[u8]) -> String {
 }
 
 /// Asks a wallet to sign its inputs of `unsigned` without broadcasting.
-pub fn sign_request(unsigned: &Unsigned, call: Option<&ContractCall>, user_prompt: &str) -> String {
+pub fn sign_request(
+    unsigned: &Unsigned,
+    call: Option<&ContractCall>,
+    user_prompt: &str,
+) -> Result<String> {
+    let mut source_outputs = Vec::new();
     let inputs = unsigned.transaction.inputs.iter().zip(&unsigned.sources);
-    let source_outputs = inputs
-        .enumerate()
-        .map(|(index, (input, source))| SourceOutput {
+    for (index, (input, source)) in inputs.enumerate() {
+        let (assets, locking_bytecode) = source.contents()?;
+        source_outputs.push(SourceOutput {
             outpoint_transaction_hash: bytes(&input.prev_txid),
             outpoint_index: input.prev_vout,
             sequence_number: input.sequence,
             unlocking_bytecode: bytes(&input.unlocking_bytecode),
-            locking_bytecode: bytes(&source.locking_field),
-            value_satoshis: format!("<bigint: {}n>", source.value),
+            locking_bytecode: bytes(locking_bytecode),
+            value_satoshis: format!("<bigint: {}n>", assets.satoshis),
+            token: assets.token.map(|token| Token {
+                category: format!("<Uint8Array: 0x{}>", token.category),
+                amount: format!("<bigint: {}n>", token.amount),
+            }),
             contract: call.filter(|_| index == 0).map(|call| Contract {
                 abi_function: Function {
                     name: call.function,
@@ -93,13 +111,13 @@ pub fn sign_request(unsigned: &Unsigned, call: Option<&ContractCall>, user_promp
                     contract_name: call.contract_name,
                 },
             }),
-        })
-        .collect();
+        });
+    }
     let request = Request {
         transaction: unsigned.transaction.encode_hex(),
         source_outputs,
         broadcast: false,
         user_prompt,
     };
-    serde_json::to_string_pretty(&request).expect("a request holds only text and numbers")
+    Ok(serde_json::to_string_pretty(&request).expect("a request holds only text and numbers"))
 }

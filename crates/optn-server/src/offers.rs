@@ -439,7 +439,7 @@ impl App {
             address: self.address_of(&terms.locking_bytecode()?)?,
             satoshis: plan.satoshis,
             unsigned_transaction_hex: plan.unsigned.transaction.encode_hex(),
-            wallet_connect_request: sign_request(&plan.unsigned, None, &prompt),
+            wallet_connect_request: sign_request(&plan.unsigned, None, &prompt)?,
             terms,
         })
     }
@@ -600,7 +600,7 @@ impl App {
         Ok(PreparedOfferSpend {
             offer_id: offer.id,
             unsigned_transaction_hex: plan.unsigned.transaction.encode_hex(),
-            wallet_connect_request: sign_request(&plan.unsigned, None, &prompt),
+            wallet_connect_request: sign_request(&plan.unsigned, None, &prompt)?,
             taker_pays_satoshis: Some(plan.pays(side) as i64),
             contract_address: Some(contract_address),
             start_price: Some(tick.price_value),
@@ -629,7 +629,7 @@ impl App {
         Ok(PreparedOfferSpend {
             offer_id: offer.id,
             unsigned_transaction_hex: unsigned.transaction.encode_hex(),
-            wallet_connect_request: sign_request(&unsigned, Some(&call), &prompt),
+            wallet_connect_request: sign_request(&unsigned, Some(&call), &prompt)?,
             taker_pays_satoshis: None,
             contract_address: None,
             start_price: None,
