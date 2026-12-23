@@ -223,7 +223,7 @@ async fn another_server_needs_nothing_but_the_chain() {
     cancelled.unwrap();
     let late = world.another_server(&[]);
     let found = late.submit_options(from_txid(txid)).await.unwrap();
-    assert_eq!(found, [bought.clone()]);
+    assert_eq!(found, std::slice::from_ref(&bought));
     let signed = signed_exercise(&world, &world.long, &bought);
     let used = late.submit_option_spend(&lots[0].id, &signed).await;
     let used = used.unwrap();
