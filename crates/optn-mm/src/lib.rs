@@ -173,6 +173,8 @@ pub struct Config {
     pub max_fee_bps: u32,
     /// What settling an ended option has to earn, as a part of its strike. `None` settles none.
     pub settle_margin_bps: Option<u32>,
+    /// Most satoshis to pay the strikes of ended options with in 24 hours.
+    pub settle_daily_satoshis: i64,
     pub network: Network,
 }
 
@@ -182,6 +184,7 @@ pub struct Bot {
     pub config: Config,
     pub address: String,
     order_counter: u64,
+    settlements: keeper::Settlements,
 }
 
 fn read<T: DeserializeOwned>(value: &Value, what: &str) -> Result<T, String> {
@@ -197,6 +200,7 @@ impl Bot {
             config,
             address,
             order_counter: 0,
+            settlements: Default::default(),
         }
     }
 
@@ -408,8 +412,9 @@ impl Bot {
             .collect())
     }
 
-    /// Coins behind the bot's open orders or already committed to a contract.
+    /// Coins behind the bot's open orders, and those that go into a contract.
     fn reserved_coins(&self, open: &[BookOrder]) -> Result<HashSet<String>, String> {
+        let me = self.key.public_key_hex();
         let mut reserved: HashSet<String> = open
             .iter()
             .flat_map(|order| order.funding_outpoints.iter().cloned())
@@ -417,6 +422,10 @@ impl Bot {
         for contract in self.contracts()? {
             if contract.status != ContractStatus::AwaitingFunding {
                 continue;
+            }
+            // Matched, and the bot has not committed the coins of its order yet.
+            if let FundingAction::SubmitInputs { order_id, .. } = funding_action(&contract, &me) {
+                reserved.extend(self.order(order_id)?.funding_outpoints);
             }
             let session = contract.funding_session.iter();
             reserved.extend(

@@ -17,6 +17,7 @@
 //! - `MM_TAKE_LOTS`        most lots to take from one on-chain offer, 0 = none (default `MM_LOTS`)
 //! - `MM_MAX_FEE_BPS`      highest settlement fee accepted when taking short (default 100)
 //! - `MM_SETTLE_MARGIN_BPS` what settling an ended option has to earn, in bps of its strike, or `none` (default 50)
+//! - `MM_SETTLE_DAILY_SATS` most BCH to pay for the strikes of ended options in 24 hours, in sats (default 100000000)
 //! - `MM_POLL_SECONDS`     funding check interval (default 5)
 //! - `MM_REQUOTE_SECONDS`  quote refresh interval (default 30)
 
@@ -97,6 +98,7 @@ fn run() -> Result<(), String> {
             "none" => None,
             _ => Some(env_num("MM_SETTLE_MARGIN_BPS", 50u32)?),
         },
+        settle_daily_satoshis: env_num("MM_SETTLE_DAILY_SATS", 100_000_000i64)?,
         network,
     };
     if config.lots == 0 || config.half_spread_bps < 0 {

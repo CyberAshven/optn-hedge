@@ -8,7 +8,7 @@ use optn_core::option::{OptionTerms, SETTLE_SECONDS};
 use optn_core::series::Side;
 use optn_core::tx::{Assets, TokenAmount};
 use optn_core::types::{Contract, ContractStatus};
-use optn_mm::keeper::affordable_payout;
+use optn_mm::keeper::{affordable_payout, Rate, USUAL_COSTS};
 use optn_mm::{choose_coin, funding_action, lots_to_take, quote_limits, FundingAction};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -197,10 +197,17 @@ fn option(is_call: bool) -> (OptionTerms, Assets) {
 
 #[test]
 fn the_holder_gets_what_the_swap_gains_less_the_margin_and_the_costs() {
-    let at = |is_call, price, margin, seconds| {
+    let with_costs = |is_call, price, margin_bps, seconds, costs| {
         let (terms, collateral) = option(is_call);
-        affordable_payout(&terms, &collateral, price, margin, terms.expiry + seconds)
+        let rate = Rate {
+            price,
+            margin_bps,
+            time: terms.expiry + seconds,
+        };
+        affordable_payout(&terms, &collateral, &rate, costs)
     };
+    let at =
+        |is_call, price, margin, seconds| with_costs(is_call, price, margin, seconds, USUAL_COSTS);
     let last = SETTLE_SECONDS - 1;
     // One BCH and 2,000 sats at 300.00 are 30,000.6 cents.
     assert_eq!(at(false, 30_000, 0, last), Some(40_000 - 30_001));
@@ -208,6 +215,9 @@ fn the_holder_gets_what_the_swap_gains_less_the_margin_and_the_costs() {
     // 400.00 at 500.00 are 0.8 BCH.
     assert_eq!(at(true, 50_000, 0, last), Some(20_000_000 - 2_000));
     assert_eq!(at(true, 50_000, 50, last), Some(19_600_000 - 2_000));
+    // Costs of 100,000 sats are 30 cents.
+    assert_eq!(with_costs(false, 30_000, 0, last, 100_000), Some(9_970));
+    assert_eq!(with_costs(true, 50_000, 0, last, 9_000), Some(19_991_000));
     // Worth nothing, or less than the margin and the costs.
     assert_eq!(at(false, 40_000, 0, last), None);
     assert_eq!(at(false, 39_998, 0, last), Some(1));
@@ -222,7 +232,14 @@ fn an_option_is_settled_once_its_share_has_come_down_to_that() {
     for is_call in [false, true] {
         let (terms, collateral) = option(is_call);
         let price = if is_call { 45_000 } else { 36_000 };
-        let payout = |time| affordable_payout(&terms, &collateral, price, 0, time);
+        let payout = |time| {
+            let rate = Rate {
+                price,
+                margin_bps: 0,
+                time,
+            };
+            affordable_payout(&terms, &collateral, &rate, USUAL_COSTS)
+        };
         let share = |time| terms.holder_share(&collateral, time).unwrap().amount();
         let window = terms.expiry..terms.expiry + SETTLE_SECONDS;
         let first = window.clone().find(|&time| payout(time).is_some()).unwrap();
