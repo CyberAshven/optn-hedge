@@ -6,11 +6,7 @@ import type {
   OracleRelayStatusDto,
 } from '@optn-hedge/shared';
 import { api, type OracleWithTick } from './api';
-import {
-  Navbar,
-  type PageTab,
-  type UserIdentity,
-} from './components/Navbar';
+import { Navbar, type UserIdentity } from './components/Navbar';
 import { WalletModal } from './components/WalletModal';
 import type { Network } from './core/core';
 import { AuctionPage } from './pages/AuctionPage';
@@ -22,12 +18,18 @@ import { OnchainOffersPage } from './pages/OnchainOffersPage';
 import { OptionsPage } from './pages/OptionsPage';
 import { OrderbookPage } from './pages/OrderbookPage';
 import { TradePage } from './pages/TradePage';
+import { tabOfHash, type PageTab } from './tabs';
 
 const STORAGE_IDENTITY_KEY = 'optn_hedge_identity_v1';
 const STORAGE_CANCEL_TOKENS_KEY = 'optn_hedge_cancel_tokens_v1';
 
+/** Opens a page by changing the address, so that a link, a reload and the back button all lead to it. */
+const openTab = (tab: PageTab) => {
+  window.location.hash = tab === 'home' ? '' : tab;
+};
+
 export function App() {
-  const [activeTab, setActiveTab] = useState<PageTab>('home');
+  const [linkedTab, setLinkedTab] = useState<PageTab>(() => tabOfHash(window.location.hash));
   const [oracles, setOracles] = useState<OracleWithTick[]>([]);
   const [oracleStatus, setOracleStatus] = useState<OracleRelayStatusDto | null>(
     null,
@@ -39,6 +41,8 @@ export function App() {
   >(null);
   const [network, setNetwork] = useState<Network>('mainnet');
   const [hasOptions, setHasOptions] = useState(false);
+  // Only a server that has options can show their page.
+  const activeTab = linkedTab === 'options' && !hasOptions ? 'home' : linkedTab;
   const [walletOpen, setWalletOpen] = useState(false);
   const [wallet, setWallet] = useState<WizardConnectWallet | null>(null);
   const [walletStatus, setWalletStatus] = useState<WalletStatus>({ state: 'disconnected' });
@@ -99,6 +103,12 @@ export function App() {
   useEffect(() => {
     void refreshAll();
   }, [refreshAll]);
+
+  useEffect(() => {
+    const follow = () => setLinkedTab(tabOfHash(window.location.hash));
+    window.addEventListener('hashchange', follow);
+    return () => window.removeEventListener('hashchange', follow);
+  }, []);
 
   // One WizardConnect wallet per page load, on the server's network.
   useEffect(() => {
@@ -220,7 +230,7 @@ export function App() {
       ...prev.filter((c) => c.contractAddress !== contract.contractAddress),
     ]);
     setSelectedContractAddr(contract.contractAddress);
-    setActiveTab('contracts');
+    openTab('contracts');
   };
 
   const handleContractUpdated = (contract: MatchedContract) => {
@@ -236,7 +246,7 @@ export function App() {
       <Navbar
         activeTab={activeTab}
         hasOptions={hasOptions}
-        onNavigate={setActiveTab}
+        onNavigate={openTab}
         oracles={oracles}
         oracleStatus={oracleStatus}
         identity={identity}
@@ -250,7 +260,7 @@ export function App() {
             openOffersCount={offers.length}
             contractsCount={contracts.length}
             hasOptions={hasOptions}
-            onNavigate={setActiveTab}
+            onNavigate={openTab}
           />
         )}
         {activeTab === 'trade' && (

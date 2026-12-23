@@ -1,6 +1,6 @@
 import { ArrowRight, FileCheck2, Lock, Scale, Shield } from 'lucide-react';
 import type { OracleWithTick } from '../api';
-import type { PageTab } from '../components/Navbar';
+import type { PageTab } from '../tabs';
 
 interface LandingPageProps {
   oracles: OracleWithTick[];
