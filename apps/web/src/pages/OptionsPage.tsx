@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, type OptionRecord, type OracleWithTick } from '../api';
 import { loadCore, type DollarToken, type Network, type OwnedCoin } from '../core/core';
 import {
+  BUYER_DUTY,
   MAX_LOTS,
   bchText,
+  carrierText,
   dollarText,
   dollarsAt,
   formatAmount,
@@ -140,6 +142,16 @@ export function OptionsPage({ oracles, network, wallet, walletStatus, onOpenWall
     return () => timers.forEach(clearInterval);
   }, [refresh, refreshCoins]);
 
+  /** Waits until the wallet's coins are no longer the ones an action started from. */
+  const coinsMoved = async (from: WizardConnectWallet, before: string) => {
+    for (let look = 0; look < 10; look += 1) {
+      const after = await walletCoins(from);
+      setCoins(after);
+      if (outpointsOf(after) !== before) break;
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+    }
+  };
+
   /** Every action moves coins of the wallet, and the next one has to start from what it left. */
   const run = async (action: (wallet: WizardConnectWallet) => Promise<string>) => {
     if (!connected) return onOpenWallet();
@@ -149,12 +161,8 @@ export function OptionsPage({ oracles, network, wallet, walletStatus, onOpenWall
       const before = outpointsOf(await walletCoins(wallet));
       setMessage({ kind: 'success', text: await action(wallet) });
       void refresh();
-      for (let look = 0; look < 10; look += 1) {
-        const after = await walletCoins(wallet);
-        setCoins(after);
-        if (outpointsOf(after) !== before) break;
-        await new Promise((resolve) => setTimeout(resolve, 1_000));
-      }
+      // The action has worked by now, whatever becomes of this. The balance is looked up again anyway.
+      await coinsMoved(wallet, before).catch(() => undefined);
     } catch (error) {
       setMessage({ kind: 'error', text: reason(error) });
       void refresh();
@@ -324,6 +332,9 @@ export function OptionsPage({ oracles, network, wallet, walletStatus, onOpenWall
         </div>
       )}
 
+      <p style={{ ...muted, margin: '0 0 10px' }}>
+        <strong>Before you buy:</strong> a right only works while its time runs. {BUYER_DUTY}
+      </p>
       <div className="grid-2">
         {KINDS.map(({ kind: side, title, hint }) => {
           const rows = offers.filter(({ swap }) => swap.kind === side);
@@ -432,6 +443,7 @@ function WriterSummary({
       <li>
         You lock <strong>{locked}</strong>
         {lots > 1 && ` in each of ${lots} options, ${sidesText(total, token).locked} in all`}.
+        {swap.kind === 'put' && ` ${carrierText(swap)}`}
       </li>
       <li>
         If somebody buys {lots > 1 ? 'one' : 'it'} before {timeText(now + offerSeconds)}, you get{' '}
@@ -441,7 +453,13 @@ function WriterSummary({
         Until {timeText(now + holdSeconds)} the buyer may take the {locked} and pay you <strong>{paid}</strong>. They will
         do so when BCH is {swap.kind === 'put' ? 'worth less' : 'worth more'} than {strikePrice(swap, token).toFixed(2)}.
       </li>
-      <li>If they do not, everything comes back to you. An unsold offer can be taken back at any time.</li>
+      <li>
+        The network notices both times an hour or more late. Until your coins are back with you, somebody can still buy
+        or use the option.
+      </li>
+      <li>
+        If nobody does, everything comes back to you, less the miner fee. An unsold offer can be taken back at any time.
+      </li>
     </ul>
   );
 }

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { OptionRecord } from './api';
 import {
   assetsOf,
+  buyPrompt,
+  carrierText,
   dollarsAt,
   formatAmount,
   gainAt,
@@ -11,6 +13,7 @@ import {
   rightText,
   strikePrice,
   swapOf,
+  usePrompt,
   writerText,
   type OptionForm,
   type Swap,
@@ -127,12 +130,28 @@ describe('the sentences', () => {
     expect(holderText(bought, put, token, EXPIRY)).toMatch(/^The time is over/);
   });
 
+  it('name the BCH that dollars sit on', () => {
+    const satoshisOf = (assets: { satoshis: string }) => `${formatAmount(BigInt(assets.satoshis), 8)} BCH`;
+    expect(carrierText(put)).toContain(satoshisOf(assetsOf(put, token).collateral));
+    expect(carrierText(call)).toContain(satoshisOf(assetsOf(call, token).strike));
+    // Only the holder of a right to buy pays for it when they use it.
+    expect(holderText(recordOf(call, 'bought'), call, token, 0)).toContain(carrierText(call));
+    expect(usePrompt(call, token)).toBe(`Use your option: buy 0.01 BCH for 4.20 TEST-USD. ${carrierText(call)}`);
+    expect(holderText(recordOf(put, 'bought'), put, token, 0)).not.toContain('sit on');
+    expect(usePrompt(put, token)).toBe('Use your option: sell 0.01 BCH for 3.80 TEST-USD.');
+  });
+
+  it('say before the buyer pays that nobody acts for them', () => {
+    const prompt = buyPrompt(recordOf(put).terms, put, token);
+    expect(prompt).toMatch(/^Pay 0\.0001 BCH for the right to sell 0\.01 BCH for 3\.80 TEST-USD until .*\. Nobody uses it for you\./);
+  });
+
   it('tell the writer what is locked and what comes for it', () => {
     const text = (swap: Swap, status: OptionRecord['status'], now = 0) => writerText(recordOf(swap, status), swap, token, now);
     expect(text(put, 'open', END - 1)).toMatch(/^On offer until .* you get 0\.0001 BCH at once/);
     expect(text(put, 'open', END)).toContain('Your 3.80 TEST-USD come back');
     expect(text(call, 'bought', EXPIRY - 1)).toMatch(/may take your 0\.01 BCH and pay you 4\.20 TEST-USD/);
-    expect(text(call, 'bought', EXPIRY)).toContain('Your 0.01 BCH come back');
+    expect(text(call, 'bought', EXPIRY)).toMatch(/can still take them and pay you 4\.20 TEST-USD\. Your 0\.01 BCH come back/);
     expect(text(put, 'exercised')).toBe('The buyer used it: you got 0.01 BCH for your 3.80 TEST-USD.');
     expect(text(call, 'expired')).toContain('you keep the 0.0001 BCH');
   });

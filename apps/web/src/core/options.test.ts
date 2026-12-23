@@ -104,15 +104,16 @@ function prepare(draft: Draft): Prepared {
   return { transaction, sourceOutputs: request.sourceOutputs };
 }
 
-/** Signs what the draft asks for the way wallets do, after an optional change to the transaction. */
-function sign(draft: Draft, change?: (prepared: Prepared) => void, signer?: typeof writer): Prepared {
+/** Signs what the draft asks for the way wallets do, after an optional change that may name more inputs to sign. */
+function sign(draft: Draft, change?: (prepared: Prepared) => Draft['signers'] | void, signer?: typeof writer): Prepared {
   const prepared = prepare(draft);
   const outpoint = (index: number) => {
     const { outpointTransactionHash, outpointIndex } = prepared.sourceOutputs[index];
     return `${binToHex(outpointTransactionHash)}:${outpointIndex}`;
   };
-  const signers = draft.signers.map(([index, publicKey]) => ({ coin: outpoint(index), publicKey }));
-  change?.(prepared);
+  const named = ([index, publicKey]: [number, string]) => ({ coin: outpoint(index), publicKey });
+  const signers = draft.signers.map(named);
+  signers.push(...(change?.(prepared) ?? []).map(named));
   const { transaction, sourceOutputs } = prepared;
   const inputs = [...transaction.inputs];
   for (const { coin: signed, publicKey } of signers) {
@@ -199,6 +200,14 @@ const secondInput = (prepared: Prepared) => {
   const swap = <T>([first, second, ...rest]: T[]) => [second, first, ...rest];
   prepared.transaction = { ...prepared.transaction, inputs: swap(prepared.transaction.inputs) };
   prepared.sourceOutputs = swap(prepared.sourceOutputs);
+};
+
+/** Adds a second coin of the same option next to the first, and nothing that would pay for it. */
+const twin = (prepared: Prepared) => {
+  const outpointTransactionHash = new Uint8Array(32).fill(0xee);
+  const double = <T>([first, ...rest]: T[]) => [first, { ...first, outpointTransactionHash }, ...rest];
+  prepared.transaction = { ...prepared.transaction, inputs: double(prepared.transaction.inputs) };
+  prepared.sourceOutputs = double(prepared.sourceOutputs);
 };
 
 describe.each(kinds)('a $name without an oracle', (kind) => {
@@ -307,6 +316,22 @@ describe.each(kinds)('a $name without an oracle', (kind) => {
       prepared.transaction.inputs[0] = { ...prepared.transaction.inputs[0], unlockingBytecode: hexToBin(unlocking) };
     });
     expect(run(bought)).toBe('already bought');
+  });
+
+  it('needs a payment of its own, also next to an equal one', () => {
+    const both = (draft: Draft, signers: Draft['signers'] = []) => {
+      const prepared = sign(draft, (doubled) => {
+        twin(doubled);
+        return signers;
+      });
+      return [0, 1].map((index) => run(prepared, optionArtifact, index));
+    };
+    expect(both(exerciseOf(terms, option), [[1, buyer.publicKey]])).toEqual(['ok', 'option input index']);
+    const unsold = core('reclaimOption', { terms, coin: offer });
+    const unused = core('reclaimOption', { terms, coin: option, holder: buyer.publicKey });
+    for (const reclaim of [unsold, unused]) expect(both(reclaim)).toEqual(['ok', 'option input index']);
+    // A purchase wants a coin of the buyer where the second one is.
+    expect(both(takeOf(terms, offer))).toEqual(['buyer coin', 'option input index']);
   });
 
   it('goes home after its end, and not before', () => {

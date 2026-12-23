@@ -66,7 +66,7 @@ What the contract fixes:
 - After the end anybody can send the coins back to the writer, and to nobody else. The writer keeps the premium.
 - No price enters the contract, so there is nothing to liquidate and no price to get wrong.
 - The holder decides. The contract does not swap by itself, so a holder who forgets loses the right.
-- A script can say "not before" but not "not after". The holder can still swap after the end until the coins have gone back to the writer. The server sends them back as soon as the end has passed.
+- A script can say "not before" but not "not after". The holder can still swap after the end until the coins have gone back to the writer. The network measures time about an hour late, so the server can send them back an hour or more after the end.
 - The dollars are tokens. If their issuer fails, the contract still swaps, but for tokens that are worth less.
 
 ### Try contract 2 on chipnet

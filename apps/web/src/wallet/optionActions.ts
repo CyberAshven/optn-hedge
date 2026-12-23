@@ -1,6 +1,6 @@
 import { api, type OptionRecord } from '../api';
 import { loadCore, type DollarToken, type Draft, type Holding, type Network, type OwnedCoin } from '../core/core';
-import { assetsOf, bchText, dollarText, rightText, sidesText, timeText, type ReadForm, type Swap } from '../options';
+import { assetsOf, buyPrompt, dollarText, sidesText, timeText, usePrompt, type ReadForm, type Swap } from '../options';
 import type { HdPathName, WizardConnectWallet } from './wizardConnect';
 
 /**
@@ -79,7 +79,7 @@ export async function buyOption(
 ): Promise<OptionRecord> {
   const [core, coins] = await Promise.all([loadCore(), walletCoins(wallet)]);
   const { terms, coin } = option;
-  const prompt = `Pay ${bchText(BigInt(terms.premiumSatoshis))} for the right to ${rightText(swap, token)} until ${timeText(terms.expiry)}`;
+  const prompt = buyPrompt(terms, swap, token);
   return spend(wallet, option, core('takeOption', { terms, coin, wallet: coins, prompt }));
 }
 
@@ -92,7 +92,7 @@ export async function exerciseOption(
   const [core, coins] = await Promise.all([loadCore(), walletCoins(wallet)]);
   const { terms, coin, holderPubkey: holder } = option;
   if (!holder) throw new Error('Nobody has bought this option.');
-  const prompt = `Use your option: ${rightText(swap, token)}`;
+  const prompt = usePrompt(swap, token);
   return spend(wallet, option, core('exerciseOption', { terms, holder, coin, wallet: coins, prompt }));
 }
 

@@ -24,7 +24,7 @@ The contract is [contracts/option.cash](../contracts/option.cash). Everything ne
 - **A script can say "not before" but not "not after".** An offer can still be bought after its end, and an option still be used after its end, until somebody has sent the coins home. The server does that as soon as the network allows it.
 - **The network is about an hour behind.** It measures time as the median of the last 11 blocks. Coins go home an hour or more after the end.
 - **The dollars are tokens.** If their issuer fails, the contract still swaps, but for tokens that are worth less.
-- **The script does not say what the collateral is**, only that all of it moves on. A buyer has to look at the coin. The page and `build_take` do.
+- **The script does not say what the collateral is**, only that all of it moves on. A buyer has to look at the coin. The page does. `build_take` only checks that the coin fits the kind of option, so whoever calls it compares the token and the amount with what they agreed to.
 
 ## Limits of this version
 
@@ -74,13 +74,15 @@ The list of dollar tokens is part of the code of the page and the server ([crate
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/api/v1/options?status=&publicKeys=&limit=` | Options, newest first. By default those on offer; with `publicKeys` (separated by commas) all that one of these keys wrote or bought |
+| GET | `/api/v1/options?status=&publicKeys=&limit=` | Options, newest first. By default those on offer that have not ended; with `publicKeys` (separated by commas) all that one of these keys wrote or bought |
 | GET | `/api/v1/options/:id` | One option. The id is the coin of the offer, `txid:vout`, and stays the same when it is bought |
 | POST | `/api/v1/options` | List offers: `{ "transactionHex" }` to broadcast, or `{ "txid" }` of a transaction that is already on the network |
 | POST | `/api/v1/options/:id/submit` | Broadcast a signed purchase, use or cancel: `{ "signedTransactionHex" }` |
 | POST | `/api/v1/chain/utxos` | Coins of `{ "addresses", "tokens": true }`, with those that carry fungible tokens |
 | POST | `/api/v1/test-dollars` | Broadcast a claim of test dollars, on chipnet only: `{ "signedTransactionHex" }` |
 
-The status is `open`, `bought`, `exercised`, `expired`, `cancelled`, `refunded` (nobody bought it) or `dropped` (its transaction never got into a block). The WebSocket sends `{ "type": "option_updated", "option" }` on every change.
+A list has at most 2,000 options. When there are more, those that one of the `publicKeys` has bought stay, and after them the largest, with room for both kinds. So filling the book never hides an option from whoever bought it, and pushing out an offer takes a thousand others that each lock more.
+
+The status is `open`, `bought`, `exercised`, `expired`, `cancelled`, `refunded` (nobody bought it) or `dropped` (the network does not show its transaction, or did not answer when it was sent; it is `open` again if it turns up). The WebSocket sends `{ "type": "option_updated", "option" }` on every change.
 
 The server never builds a transaction for anybody. The page builds each one itself with `optn-core` as WebAssembly ([crates/optn-wasm](../crates/optn-wasm)), from the terms it shows. If a server lies about an option, the network refuses the transaction and nobody loses a coin.

@@ -119,6 +119,25 @@ export function sidesText({ kind, satoshis, dollars }: Swap, token: DollarToken)
   return kind === 'put' ? { locked: tokens, paid: coins } : { locked: coins, paid: tokens };
 }
 
+/** Dollars sit on a coin with a little BCH of its own, which goes where they go. */
+export const carrierText = ({ kind }: Swap): string =>
+  kind === 'put'
+    ? `The dollars of each option sit on ${bchText(BigInt(LOCKED_TOKEN_SATOSHIS))} of yours, which go where the dollars go.`
+    : `The dollars need ${bchText(BigInt(PAID_TOKEN_SATOSHIS))} to sit on, which you pay as well.`;
+
+/** What a holder pays besides the price: only dollars need something to sit on. */
+const besides = (swap: Swap): string => (swap.kind === 'call' ? ` ${carrierText(swap)}` : '');
+
+/** What a buyer has to know before they pay. */
+export const BUYER_DUTY = 'Nobody uses it for you. If you do nothing until then, the right and the premium are gone.';
+
+/** What the wallet shows before the holder of a right signs for it. */
+export const buyPrompt = ({ premiumSatoshis, expiry }: OptionRecord['terms'], swap: Swap, token: DollarToken): string =>
+  `Pay ${bchText(BigInt(premiumSatoshis))} for the right to ${rightText(swap, token)} until ${timeText(expiry)}. ${BUYER_DUTY}`;
+
+export const usePrompt = (swap: Swap, token: DollarToken): string =>
+  `Use your option: ${rightText(swap, token)}.${besides(swap)}`;
+
 /** How much better than the market the holder does by using the option at this price of one BCH, in dollars. */
 export function gainAt({ kind, satoshis, dollars }: Swap, token: DollarToken, price: number): number {
   const difference = Number(dollars) / 10 ** token.decimals - (Number(satoshis) / 1e8) * price;
@@ -139,7 +158,7 @@ export function writerText(option: OptionRecord, swap: Swap, token: DollarToken,
     case 'bought':
       return now < expiry
         ? `Sold, and the ${premium} are yours. Until ${timeText(expiry)} the buyer may take your ${locked} and pay you ${paid}.`
-        : `The time is over. ${comesBack}`;
+        : `The time is over, but until your ${locked} are back the buyer can still take them and pay you ${paid}. ${comesBack}`;
     case 'exercised':
       return `The buyer used it: you got ${paid} for your ${locked}.`;
     case 'expired':
@@ -149,7 +168,7 @@ export function writerText(option: OptionRecord, swap: Swap, token: DollarToken,
     case 'cancelled':
       return `You took it back, with your ${locked}.`;
     case 'dropped':
-      return 'The network lost this offer before it was in a block. Nothing is locked.';
+      return 'The network does not show this offer, so nothing is locked. If it turns up after all, it is on offer again.';
   }
 }
 
@@ -160,7 +179,7 @@ export function holderText(option: OptionRecord, swap: Swap, token: DollarToken,
   switch (option.status) {
     case 'bought':
       return now < expiry
-        ? `You may ${right} until ${timeText(expiry)}. Nobody does it for you, and afterwards the right is gone.`
+        ? `You may ${right} until ${timeText(expiry)}. Nobody does it for you, and afterwards the right is gone.${besides(swap)}`
         : `The time is over. It can still work until the writer has the coins back, which can happen at any moment.`;
     case 'exercised':
       return `You used it: ${right}.`;
