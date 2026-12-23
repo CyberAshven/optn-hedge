@@ -292,7 +292,7 @@ impl App {
         offers.iter().map(|stored| stored.offer.clone()).collect()
     }
 
-    fn can_be_taken_now(&self, stored: &StoredOffer) -> bool {
+    pub fn can_be_taken_now(&self, stored: &StoredOffer) -> bool {
         let terms = &stored.offer.terms;
         let in_range = |tick: PriceTick| {
             (terms.min_start_price..=terms.max_start_price).contains(&tick.price_value)

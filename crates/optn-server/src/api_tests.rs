@@ -224,6 +224,7 @@ async fn without_the_chain_the_routes_that_need_it_say_so() {
     let app = App::with(config, store, None, http, Arc::new(crate::app::now_ms)).unwrap();
     let api = Api(serve(&Arc::new(app)).await);
     for path in [
+        "/market",
         "/series",
         "/orders",
         "/batches",
@@ -405,6 +406,12 @@ async fn an_auction_order_from_the_book_to_a_batch() {
         series["shortLevels"],
         json!([{"premiumBps": 20, "lots": 10}])
     );
+    // Whoever takes the first of them buys BCH, and whoever takes the second one sells it.
+    let market = api.get("/api/v1/market").await.json();
+    let mut hedges = market["hedges"].as_array().unwrap().iter();
+    let hedge = hedges.find(|hedge| hedge["seriesId"] == SERIES).unwrap();
+    let prices = ["buy", "sell"].map(|side| hedge[side]["price"].as_f64().unwrap());
+    assert_eq!(prices, [399.21, 399.2]);
 
     world.next_price(40_000);
     world.app.run_due_batches().await;
@@ -539,6 +546,12 @@ async fn an_option_is_offered_bought_and_used() {
         let event = page.event().await;
         assert_eq!(event, json!({"type": "option_updated", "option": expected}));
     }
+    let market = api.get("/api/v1/market").await.json();
+    let buy = &market["options"][0]["buy"];
+    assert_eq!(
+        (&buy["price"], &buy["satoshis"]),
+        (&json!(600.91), &json!("200000000"))
+    );
 
     let record = |answer: &Answer| serde_json::from_value(answer.json()["options"][0].clone());
     let submit = format!("{options}/submit");
@@ -549,6 +562,10 @@ async fn an_option_is_offered_bought_and_used() {
     let bought: crate::records::OptionRecord = record(&bought).unwrap();
     assert_eq!(bought.holder_pubkey, Some(holder.public_key()));
     assert_eq!(page.event().await["option"]["status"], "bought");
+    let market = api.get("/api/v1/market").await.json();
+    let last = json!({"kind": "call", "price": 600.91, "atMs": world.now()});
+    assert_eq!(market["options"][0]["last"], last);
+    assert_eq!(market["options"][0]["buy"]["satoshis"], "100000000");
     assert_eq!(api.post(&submit, signed).await.status, 400);
     let mine = format!(
         "{options}?publicKeys={},x&status=bought",
