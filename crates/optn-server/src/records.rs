@@ -5,6 +5,7 @@ use optn_core::draft::Holding;
 use optn_core::number;
 use optn_core::offer_series::OnchainOffer;
 use optn_core::option::{OptionKind, OptionTerms};
+use optn_core::tx::Assets;
 use optn_core::types::{Mode, Side};
 use optn_match::{BatchInput, BatchResult, Order};
 use serde::{Deserialize, Serialize};
@@ -215,7 +216,9 @@ pub enum OptionStatus {
     Open,
     Bought,
     Exercised,
-    /// Not used in time, and the collateral went home.
+    /// After its end, somebody delivered the strike for the holder and paid them.
+    Settled,
+    /// Neither used nor settled, and the collateral went home.
     Expired,
     /// Taken back by the writer before anybody bought it.
     Cancelled,
@@ -231,6 +234,7 @@ impl OptionStatus {
             OptionStatus::Open => "open",
             OptionStatus::Bought => "bought",
             OptionStatus::Exercised => "exercised",
+            OptionStatus::Settled => "settled",
             OptionStatus::Expired => "expired",
             OptionStatus::Cancelled => "cancelled",
             OptionStatus::Refunded => "refunded",
@@ -243,6 +247,7 @@ impl OptionStatus {
         match self {
             OptionStatus::Open | OptionStatus::Bought | OptionStatus::Dropped => false,
             OptionStatus::Exercised
+            | OptionStatus::Settled
             | OptionStatus::Expired
             | OptionStatus::Cancelled
             | OptionStatus::Refunded => true,
@@ -268,6 +273,9 @@ pub struct OptionRecord {
     pub bought_txid: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed_txid: Option<String>,
+    /// What the holder got when it was settled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payout: Option<Assets>,
     pub created_at_ms: i64,
 }
 

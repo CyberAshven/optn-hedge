@@ -5,7 +5,8 @@ use crate::config::Config;
 use crate::http::Http;
 use crate::store::Store;
 use crate::testing::{
-    dollars, funding_of, option_collateral, payment_of, TempDir, Trader, World, COIN, SERIES, WEEK,
+    dollars, funding_of, option_coins, option_collateral, payment_of, TempDir, Trader, World, COIN,
+    SERIES, WEEK,
 };
 use optn_core::draft::{Holding, WalletCoin};
 use optn_core::option::{build_exercise, OptionKind};
@@ -225,6 +226,7 @@ async fn without_the_chain_the_routes_that_need_it_say_so() {
         "/onchain-offers/x",
         "/options",
         "/options/x",
+        "/chain/tip",
     ] {
         let answer = api.get(&format!("/api/v1{path}")).await;
         assert_eq!(answer.status, 503, "{path}");
@@ -533,9 +535,9 @@ async fn an_option_is_offered_bought_and_used() {
         assert_eq!(event, json!({"type": "option_updated", "option": expected}));
     }
 
-    let record = |answer: &Answer| serde_json::from_value(answer.json()["option"].clone());
-    let submit = format!("{options}/{id}/submit");
-    let option = world.app.store.option(id).unwrap().option.clone();
+    let record = |answer: &Answer| serde_json::from_value(answer.json()["options"][0].clone());
+    let submit = format!("{options}/submit");
+    let option = [world.app.store.option(id).unwrap().option.clone()];
     let signed = json!({"signedTransactionHex": world.sign_option_take(holder, &option)});
     let bought = api.post(&submit, signed.clone()).await;
     assert_eq!(bought.status, 200, "{}", bought.body);
@@ -552,13 +554,27 @@ async fn an_option_is_offered_bought_and_used() {
     assert_eq!(nobody["options"], json!([]));
     assert_eq!(api.get(&format!("{options}?status=none")).await.status, 400);
 
+    // Whoever settles options asks which ones have ended, by the clock of the network.
+    let ended = format!("{options}?status=bought&ended=true");
+    assert_eq!(api.get(&ended).await.json()["options"], json!([]));
+    let tip = world.chain.ledger().tip;
+    let clock = json!({"height": tip.height, "medianTimePast": tip.median_time_past});
+    assert_eq!(api.get("/api/v1/chain/tip").await.json(), clock);
+    world.chain.ledger().offline = true;
+    assert_eq!(api.get("/api/v1/chain/tip").await.status, 502);
+    world.chain.ledger().offline = false;
+    let before = world.now();
+    world.set_clock(terms.expiry * 1_000);
+    assert_eq!(api.get(&ended).await.json()["options"], json!([bought]));
+    world.set_clock(before);
+
     let wallet = coins_of(&api, holder).await;
     let key = holder.public_key();
-    let exercise = build_exercise(&bought.terms, &key, &bought.coin, &wallet).unwrap();
+    let exercise = build_exercise(&option_coins(&[bought]), &key, &wallet).unwrap();
     let signed = json!({"signedTransactionHex": holder.sign_draft(exercise)});
     let used = api.post(&submit, signed).await;
     assert_eq!(
-        used.json()["option"]["status"],
+        used.json()["options"][0]["status"],
         "exercised",
         "{}",
         used.body

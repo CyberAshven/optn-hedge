@@ -17,7 +17,9 @@ use optn_core::crypto::{hash160, sha256, Key};
 use optn_core::draft::{Draft, Holding, WalletCoin, TOKEN_OUTPUT_SATOSHIS};
 use optn_core::funding::is_p2pkh;
 use optn_core::offer_series::{OnchainOffer, PrepareOfferRequest};
-use optn_core::option::{build_offers, build_take, OptionKind, OptionTerms, PUT_SATOSHIS};
+use optn_core::option::{
+    build_offers, build_take, OptionCoin, OptionKind, OptionTerms, PUT_SATOSHIS,
+};
 use optn_core::oracle::{parse_price_message, SignedPrice};
 use optn_core::script::{p2sh32_locking_bytecode, read_pushes};
 use optn_core::series::funding_inputs_signing_digest;
@@ -411,6 +413,15 @@ pub fn option_collateral(kind: OptionKind) -> Assets {
     }
 }
 
+/// Options the way the core wants to know them.
+pub fn option_coins(options: &[OptionRecord]) -> Vec<OptionCoin> {
+    let coins = options.iter().map(|option| OptionCoin {
+        terms: option.terms.clone(),
+        coin: option.coin.clone(),
+    });
+    coins.collect()
+}
+
 /// So many of the dollars options are struck in, on a coin of their own.
 pub fn dollars(amount: i64) -> Assets {
     let category = dollar_tokens(NETWORK)[0].category.to_string();
@@ -575,10 +586,10 @@ impl World {
         self.app.submit_options(request).await.unwrap()
     }
 
-    /// What the wallet of `buyer` signs to buy an option, with a new coin to pay for it.
-    pub fn sign_option_take(&self, buyer: &Trader, option: &OptionRecord) -> String {
+    /// What the wallet of `buyer` signs to buy options, with a new coin to pay for them.
+    pub fn sign_option_take(&self, buyer: &Trader, options: &[OptionRecord]) -> String {
         self.fund(buyer, 100_000_000);
-        let draft = build_take(&option.terms, &option.coin, &self.wallet(buyer));
+        let draft = build_take(&option_coins(options), &self.wallet(buyer));
         buyer.sign_draft(draft.unwrap())
     }
 

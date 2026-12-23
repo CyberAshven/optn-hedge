@@ -296,18 +296,24 @@ pub fn decode_announcement(locking_bytecode: &[u8]) -> Option<OptionTerms> {
     (terms.announcement().ok()? == locking_bytecode).then_some(terms)
 }
 
-/// What the input that spent an offer or an option did.
+/// What an input does to an offer or an option. An error for every other input.
 pub fn decode_spend(unlocking_bytecode: &[u8]) -> Result<OptionSpend> {
     let pushes = read_pushes(unlocking_bytecode)
         .map_err(|_| Error::new("The option's input is not push-only."))?;
-    match pushes.as_slice() {
-        [buyer, selector, _] if selector.is_empty() => Ok(OptionSpend::Take {
+    let Some((script, arguments)) = pushes.split_last() else {
+        bail!("The input is empty.");
+    };
+    if !script.ends_with(&code(OPTION_CODE_HEX)) {
+        bail!("The input does not spend an option.");
+    }
+    match arguments {
+        [buyer, selector] if selector.is_empty() => Ok(OptionSpend::Take {
             buyer_pubkey: hex::encode(buyer),
         }),
-        [_, selector, _] if selector.as_slice() == [1] => Ok(OptionSpend::Cancel),
-        [_, selector, _] if selector.as_slice() == [2] => Ok(OptionSpend::Exercise),
-        [selector, _] if selector.as_slice() == [3] => Ok(OptionSpend::Reclaim),
-        [selector, _] if selector.as_slice() == [4] => Ok(OptionSpend::Settle),
+        [_, selector] if selector.as_slice() == [1] => Ok(OptionSpend::Cancel),
+        [_, selector] if selector.as_slice() == [2] => Ok(OptionSpend::Exercise),
+        [selector] if selector.as_slice() == [3] => Ok(OptionSpend::Reclaim),
+        [selector] if selector.as_slice() == [4] => Ok(OptionSpend::Settle),
         _ => bail!("Unknown option spend."),
     }
 }
@@ -1078,9 +1084,24 @@ mod tests {
                 assert_ne!(transaction.inputs[0].sequence, SEQUENCE_FINAL);
             }
         }
-        assert!(decode_spend(&[]).is_err());
-        assert!(decode_spend(&[0x55, 0x51]).is_err());
-        assert!(decode_spend(&[0x51, 0x76]).is_err());
+    }
+
+    #[test]
+    fn only_inputs_of_the_option_script_are_its_spends() {
+        let (terms, _) = call();
+        let known = terms.unlocking(None, 3, None).unwrap();
+        assert_eq!(decode_spend(&known), Ok(OptionSpend::Reclaim));
+        for wrong in [
+            terms.unlocking(None, 5, None).unwrap(),
+            terms.unlocking(None, 3, Some(&[7])).unwrap(),
+            terms.unlocking(None, 0, None).unwrap(),
+            // Another script, a signature with its key, and nothing at all.
+            vec![0x53, 0x51],
+            [vec![65; 66], vec![33; 34]].concat(),
+            Vec::new(),
+        ] {
+            assert!(decode_spend(&wrong).is_err());
+        }
     }
 
     #[test]

@@ -132,6 +132,7 @@ pub fn router(app: Arc<App>) -> Router {
         )
         .route("/contracts/{address}/mutual-close", post(mutual_close))
         .route("/chain/utxos", post(utxos))
+        .route("/chain/tip", get(tip))
         .route("/series", get(series))
         .route("/series/{id}/required-funds", get(funds_required))
         .route("/orders", get(orders).post(submit_order))
@@ -145,7 +146,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/onchain-offers/{id}/submit", post(submit_spend))
         .route("/options", get(options).post(submit_options))
         .route("/options/{id}", get(option))
-        .route("/options/{id}/submit", post(submit_option_spend))
+        .route("/options/submit", post(submit_option_spends))
         .route("/test-dollars", post(claim_test_dollars))
         .route_layer(from_fn_with_state(app.clone(), needs_chain));
     let api = Router::new()
@@ -467,6 +468,13 @@ struct UtxosRequest {
     tokens: bool,
 }
 
+/// The height of the chain and its clock, which is what locktimes are compared with.
+async fn tip(State(app): Server) -> Reply {
+    let tip = app.chain()?.tip().await;
+    let tip = tip.map_err(|error| Refusal(StatusCode::BAD_GATEWAY, error.into()))?;
+    ok(json!({"height": tip.height, "medianTimePast": tip.median_time_past}))
+}
+
 /// Coins of a wallet that can pay for something here: those without a token, unless the caller asks for more.
 async fn utxos(State(app): Server, Body(request): Body<UtxosRequest>) -> Reply {
     let addresses = &request.addresses;
@@ -681,13 +689,11 @@ async fn submit_options(State(app): Server, Body(request): Body<SubmitOfferReque
     send(StatusCode::CREATED, json!({"options": options}))
 }
 
-async fn submit_option_spend(
-    State(app): Server,
-    Path(id): Path<String>,
-    Body(request): Body<SubmitSpend>,
-) -> Reply {
-    let signed = &request.signed_transaction_hex;
-    ok(json!({"option": app.submit_option_spend(&id, signed).await?}))
+async fn submit_option_spends(State(app): Server, Body(request): Body<SubmitSpend>) -> Reply {
+    let options = app
+        .submit_option_spends(&request.signed_transaction_hex)
+        .await?;
+    ok(json!({"options": options}))
 }
 
 async fn claim_test_dollars(State(app): Server, Body(request): Body<SubmitSpend>) -> Reply {
