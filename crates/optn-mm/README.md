@@ -1,13 +1,13 @@
 # optn-mm
 
-Reference market maker for OPTN Hedge. It keeps one short and one long order open in each configured series, priced `mid ± half_spread` basis points, each backed by one of its own coins. When an order is matched it commits that coin to the contract's funding and signs its inputs, so its fills fund without a person. It also takes on-chain offers whose premium is at least as good as its own quote. It is an ordinary trader with its own key: it never holds anyone else's funds.
+Reference market maker for OPTN Hedge. It keeps one short and one long order open in each configured series, priced `mid ± half_spread` basis points, each backed by one of its own coins. When an order is matched it commits that coin to the contract's funding and signs its inputs, so its fills fund without a person. It also takes on-chain offers whose premium is at least as good as its own quote, and pays out options that have ended, so that a holder has nothing to do. It is an ordinary trader with its own key: it never holds anyone else's funds.
 
 ```bash
 cargo build --release --locked -p optn-mm
 export MM_WIF_FILE=/path/to/mm-wallet.json   # bare WIF, or JSON with a "wif" field
 export OPTN_API_URL=http://127.0.0.1:8080    # http:// only: run it next to the server
 optn-mm address    # funding address and public key
-optn-mm once       # one funding pass and one quote pass
+optn-mm once       # one pass of everything
 optn-mm run        # loop
 ```
 
@@ -20,12 +20,15 @@ optn-mm run        # loop
 | `MM_HALF_SPREAD_BPS` | `25` | Distance of each quote from mid; the bot earns this on each fill |
 | `MM_TAKE_LOTS` | `MM_LOTS` | Most lots to take from one on-chain offer; `0` takes none |
 | `MM_MAX_FEE_BPS` | `100` | Largest settlement fee the bot accepts in a prepared take |
+| `MM_SETTLE_MARGIN_BPS` | `50` | What settling an ended option has to earn, as a part of its strike; `none` settles none |
 | `MM_POLL_SECONDS` | `5` | Funding check interval (must be well under the server's signing window) |
 | `MM_REQUOTE_SECONDS` | `30` | Quote refresh interval |
 
 Coins: each open quote reserves one coin that covers the order (`/api/v1/series/:id/required-funds`), so fund the bot with several coins rather than one large one. A partly filled order is cancelled and re-quoted with a fresh coin. Add the bot's IP to `RATE_LIMIT_EXEMPT_IPS` on the server.
 
 On-chain offers: the server prepares the transaction, and the bot builds the same transaction itself (`optn-core`, `src/checks.rs`). It signs only when the two are identical, the offer really has the terms of its series (oracle key, lot size, liquidation prices, duration), the start price was signed in the last 5 minutes and is within 1% of the current one, and the cost is within `MM_MAX_FEE_BPS`. The covenant itself refuses a price the oracle did not sign.
+
+Ended options: when an option is over, anybody may do the swap for its holder and keep what is above the holder's share. That share starts at everything and falls to nothing within twelve hours ([`contracts/option.cash`](../../contracts/option.cash)). The bot settles as soon as it can afford the share, and pays the holder the whole gain at the current price, less its margin (`MM_SETTLE_MARGIN_BPS` of the strike) and 2,000 sats for its costs. An option that is worth nothing at the end is left alone. The price it goes by is the signed one of the dollar series, at its own risk: the contract knows no price. It pays from coins that no quote of it reserves, with BCH for puts and with dollar tokens for calls. On chipnet it fetches the test dollars itself. Anybody can run a second bot like it, and the faster and cheaper of the two settles.
 
 Matched orders: before the bot commits a coin or signs, it checks its own signature on the order the server matched, that the contract has the terms of the order's series, starts at a price the oracle signed that is within 1% of the current one, is no larger than the order and pays out to the bot's key, and that the funding transaction puts the exact amount into that contract and costs the bot no more than the order allows. If anything differs it signs nothing and says so in the log.
 

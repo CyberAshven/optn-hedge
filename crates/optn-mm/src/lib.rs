@@ -4,8 +4,9 @@
 //! series, priced `mid ± half_spread` basis points, each backed by one of its
 //! own coins. When an order is matched it commits that coin to the contract's
 //! funding and signs its inputs, so its fills fund without a human. It also
-//! takes on-chain offers that are at least as good as its own quotes. It holds
-//! no one else's funds: it is just another trader with a key.
+//! takes on-chain offers that are at least as good as its own quotes, and pays
+//! out options that have ended (see [`keeper`]). It holds no one else's funds: it
+//! is just another trader with a key.
 //!
 //! The server only prepares transactions. The bot signs one when the checks of
 //! [`optn_core::checks`] say it is what the bot itself ordered.
@@ -17,8 +18,9 @@
 //! taker who crosses either quote.
 
 pub mod http;
+pub mod keeper;
 
-use optn_core::address::p2pkh_address;
+use optn_core::address::{p2pkh_address, Network};
 use optn_core::checks::{
     check_matched_contract, check_prepared_funding, check_prepared_take, take_cost_limit, OwnCoins,
     OwnOrder, TakeCheck,
@@ -169,7 +171,9 @@ pub struct Config {
     pub take_lots: u32,
     /// Highest settlement fee accepted when taking as the short side.
     pub max_fee_bps: u32,
-    pub address_prefix: String,
+    /// What settling an ended option has to earn, as a part of its strike. `None` settles none.
+    pub settle_margin_bps: Option<u32>,
+    pub network: Network,
 }
 
 pub struct Bot {
@@ -186,7 +190,7 @@ fn read<T: DeserializeOwned>(value: &Value, what: &str) -> Result<T, String> {
 
 impl Bot {
     pub fn new(api: http::Endpoint, key: Key, config: Config) -> Bot {
-        let address = p2pkh_address(&config.address_prefix, &hash160(&key.public_key));
+        let address = p2pkh_address(config.network.prefix(), &hash160(&key.public_key));
         Bot {
             api,
             key,

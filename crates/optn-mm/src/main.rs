@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! optn-mm address     print the bot's funding address and public key
-//! optn-mm once        one funding pass and one quote pass, then exit
+//! optn-mm once        one pass of everything, then exit
 //! optn-mm run         loop forever (default)
 //! ```
 //!
@@ -16,11 +16,14 @@
 //! - `MM_HALF_SPREAD_BPS`  distance of each quote from mid (default 25)
 //! - `MM_TAKE_LOTS`        most lots to take from one on-chain offer, 0 = none (default `MM_LOTS`)
 //! - `MM_MAX_FEE_BPS`      highest settlement fee accepted when taking short (default 100)
+//! - `MM_SETTLE_MARGIN_BPS` what settling an ended option has to earn, in bps of its strike, or `none` (default 50)
 //! - `MM_POLL_SECONDS`     funding check interval (default 5)
 //! - `MM_REQUOTE_SECONDS`  quote refresh interval (default 30)
 
+use optn_core::address::Network;
 use optn_core::crypto::Key;
 use optn_mm::http::Endpoint;
+use optn_mm::keeper::dollar_oracle;
 use optn_mm::{Bot, Config};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -69,10 +72,9 @@ fn print_log(lines: Result<Vec<String>, String>) {
 
 fn run() -> Result<(), String> {
     let command = std::env::args().nth(1).unwrap_or_else(|| "run".to_string());
-    let network = env_or("MM_NETWORK", "chipnet");
-    let address_prefix = match network.as_str() {
-        "mainnet" => "bitcoincash",
-        "chipnet" | "testnet" => "bchtest",
+    let network = match env_or("MM_NETWORK", "chipnet").as_str() {
+        "mainnet" => Network::Mainnet,
+        "chipnet" | "testnet" => Network::Chipnet,
         other => {
             return Err(format!(
                 "MM_NETWORK must be mainnet or chipnet, not {other}"
@@ -91,7 +93,11 @@ fn run() -> Result<(), String> {
         half_spread_bps: env_num("MM_HALF_SPREAD_BPS", 25i32)?,
         take_lots: env_num("MM_TAKE_LOTS", lots)?,
         max_fee_bps: env_num("MM_MAX_FEE_BPS", 100u32)?,
-        address_prefix: address_prefix.to_string(),
+        settle_margin_bps: match env_or("MM_SETTLE_MARGIN_BPS", "50").as_str() {
+            "none" => None,
+            _ => Some(env_num("MM_SETTLE_MARGIN_BPS", 50u32)?),
+        },
+        network,
     };
     if config.lots == 0 || config.half_spread_bps < 0 {
         return Err("MM_LOTS must be at least 1 and MM_HALF_SPREAD_BPS not negative".into());
@@ -99,6 +105,7 @@ fn run() -> Result<(), String> {
     let api = Endpoint::parse(&env_or("OPTN_API_URL", "http://127.0.0.1:8080"))
         .map_err(|e| e.to_string())?;
     let mut bot = Bot::new(api, load_key()?, config);
+    let dollar = dollar_oracle();
 
     match command.as_str() {
         "address" => {
@@ -110,6 +117,7 @@ fn run() -> Result<(), String> {
             print_log(bot.handle_funding(now_ms() / 1000));
             print_log(bot.refresh_quotes(now_ms()));
             print_log(bot.take_offers(now_ms() / 1000));
+            print_log(bot.settle_options(&dollar, now_ms() / 1000));
             Ok(())
         }
         "run" => {
@@ -125,6 +133,7 @@ fn run() -> Result<(), String> {
                 if last_quote.is_none_or(|t| t.elapsed() >= requote) {
                     print_log(bot.refresh_quotes(now_ms()));
                     print_log(bot.take_offers(now_ms() / 1000));
+                    print_log(bot.settle_options(&dollar, now_ms() / 1000));
                     last_quote = Some(Instant::now());
                 }
                 std::thread::sleep(poll);
