@@ -429,6 +429,7 @@ fn write_changes(
 mod tests {
     use super::*;
     use crate::testing::{TempDir, World, COIN, SERIES, WEEK};
+    use optn_core::option::OptionKind;
     use optn_core::types::Side;
     use serde_json::json;
 
@@ -471,25 +472,27 @@ mod tests {
     }
 
     #[test]
-    fn a_database_of_the_first_version_is_upgraded_in_place() {
-        let dir = TempDir::new();
-        let old = database_in(&dir);
-        old.execute_batch(SCHEMA[0]).unwrap();
-        old.execute_batch("PRAGMA user_version = 1").unwrap();
-        let insert = "INSERT INTO orders (id, body) VALUES ('a', ?1)";
-        old.execute(insert, [order_json("a")]).unwrap();
-        drop(old);
+    fn a_database_of_every_earlier_version_is_upgraded_in_place() {
+        for version in 1..SCHEMA_VERSION {
+            let dir = TempDir::new();
+            let old = database_in(&dir);
+            old.execute_batch(&SCHEMA[..version as usize].concat())
+                .unwrap();
+            old.pragma_update(None, "user_version", version).unwrap();
+            let insert = "INSERT INTO orders (id, body) VALUES ('a', ?1)";
+            old.execute(insert, [order_json("a")]).unwrap();
+            drop(old);
 
-        for _ in 0..2 {
-            let store = Store::open(dir.path()).unwrap();
-            assert_eq!(*store.order("a").unwrap(), order("a"));
-            assert!(store.offers().is_empty());
+            for _ in 0..2 {
+                let store = Store::open(dir.path()).unwrap();
+                assert_eq!(*store.order("a").unwrap(), order("a"));
+                assert!(store.offers().is_empty() && store.options().is_empty());
+            }
+            let upgraded: i64 = database_in(&dir)
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(upgraded, SCHEMA_VERSION);
         }
-        let version = "PRAGMA user_version";
-        let version: i64 = database_in(&dir)
-            .query_row(version, [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(version, SCHEMA_VERSION);
     }
 
     #[test]
@@ -571,6 +574,7 @@ mod tests {
         let maker = &world.short;
         let offer = world.offer_request(maker, Side::Short, 10, 20);
         world.post_offer(maker, offer).await;
+        world.offer_options(OptionKind::Put, 2).await;
 
         let before = &world.app.store;
         let after = Store::open(dir.path()).unwrap();
@@ -578,6 +582,7 @@ mod tests {
         assert_eq!(after.contracts(), before.contracts());
         assert_eq!(after.orders(), before.orders());
         assert_eq!(after.offers(), before.offers());
+        assert_eq!(after.options(), before.options());
         let batches = after.latest_batches(None, 99);
         assert_eq!(batches, before.latest_batches(None, 99));
         assert_eq!(after.series_states(), before.series_states());
@@ -588,9 +593,10 @@ mod tests {
             after.contracts().len(),
             after.orders().len(),
             after.offers().len(),
+            after.options().len(),
             reputations.len(),
         ];
-        assert_eq!(counts, [1, 2, 2, 1, 2]);
+        assert_eq!(counts, [1, 2, 2, 1, 2, 2]);
         assert!(!after.series_states().is_empty());
         assert_eq!(after.take_order_seq(), before.take_order_seq());
     }

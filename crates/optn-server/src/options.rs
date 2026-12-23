@@ -82,6 +82,12 @@ impl OptionRecord {
         Ok(next)
     }
 
+    /// The transactions that moved the collateral on, oldest first.
+    fn trail(&self) -> Vec<&String> {
+        let moves = [&self.bought_txid, &self.closed_txid];
+        moves.into_iter().flatten().collect()
+    }
+
     /// From when on anyone may send the collateral home.
     fn end(&self) -> Option<i64> {
         match self.status {
@@ -328,7 +334,7 @@ impl App {
         Ok(())
     }
 
-    async fn fate(&self, option: &OptionRecord, expected: [&Option<String>; 2]) -> Result<Fate> {
+    async fn fate(&self, option: &OptionRecord, expected: &[&String]) -> Result<Fate> {
         let (chain, script) = (self.chain()?, option.locking_bytecode()?);
         let outpoint = option.coin.outpoint();
         let coins = chain.utxos(&script).await?;
@@ -343,7 +349,7 @@ impl App {
         // Anybody can send something to this script, so the spend seen last
         // time comes first, and after it the newest.
         history.reverse();
-        history.sort_by_key(|item| !expected.contains(&&Some(item.txid.clone())));
+        history.sort_by_key(|item| !expected.contains(&&item.txid));
         for item in history {
             let transaction = chain.transaction(&item.txid).await?;
             let mut inputs = transaction.inputs.iter();
@@ -366,10 +372,10 @@ impl App {
     /// Where the chain says the collateral is now. `None` when it shows nothing of the option.
     async fn sight(&self, stored: &StoredOption) -> Result<Option<StoredOption>> {
         let mut seen = stored.as_confirmed()?;
-        let expected = [&stored.option.bought_txid, &stored.option.closed_txid];
+        let expected = stored.option.trail();
         let mut is_first = true;
         while !seen.option.status.is_over() {
-            match self.fate(&seen.option, expected).await? {
+            match self.fate(&seen.option, &expected).await? {
                 Fate::Unspent { is_confirmed } => {
                     if is_confirmed {
                         seen.confirmed_txid = Some(seen.option.coin.txid.clone());
@@ -397,15 +403,18 @@ impl App {
         Ok(Some(seen))
     }
 
-    /// Brings a record in line with the chain. It goes forward at once, and back
-    /// only when the chain keeps not showing what the record says. The caller
+    /// Brings a record in line with the chain: at once when the chain shows more
+    /// or something else, and only after a while when it shows less. The caller
     /// holds the lock of the option.
     async fn follow_option(&self, stored: StoredOption) -> Result<()> {
-        let stage = stored.option.status.stage();
         let seen = self.sight(&stored).await?;
+        let shows_less = |seen: &StoredOption| {
+            let (trail, seen) = (stored.option.trail(), seen.option.trail());
+            seen.len() < trail.len() && trail.starts_with(&seen)
+        };
         let updated = match seen {
-            Some(seen) if seen.option.status.stage() >= stage => seen,
-            None if stage == 0 => return Ok(()),
+            Some(seen) if !shows_less(&seen) => seen,
+            None if stored.option.status == OptionStatus::Dropped => return Ok(()),
             behind => {
                 let absent = self.absence(stored.absent.as_ref());
                 if !self.is_gone(&absent) {
@@ -457,6 +466,7 @@ impl App {
         for stored in ended {
             let id = &stored.option.id;
             let _lock = self.lock_option(id).await;
+            // It may have been used while the lock was taken.
             let stored = self.stored_option(id)?;
             if !has_ended(&stored.option, clock) {
                 continue;
@@ -493,3 +503,7 @@ fn check_times(terms: &OptionTerms, now_seconds: i64) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "options_tests.rs"]
+mod tests;

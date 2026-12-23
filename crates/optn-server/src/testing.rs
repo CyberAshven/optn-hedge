@@ -10,19 +10,25 @@ use crate::http::Http;
 use crate::offers::SubmitOfferRequest;
 use crate::orderbook::{CreateOfferRequest, TakeRequest};
 use crate::prices::OraclePrice;
-use crate::records::SeriesOrder;
+use crate::records::{OptionRecord, SeriesOrder};
 use crate::store::Store;
 use optn_core::address::{address_to_locking_bytecode, p2pkh_address, Network};
 use optn_core::crypto::{hash160, sha256, Key};
+use optn_core::draft::{Draft, Holding, WalletCoin, TOKEN_OUTPUT_SATOSHIS};
 use optn_core::funding::is_p2pkh;
 use optn_core::offer_series::{OnchainOffer, PrepareOfferRequest};
+use optn_core::option::{build_offers, build_take, OptionKind, OptionTerms, PUT_SATOSHIS};
 use optn_core::oracle::{parse_price_message, SignedPrice};
 use optn_core::script::{p2sh32_locking_bytecode, read_pushes};
 use optn_core::series::funding_inputs_signing_digest;
-use optn_core::tx::{Transaction, TxInput, TxOutput, SEQUENCE_FINAL, SIGHASH_ALL_UTXOS_FORKID};
+use optn_core::tokens::dollar_tokens;
+use optn_core::tx::{
+    Assets, TokenAmount, Transaction, TxInput, TxOutput, SEQUENCE_FINAL, SIGHASH_ALL_UTXOS_FORKID,
+};
 use optn_core::types::{Contract, Mode, Side};
 use optn_core::{bail, Error, Result};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -213,19 +219,37 @@ impl Ledger {
         if fee < transaction.encode().len() as i128 {
             bail!("min relay fee not met");
         }
+        let (put_in, taken_out) = (tokens(&sources)?, tokens(&transaction.outputs)?);
+        for (category, amount) in taken_out {
+            if put_in.get(&category).is_none_or(|held| *held < amount) {
+                bail!("bad-txns-token-in-belowout");
+            }
+        }
         for (index, source) in sources.iter().enumerate() {
-            if is_p2pkh(&source.locking_field) {
+            let (_, locking) = source.contents()?;
+            if is_p2pkh(locking) {
                 transaction.verify_p2pkh_input(index, &sources)?;
                 continue;
             }
             let pushes = read_pushes(&transaction.inputs[index].unlocking_bytecode)?;
             let script = pushes.last().map(|script| p2sh32_locking_bytecode(script));
-            if script.as_ref() != Some(&source.locking_field) {
+            if script.as_deref() != Some(locking) {
                 bail!("mandatory-script-verify-flag-failed");
             }
         }
         Ok(())
     }
+}
+
+/// How many of each token the outputs hold.
+fn tokens(outputs: &[TxOutput]) -> Result<BTreeMap<String, i128>> {
+    let mut held = BTreeMap::new();
+    for output in outputs {
+        if let Some(token) = output.contents()?.0.token {
+            *held.entry(token.category).or_default() += i128::from(token.amount);
+        }
+    }
+    Ok(held)
 }
 
 pub fn script_of(address: &str) -> Vec<u8> {
@@ -234,15 +258,21 @@ pub fn script_of(address: &str) -> Vec<u8> {
 
 /// A transaction out of nowhere: it spends a coin nobody knows.
 pub fn payment(outputs: &[(Vec<u8>, i128)]) -> Transaction {
+    let outputs = outputs.iter().cloned();
+    payment_of(
+        outputs
+            .map(|(script, satoshis)| TxOutput::new(satoshis, script).unwrap())
+            .collect(),
+    )
+}
+
+pub fn payment_of(outputs: Vec<TxOutput>) -> Transaction {
     static PAYMENTS: AtomicU64 = AtomicU64::new(0);
     let number = PAYMENTS.fetch_add(1, Ordering::Relaxed);
-    let outputs = outputs.iter().cloned();
     Transaction {
         version: 2,
         inputs: vec![input_of(&hex::encode(sha256(&number.to_le_bytes())), 0)],
-        outputs: outputs
-            .map(|(script, satoshis)| TxOutput::new(satoshis, script).unwrap())
-            .collect(),
+        outputs,
         locktime: 0,
     }
 }
@@ -317,11 +347,18 @@ impl Trader {
         };
         let mut transaction = Transaction::decode_hex(&text(&request["transaction"])).unwrap();
         let coins = request["sourceOutputs"].as_array().unwrap();
+        let number = |value: &Value| -> i64 {
+            let number = text(value).replace("<bigint: ", "").replace("n>", "");
+            number.parse().unwrap()
+        };
         let source = |coin: &Value| {
-            let satoshis = text(&coin["valueSatoshis"]);
-            let satoshis = satoshis.replace("<bigint: ", "").replace("n>", "");
-            let satoshis: i64 = satoshis.parse().unwrap();
-            TxOutput::new(satoshis, bytes(&coin["lockingBytecode"])).unwrap()
+            let token = coin["token"].is_object().then(|| TokenAmount {
+                category: hex::encode(bytes(&coin["token"]["category"])),
+                amount: number(&coin["token"]["amount"]),
+            });
+            let satoshis = number(&coin["valueSatoshis"]);
+            let assets = Assets { satoshis, token };
+            TxOutput::holding(&assets, &bytes(&coin["lockingBytecode"])).unwrap()
         };
         let sources: Vec<TxOutput> = coins.iter().map(source).collect();
         for (index, coin) in coins.iter().enumerate() {
@@ -335,12 +372,42 @@ impl Trader {
                 let mut places = unlocking.windows(signature.len());
                 let place = places.position(|bytes| bytes == [0; 65]).unwrap();
                 unlocking[place..place + signature.len()].copy_from_slice(&signature);
-            } else if sources[index].locking_field == self.script() {
+            } else if sources[index].contents().unwrap().1 == self.script() {
                 let signed = transaction.sign_p2pkh_input(index, &self.key, &sources);
                 signed.unwrap();
             }
         }
         transaction.encode_hex()
+    }
+
+    /// The transaction of a draft after the trader's wallet signed it.
+    pub fn sign_draft(&self, draft: Draft) -> String {
+        self.approve(&draft.request("OPTN Hedge test").unwrap())
+    }
+}
+
+pub fn sats(satoshis: i64) -> Assets {
+    let token = None;
+    Assets { satoshis, token }
+}
+
+/// What the writer locks for the terms above: one BCH, or 400 dollars.
+pub fn option_collateral(kind: OptionKind) -> Assets {
+    match kind {
+        OptionKind::Call => sats(100_000_000),
+        OptionKind::Put => Assets {
+            satoshis: PUT_SATOSHIS,
+            ..dollars(40_000)
+        },
+    }
+}
+
+/// So many of the dollars options are struck in, on a coin of their own.
+pub fn dollars(amount: i64) -> Assets {
+    let category = dollar_tokens(NETWORK)[0].category.to_string();
+    Assets {
+        satoshis: TOKEN_OUTPUT_SATOSHIS,
+        token: Some(TokenAmount { category, amount }),
     }
 }
 
@@ -457,6 +524,70 @@ impl World {
     pub fn fund(&self, trader: &Trader, satoshis: i64) -> String {
         let payment = payment(&[(trader.script(), satoshis.into())]);
         format!("{}:0", self.chain.add(payment))
+    }
+
+    /// A new coin of a trader with dollars on it.
+    pub fn fund_dollars(&self, trader: &Trader, amount: i64) {
+        let coin = TxOutput::holding(&dollars(amount), &trader.script()).unwrap();
+        self.chain.add(payment_of(vec![coin]));
+    }
+
+    /// What the short trader offers in the tests: the right to buy one BCH for
+    /// 600 dollars or to sell it for 400, on offer for a day.
+    pub fn option_terms(&self, kind: OptionKind) -> OptionTerms {
+        let now = self.now() / 1_000;
+        OptionTerms {
+            writer_pubkey: self.short.public_key(),
+            premium_satoshis: 150_000,
+            offer_end: now + DAY,
+            expiry: now + WEEK,
+            strike: match kind {
+                OptionKind::Call => dollars(60_000),
+                OptionKind::Put => sats(100_000_000),
+            },
+        }
+    }
+
+    /// The signed transaction in which the short trader offers `lots` options.
+    pub fn sign_options(&self, terms: &OptionTerms, collateral: &Assets, lots: usize) -> String {
+        let writer = &self.short;
+        self.fund(writer, 100_000_000 * (lots as i64 + 1));
+        self.fund_dollars(writer, 100_000 * lots as i64);
+        let draft = build_offers(terms, collateral, lots, &self.wallet(writer));
+        writer.sign_draft(draft.unwrap())
+    }
+
+    pub async fn offer_options(&self, kind: OptionKind, lots: usize) -> Vec<OptionRecord> {
+        let signed = self.sign_options(&self.option_terms(kind), &option_collateral(kind), lots);
+        let request = SubmitOfferRequest {
+            transaction_hex: Some(signed),
+            txid: None,
+        };
+        self.app.submit_options(request).await.unwrap()
+    }
+
+    /// What the wallet of `buyer` signs to buy an option, with a new coin to pay for it.
+    pub fn sign_option_take(&self, buyer: &Trader, option: &OptionRecord) -> String {
+        self.fund(buyer, 100_000_000);
+        let draft = build_take(&option.terms, &option.coin, &self.wallet(buyer));
+        buyer.sign_draft(draft.unwrap())
+    }
+
+    /// Everything a trader has, the way a page collects it for the core.
+    pub fn wallet(&self, trader: &Trader) -> Vec<WalletCoin> {
+        let coins = self.chain.utxos(&trader.script()).unwrap().into_iter();
+        let owned = coins.map(|coin| WalletCoin {
+            public_key: trader.public_key(),
+            coin: Holding {
+                txid: coin.txid,
+                vout: coin.vout,
+                assets: Assets {
+                    satoshis: coin.satoshis,
+                    token: coin.token,
+                },
+            },
+        });
+        owned.collect()
     }
 
     pub fn contract(&self, address: &str) -> Contract {

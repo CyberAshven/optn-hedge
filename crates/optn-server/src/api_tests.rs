@@ -4,7 +4,13 @@ use super::*;
 use crate::config::Config;
 use crate::http::Http;
 use crate::store::Store;
-use crate::testing::{funding_of, TempDir, Trader, World, COIN, SERIES, WEEK};
+use crate::testing::{
+    dollars, funding_of, option_collateral, payment_of, TempDir, Trader, World, COIN, SERIES, WEEK,
+};
+use optn_core::draft::{Holding, WalletCoin};
+use optn_core::option::{build_exercise, OptionKind};
+use optn_core::tokens::{build_claim, faucet_locking_bytecode};
+use optn_core::tx::TxOutput;
 use optn_match::cancel_signing_digest;
 use std::collections::HashMap;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -137,6 +143,7 @@ async fn a_request_that_fails_says_why() {
         "/api/v1/contracts/x",
         "/api/v1/orders/x",
         "/api/v1/onchain-offers/x",
+        "/api/v1/options/x",
     ] {
         let missing = api.get(path).await;
         assert_eq!(missing.status, 404, "{path}");
@@ -216,6 +223,8 @@ async fn without_the_chain_the_routes_that_need_it_say_so() {
         "/batches",
         "/onchain-offers",
         "/onchain-offers/x",
+        "/options",
+        "/options/x",
     ] {
         let answer = api.get(&format!("/api/v1{path}")).await;
         assert_eq!(answer.status, 503, "{path}");
@@ -223,6 +232,7 @@ async fn without_the_chain_the_routes_that_need_it_say_so() {
     }
     let health = api.get("/api/v1/health").await.json();
     assert_eq!(health["chainVerification"], false);
+    assert_eq!(health["options"], false);
     assert_eq!(
         api.get("/api/v1/offers").await.json(),
         json!({"offers": []})
@@ -450,6 +460,110 @@ async fn an_onchain_offer_is_posted_taken_and_cancelled() {
     api.post(&format!("{offers}/{id}/submit"), signed).await;
     let cancelled = api.get(&format!("{offers}/{id}")).await.json();
     assert_eq!(cancelled["offer"]["status"], "cancelled");
+}
+
+/// The coins of a trader as the page gets them.
+async fn coins_of(api: &Api, trader: &Trader) -> Vec<WalletCoin> {
+    let question = json!({"addresses": [trader.address()], "tokens": true});
+    let coins = api.post("/api/v1/chain/utxos", question).await.json();
+    let coins = coins["utxos"].as_array().unwrap().iter();
+    let owned = coins.map(|coin| WalletCoin {
+        public_key: trader.public_key(),
+        coin: serde_json::from_value::<Holding>(coin.clone()).unwrap(),
+    });
+    owned.collect()
+}
+
+/// A call from the first test dollars to its exercise, with the requests a page makes.
+#[tokio::test]
+async fn an_option_is_offered_bought_and_used() {
+    let (world, api) = world(&[]).await;
+    assert_eq!(api.get("/api/v1/health").await.json()["options"], true);
+    let mut page = Socket::open(&api).await;
+    page.event().await;
+    let (options, holder) = ("/api/v1/options", &world.long);
+
+    let faucet = faucet_locking_bytecode();
+    let full = TxOutput::holding(&dollars(100_000_000), &faucet).unwrap();
+    let txid = world.chain.add(payment_of(vec![full]));
+    world.fund(holder, 2 * COIN);
+    let assets = dollars(100_000_000);
+    let coin = Holding {
+        txid,
+        vout: 0,
+        assets,
+    };
+    let claim = build_claim(&coin, &coins_of(&api, holder).await).unwrap();
+    let claim = json!({"signedTransactionHex": holder.sign_draft(claim)});
+    let claimed = api.post("/api/v1/test-dollars", claim).await;
+    assert_eq!(claimed.status, 200, "{}", claimed.body);
+    assert_eq!(claimed.json()["txid"].as_str().unwrap().len(), 64);
+    let refused = json!({"signedTransactionHex": "00"});
+    let refused = api.post("/api/v1/test-dollars", refused).await;
+    assert_eq!(refused.status, 400);
+    // Tokens are only listed for those who know what to do with them.
+    let coins = json!({"addresses": [holder.address()]});
+    let plain = api.post("/api/v1/chain/utxos", coins).await.json();
+    let plain = plain["utxos"].as_array().unwrap().clone();
+    assert!(plain.iter().all(|coin| coin.get("token").is_none()));
+    assert_eq!(coins_of(&api, holder).await.len(), plain.len() + 1);
+
+    let (kind, terms) = (OptionKind::Call, world.option_terms(OptionKind::Call));
+    let signed = world.sign_options(&terms, &option_collateral(kind), 2);
+    let posted = api.post(options, json!({"transactionHex": signed})).await;
+    assert_eq!(posted.status, 201, "{}", posted.body);
+    let posted = posted.json()["options"].as_array().unwrap().clone();
+    assert_eq!(posted.len(), 2);
+    let offered = &posted[0];
+    let id = offered["id"].as_str().unwrap();
+    assert_eq!(offered["terms"], json!(terms));
+    assert_eq!(
+        (&offered["kind"], &offered["status"]),
+        (&json!("call"), &json!("open"))
+    );
+    assert_eq!(offered["coin"]["satoshis"], "100000000");
+    let listed = api.get(&format!("{options}?limit=5")).await.json();
+    assert_eq!(listed["options"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        api.get(&format!("{options}/{id}")).await.json()["option"],
+        *offered
+    );
+    for expected in &posted {
+        let event = page.event().await;
+        assert_eq!(event, json!({"type": "option_updated", "option": expected}));
+    }
+
+    let record = |answer: &Answer| serde_json::from_value(answer.json()["option"].clone());
+    let submit = format!("{options}/{id}/submit");
+    let option = world.app.store.option(id).unwrap().option.clone();
+    let signed = json!({"signedTransactionHex": world.sign_option_take(holder, &option)});
+    let bought = api.post(&submit, signed.clone()).await;
+    assert_eq!(bought.status, 200, "{}", bought.body);
+    let bought: crate::records::OptionRecord = record(&bought).unwrap();
+    assert_eq!(bought.holder_pubkey, Some(holder.public_key()));
+    assert_eq!(page.event().await["option"]["status"], "bought");
+    assert_eq!(api.post(&submit, signed).await.status, 400);
+    let mine = format!(
+        "{options}?publicKeys={},x&status=bought",
+        holder.public_key()
+    );
+    assert_eq!(api.get(&mine).await.json()["options"], json!([bought]));
+    let nobody = api.get(&format!("{options}?publicKeys=x")).await.json();
+    assert_eq!(nobody["options"], json!([]));
+    assert_eq!(api.get(&format!("{options}?status=none")).await.status, 400);
+
+    let wallet = coins_of(&api, holder).await;
+    let key = holder.public_key();
+    let exercise = build_exercise(&bought.terms, &key, &bought.coin, &wallet).unwrap();
+    let signed = json!({"signedTransactionHex": holder.sign_draft(exercise)});
+    let used = api.post(&submit, signed).await;
+    assert_eq!(
+        used.json()["option"]["status"],
+        "exercised",
+        "{}",
+        used.body
+    );
+    assert_eq!(page.event().await["option"]["status"], "exercised");
 }
 
 #[tokio::test]

@@ -238,18 +238,15 @@ impl OptionStatus {
         }
     }
 
-    /// How far an option got. It only moves up, unless a transaction vanishes.
-    pub fn stage(self) -> u8 {
-        match self {
-            OptionStatus::Dropped => 0,
-            OptionStatus::Open => 1,
-            OptionStatus::Bought => 2,
-            _ => 3,
-        }
-    }
-
+    /// The collateral has left the contract.
     pub fn is_over(self) -> bool {
-        self.stage() == 3
+        match self {
+            OptionStatus::Open | OptionStatus::Bought | OptionStatus::Dropped => false,
+            OptionStatus::Exercised
+            | OptionStatus::Expired
+            | OptionStatus::Cancelled
+            | OptionStatus::Refunded => true,
+        }
     }
 }
 
