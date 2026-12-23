@@ -264,6 +264,10 @@ pub struct OptionRecord {
     pub kind: OptionKind,
     pub terms: OptionTerms,
     pub status: OptionStatus,
+    /// Whether the writer's own key signed the transaction of the offer. If not,
+    /// somebody else may have written it in their name.
+    #[serde(default)]
+    pub signed_by_writer: bool,
     /// Holds the collateral, or held it last.
     pub coin: Holding,
     /// Who bought it.

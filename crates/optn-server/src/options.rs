@@ -9,7 +9,7 @@ use crate::chain::{HistoryItem, Utxo};
 use crate::offers::{SubmitOfferRequest, LOOK_FOR_DROPPED_SECONDS};
 use crate::records::{OptionRecord, OptionStatus, StoredOption};
 use crate::store::Changes;
-use optn_core::draft::Holding;
+use optn_core::draft::{locking_bytecode_of_key, Holding};
 use optn_core::option::{
     build_reclaim, decode_announcement, decode_spend, OptionKind, OptionSpend, MAX_LOTS,
 };
@@ -377,13 +377,14 @@ impl App {
     }
 
     /// Newest first. Strangers can fill the book, and can write options in the
-    /// name of any key. So a list that gets too long keeps what is held by one
-    /// of the keys, which only the key itself can have bought, and then the largest.
+    /// name of any key. So a list that gets too long keeps what one of the keys
+    /// itself has bought or written, and then the largest.
     pub fn list_options(&self, query: &OptionsQuery) -> Vec<OptionRecord> {
         let keys: Option<Vec<&str>> = query.public_keys.as_deref().map(|k| k.split(',').collect());
         let is_one_of = |key: &str| keys.as_ref().is_some_and(|keys| keys.contains(&key));
         let is_held =
             |option: &OptionRecord| option.holder_pubkey.as_deref().is_some_and(is_one_of);
+        let is_written = |option: &OptionRecord| is_one_of(&option.terms.writer_pubkey);
         let now = self.now_seconds();
         let mut options = self.store.options();
         options.retain(|stored| {
@@ -393,15 +394,16 @@ impl App {
             }
             if keys.is_some() {
                 let has_status = query.status.is_none_or(|status| option.status == status);
-                return has_status && (is_held(option) || is_one_of(&option.terms.writer_pubkey));
+                return has_status && (is_held(option) || is_written(option));
             }
             let has_ended = option.status == OptionStatus::Open && option.terms.offer_end <= now;
             option.status == query.status.unwrap_or(OptionStatus::Open) && !has_ended
         });
         if options.len() > MAX_LISTED_OPTIONS {
             options = cut(options, |option| {
+                let is_sure = is_held(option) || option.signed_by_writer && is_written(option);
                 let size = Reverse(option.coin.assets.amount());
-                (option.end().is_none(), !is_held(option), size)
+                (option.end().is_none(), !is_sure, size)
             });
         }
         options.sort_by_key(|stored| Reverse(stored.option.created_at_ms));
@@ -418,15 +420,20 @@ impl App {
         let chain = self.chain()?;
         let (transaction, is_new) = request.transaction(chain).await?;
         let _lock = self.locks.lock(&transaction.txid()).await;
-        let offers = self.announced_options(&transaction)?;
+        let mut offers = self.announced_options(&transaction)?;
         let (terms, now) = (&offers[0].terms, self.now_seconds());
         if terms.expiry > now + MAX_OPTION_SECONDS {
             bail!("An option may run for a year at most.");
         }
+        if is_new && terms.offer_end <= now {
+            bail!("The offer would end before it starts.");
+        }
+        let writer = terms.writer_pubkey.clone();
+        let signed_by_writer = self.is_signed_by(&transaction, &writer).await?;
+        for offer in &mut offers {
+            offer.signed_by_writer = signed_by_writer;
+        }
         if is_new {
-            if terms.offer_end <= now {
-                bail!("The offer would end before it starts.");
-            }
             if let Err(error) = chain.broadcast(&transaction).await {
                 if chain.tip().await.is_ok() {
                     return Err(error);
@@ -461,6 +468,35 @@ impl App {
             bail!("The chain shows nothing of this transaction that is still open.");
         }
         Ok(listed)
+    }
+
+    /// Whether this key signed the transaction of an offer. The first input that
+    /// shows the key, or that takes back an older offer, has to be of a coin
+    /// that nobody else can spend like that. So one more transaction is read.
+    async fn is_signed_by(&self, transaction: &Transaction, writer: &str) -> Result<bool> {
+        let key = hex::decode(writer).unwrap_or_default();
+        let takes_back = |input: &TxInput| {
+            let spend = decode_spend(&input.unlocking_bytecode);
+            matches!(spend, Ok(OptionSpend::Cancel))
+        };
+        let mut inputs = transaction.inputs.iter();
+        let signed = inputs.find(|i| takes_back(i) || i.unlocking_bytecode.ends_with(&key));
+        let Some(input) = signed else {
+            return Ok(false);
+        };
+        let from = hex::encode(input.prev_txid);
+        let parent = self.chain()?.transaction(&from).await?;
+        let own_script = if takes_back(input) {
+            let mut outputs = parent.outputs.iter();
+            let old = outputs.find_map(|output| decode_announcement(&output.locking_field));
+            let old = old.filter(|old| old.writer_pubkey == writer);
+            old.and_then(|old| old.locking_bytecode(None).ok())
+        } else {
+            locking_bytecode_of_key(writer).ok()
+        };
+        let coin = parent.outputs.get(input.prev_vout as usize);
+        let script = coin.and_then(|coin| coin.contents().ok());
+        Ok(script.is_some_and(|(_, script)| own_script.as_deref() == Some(script)))
     }
 
     /// Keeps offers that may or may not have gone out, for the next looks to find.
@@ -507,6 +543,7 @@ impl App {
                 kind: terms.kind(),
                 terms: terms.clone(),
                 status: OptionStatus::Open,
+                signed_by_writer: false,
                 coin: Holding {
                     txid: txid.clone(),
                     vout: vout as u32,

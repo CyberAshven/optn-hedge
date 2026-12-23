@@ -79,6 +79,7 @@ pub struct Chores {
 struct OwnOption {
     #[serde(flatten)]
     held: OptionCoin,
+    signed_by_writer: bool,
     created_at_ms: i64,
 }
 
@@ -131,12 +132,20 @@ impl Shelf {
                 "one transaction writes 1 to 20 options",
             ),
             (
+                (1..=20).contains(&self.prices),
+                "options are written at 1 to 20 prices",
+            ),
+            (
                 self.volatility > 0,
                 "without volatility no option is worth anything",
             ),
             (
                 self.margin_bps >= LEAST_MARGIN_BPS,
                 "with a margin below 20 the bot would write its options anew all the time",
+            ),
+            (
+                self.most_satoshis >= self.satoshis,
+                "the most BCH of all options is less than one of them needs",
             ),
         ];
         let wrong = checks.into_iter().find(|(is_right, _)| !is_right);
@@ -301,6 +310,7 @@ impl Bot {
             return Ok(log);
         }
         let mut wallet = self.wallet()?;
+        let (mut sent, mut failed) = (0, Vec::new());
         for (right, lots) in missing.into_iter().take(MAX_PER_ROUND) {
             // Old offers of the same kind hold what the new ones need.
             let is_same_kind = |offer: &OptionCoin| offer.terms.kind() == right.kind;
@@ -320,20 +330,25 @@ impl Bot {
                 dollar.symbol,
                 right.expiry,
             );
-            log.push(
-                match self.offer(&terms, &collateral, lots, &old, &mut wallet) {
-                    Ok(()) => format!(
-                        "wrote {what} at {} sats, in the place of {}",
-                        terms.premium_satoshis,
-                        old.len()
-                    ),
-                    Err(e) => format!("write {what} failed: {e}"),
-                },
-            );
+            match self.offer(&terms, &collateral, lots, &old, &mut wallet) {
+                Ok(()) => {
+                    sent += 1;
+                    let (premium, count) = (terms.premium_satoshis, old.len());
+                    log.push(format!(
+                        "wrote {what} at {premium} sats, in the place of {count}"
+                    ));
+                }
+                Err(e) => {
+                    log.push(format!("write {what} failed: {e}"));
+                    // One of the old ones may be the reason, so they go back alone.
+                    failed.extend(old);
+                }
+            }
         }
+        stale.extend(failed);
         // What one transaction offered has the same terms, and goes back together.
-        let left = MAX_PER_ROUND - log.len();
-        for same in stale.chunk_by(|a, b| a.terms == b.terms).take(left) {
+        let same_terms = stale.chunk_by(|a, b| a.terms == b.terms);
+        for same in same_terms.take(MAX_PER_ROUND - sent) {
             let same = &same[..same.len().min(MAX_LOTS)];
             let first = same[0].coin.outpoint();
             log.push(match self.take_back(same, &mut wallet) {
@@ -382,14 +397,14 @@ impl Bot {
         Ok(())
     }
 
-    /// Options in the name of the bot's key. Anybody can write one; the coins in
-    /// it then belong to the bot, so it counts like its own.
+    /// The options that the bot wrote. Anybody can write others in its name. They
+    /// cost it nothing, and what is left of them goes to the bot by itself.
     fn own_options(&self, status: &str) -> Result<Vec<OwnOption>, String> {
         let me = self.key.public_key_hex();
         let path = format!("/api/v1/options?publicKeys={me}&status={status}");
         let value = self.call("GET", &path, None)?;
         let mut options: Vec<OwnOption> = read(&value["options"], "own options")?;
-        options.retain(|option| option.held.terms.writer_pubkey == me);
+        options.retain(|o| o.signed_by_writer && o.held.terms.writer_pubkey == me);
         Ok(options)
     }
 
@@ -404,5 +419,292 @@ impl Bot {
             sold.extend(used);
         }
         Ok(sold.into_iter().map(|option| option.held).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use optn_core::address::Network;
+    use optn_core::draft::Holding;
+
+    /// One BCH costs 182.55 dollars on Wednesday, 23 December 2026, at 18:00 UTC.
+    const PRICE: i64 = 18_255;
+    const NOW: i64 = 1_798_048_800;
+    const THIS_FRIDAY: i64 = 1_798_200_000;
+    const NEXT_FRIDAY: i64 = 1_798_804_800;
+
+    fn shelf() -> Shelf {
+        Shelf {
+            days: vec![1, 7],
+            satoshis: 1_000_000,
+            lots: 5,
+            prices: 3,
+            volatility: 70,
+            margin_bps: 100,
+            most_satoshis: 100_000_000,
+        }
+    }
+
+    fn dollar() -> &'static DollarToken {
+        &dollar_tokens(Network::Chipnet)[0]
+    }
+
+    fn put(dollars: i64) -> Right {
+        Right {
+            kind: OptionKind::Put,
+            dollars,
+            expiry: THIS_FRIDAY,
+        }
+    }
+
+    fn call(dollars: i64) -> Right {
+        Right {
+            kind: OptionKind::Call,
+            ..put(dollars)
+        }
+    }
+
+    /// So many offers of a right, as the shelf makes them.
+    fn offers(shelf: &Shelf, right: Right, count: usize) -> Vec<OptionCoin> {
+        let (terms, assets) = shelf.offer(&right, dollar(), "02", PRICE, NOW);
+        let coin = Holding {
+            txid: "ab".repeat(32),
+            vout: 0,
+            assets,
+        };
+        vec![OptionCoin { terms, coin }; count]
+    }
+
+    fn chores(shelf: &Shelf, offers: Vec<OptionCoin>, sold: &[OptionCoin]) -> Chores {
+        shelf.chores(offers, sold, dollar(), PRICE, NOW)
+    }
+
+    #[test]
+    fn prices_are_round_and_near_the_one_of_now() {
+        let puts = |price, count| round_prices(OptionKind::Put, price, count);
+        let calls = |price, count| round_prices(OptionKind::Call, price, count);
+        assert_eq!(puts(18_255, 3), [18_500, 18_000, 17_500]);
+        assert_eq!(calls(18_255, 3), [18_000, 18_500, 19_000]);
+        // On a round price both begin there, and beside it one of them moves on.
+        for (price, put, call) in [
+            (17_999, 18_000, 17_500),
+            (18_000, 18_000, 18_000),
+            (18_001, 18_500, 18_000),
+        ] {
+            assert_eq!((puts(price, 1), calls(price, 1)), (vec![put], vec![call]));
+        }
+        // The distance is 1, 2 or 5 with zeros, and 2% of the price at least.
+        for (price, step) in [
+            (10_000, 200),
+            (10_001, 500),
+            (25_000, 500),
+            (25_001, 1_000),
+            (50_000, 1_000),
+            (50_001, 2_000),
+        ] {
+            let calls = calls(price, 2);
+            assert_eq!(calls[1] - calls[0], step, "{price}");
+        }
+        // Nobody sells BCH for nothing.
+        assert_eq!(puts(2, 5), [2, 1]);
+    }
+
+    #[test]
+    fn a_shelf_has_rights_to_sell_and_to_buy_for_each_end() {
+        let ladder = |expiry| {
+            let puts = [185, 180, 175].map(put);
+            let calls = [180, 185, 190].map(call);
+            let rights = puts.into_iter().chain(calls);
+            rights.map(move |right| Right { expiry, ..right })
+        };
+        let both: Vec<_> = ladder(THIS_FRIDAY).chain(ladder(NEXT_FRIDAY)).collect();
+        assert_eq!(shelf().rights(PRICE, NOW), both);
+        // 6 days end on the Wednesday before, and 8 on the same Friday as 7.
+        let days = vec![1, 7, 6, 8];
+        let more = Shelf { days, ..shelf() }.rights(PRICE, NOW);
+        let ends: Vec<_> = more.iter().map(|right| right.expiry).collect();
+        assert_eq!(more[..12], both);
+        assert_eq!(ends[12..], [NEXT_FRIDAY - 2 * 86_400; 6]);
+    }
+
+    #[test]
+    fn an_offer_says_what_the_right_gives() {
+        let shelf = shelf();
+        for (right, fair) in [
+            (
+                put(180),
+                fair_share(OptionKind::Put, 180.0 / 182.55, 151_200, 70),
+            ),
+            (
+                call(190),
+                fair_share(OptionKind::Call, 190.0 / 182.55, 151_200, 70),
+            ),
+        ] {
+            let (terms, held) = shelf.offer(&right, dollar(), "02", PRICE, NOW);
+            assert_eq!(terms.kind(), right.kind);
+            assert_eq!((terms.offer_end, terms.expiry), (NOW + 21_600, THIS_FRIDAY));
+            // 1% of 0.01 BCH more than it is worth, and rounded up.
+            let above = terms.premium_satoshis as f64 - fair * 1e6 - 10_000.0;
+            assert!((0.0..100.0).contains(&above), "{above}");
+            assert_eq!(terms.premium_satoshis % 100, 0);
+            let (dollars, bitcoin) = match right.kind {
+                OptionKind::Put => (&held, &terms.strike),
+                OptionKind::Call => (&terms.strike, &held),
+            };
+            let token = dollars.token.as_ref().unwrap();
+            assert_eq!(
+                (&*token.category, token.amount),
+                (dollar().category, right.dollars)
+            );
+            assert_eq!((bitcoin.satoshis, &bitcoin.token), (1_000_000, &None));
+        }
+    }
+
+    #[test]
+    fn only_what_is_missing_is_written() {
+        let shelf = shelf();
+        let rights = shelf.rights(PRICE, NOW);
+        let empty = chores(&shelf, vec![], &[]);
+        let all: Vec<_> = rights.iter().map(|right| (*right, 5)).collect();
+        assert_eq!((empty.stale, empty.missing), (vec![], all));
+
+        let of_all = |count| {
+            rights
+                .iter()
+                .flat_map(move |r| offers(&self::shelf(), *r, count))
+        };
+        assert_eq!(chores(&shelf, of_all(5).collect(), &[]), Chores::default());
+        assert_eq!(chores(&shelf, of_all(6).collect(), &[]), Chores::default());
+        let mut standing: Vec<_> = of_all(5).collect();
+        standing.drain(..2);
+        let two = chores(&shelf, standing, &[]);
+        assert_eq!((two.stale, two.missing), (vec![], vec![(rights[0], 2)]));
+    }
+
+    #[test]
+    fn an_offer_stays_while_it_earns_enough_and_not_too_much() {
+        let shelf = shelf();
+        for right in [put(180), call(190)] {
+            let level = right.dollars as f64 / 182.55;
+            let fair = fair_share(right.kind, level, THIS_FRIDAY - NOW, 70);
+            let (least, most) = (
+                premium(1_000_000, fair + 0.005),
+                premium(1_000_000, fair + 0.02),
+            );
+            for (premium, stays) in [
+                (least - 1, false),
+                (least, true),
+                (most, true),
+                (most + 1, false),
+            ] {
+                let mut offer = offers(&shelf, right, 1);
+                offer[0].terms.premium_satoshis = premium;
+                let chores = chores(&shelf, offer, &[]);
+                assert_eq!(chores.stale.is_empty(), stays, "{right:?} at {premium}");
+                let lots = if stays { 4 } else { 5 };
+                assert!(chores.missing.contains(&(right, lots)));
+            }
+        }
+    }
+
+    #[test]
+    fn an_offer_is_written_anew_before_it_ends() {
+        let shelf = shelf();
+        for (left, stays) in [(5_400, true), (5_399, false), (-1, false)] {
+            let mut offer = offers(&shelf, put(180), 1);
+            offer[0].terms.offer_end = NOW + left;
+            let is_kept = chores(&shelf, offer, &[]).stale.is_empty();
+            assert_eq!(is_kept, stays, "{left}");
+        }
+    }
+
+    #[test]
+    fn what_the_settings_do_not_make_goes() {
+        let shelf = shelf();
+        let good = offers(&shelf, put(180), 1).remove(0);
+        let stale = |offer: &OptionCoin| chores(&shelf, vec![offer.clone()], &[]).stale;
+        assert_eq!(stale(&good), []);
+        let mut larger = good.clone();
+        larger.terms.strike.satoshis += 1;
+        let mut foreign = good.clone();
+        foreign.coin.assets.token.as_mut().unwrap().category = "cd".repeat(32);
+        for other in [larger, foreign] {
+            assert_eq!(stale(&other), [other]);
+        }
+    }
+
+    /// The market moves on to other round prices faster than it makes an offer a bad one.
+    #[test]
+    fn a_good_offer_at_another_price_stays_and_takes_room() {
+        let shelf = Shelf {
+            most_satoshis: 6_000_000,
+            ..shelf()
+        };
+        let far = put(170);
+        let chores = chores(&shelf, offers(&shelf, far, 2), &[]);
+        assert_eq!(chores.stale, []);
+        let puts = chores
+            .missing
+            .iter()
+            .filter(|(r, _)| r.kind == OptionKind::Put);
+        assert_eq!(puts.collect::<Vec<_>>(), [&(put(185), 4)]);
+    }
+
+    #[test]
+    fn its_options_are_about_so_much_bch_at_most() {
+        let sold = |right, count| offers(&shelf(), right, count);
+        for (most, sold, puts, calls) in [
+            (7_000_000, vec![], [5, 2], [5, 2]),
+            (6_999_999, vec![], [5, 1], [5, 1]),
+            (7_000_000, sold(put(150), 3), [4, 0], [5, 2]),
+            (7_000_000, sold(call(250), 6), [5, 2], [1, 0]),
+            // It could write more before it got these settings.
+            (7_000_000, sold(call(250), 8), [5, 2], [0, 0]),
+        ] {
+            let shelf = Shelf {
+                most_satoshis: most,
+                ..shelf()
+            };
+            let missing = chores(&shelf, vec![], &sold).missing;
+            let of = |kind| {
+                let own = missing.iter().filter(move |(right, _)| right.kind == kind);
+                let mut lots: Vec<_> = own.map(|(_, lots)| *lots).collect();
+                lots.resize(2, 0);
+                lots
+            };
+            assert_eq!(of(OptionKind::Put), puts, "{most}, {}", sold.len());
+            assert_eq!(of(OptionKind::Call), calls, "{most}, {}", sold.len());
+        }
+    }
+
+    #[test]
+    fn settings_that_cannot_work_are_refused() {
+        let is_fine = |change: fn(&mut Shelf)| {
+            let mut shelf = shelf();
+            change(&mut shelf);
+            shelf.validate().is_ok()
+        };
+        assert!(is_fine(|_| ()));
+        for (fine, wrong) in [
+            (
+                (|s| s.days = vec![1, 300]) as fn(&mut Shelf),
+                (|s| s.days = vec![1, 301]) as fn(&mut Shelf),
+            ),
+            (|s| s.days = vec![1], |s| s.days = vec![0]),
+            (|s| s.satoshis = 10_000, |s| s.satoshis = 9_999),
+            (|s| s.lots = 1, |s| s.lots = 0),
+            (|s| s.lots = 20, |s| s.lots = 21),
+            (|s| s.prices = 1, |s| s.prices = 0),
+            (|s| s.prices = 20, |s| s.prices = 21),
+            (|s| s.volatility = 1, |s| s.volatility = 0),
+            (|s| s.margin_bps = 20, |s| s.margin_bps = 19),
+            (
+                |s| s.most_satoshis = 1_000_000,
+                |s| s.most_satoshis = 999_999,
+            ),
+        ] {
+            assert!(is_fine(fine) && !is_fine(wrong));
+        }
     }
 }

@@ -5,7 +5,8 @@ use crate::testing::{
 };
 use optn_core::address::{p2pkh_address, Network};
 use optn_core::option::{
-    build_cancel, build_exercise, build_settle, OptionTerms, MAX_RECLAIM_FEE, SETTLE_SECONDS,
+    build_cancel, build_exercise, build_offers, build_settle, OptionTerms, MAX_RECLAIM_FEE,
+    SETTLE_SECONDS,
 };
 use optn_core::tokens::{build_claim, TEST_DOLLARS_PER_CLAIM};
 use optn_core::tx::{Assets, TxOutput};
@@ -441,17 +442,24 @@ async fn nobody_can_hide_an_option_behind_others() {
     assert_eq!(book.len(), MAX_LISTED_OPTIONS);
     assert!(book.contains(&call.id) && !book.contains(&put.id));
 
-    // Anybody can write options in the name of the holder, but not sell them one.
+    // Anybody can write options in the name of the holder, but not sign for them or sell them one.
     let mine = OptionsQuery {
         public_keys: Some(world.long.public_key()),
         ..OptionsQuery::default()
     };
+    fill(&world, 1, &put, |option| {
+        option.terms.writer_pubkey = world.long.public_key();
+        tokens(option, 1);
+    });
+    let written = format!("{:064x}:0", world.app.store.options().len() - 1);
     fill(&world, MAX_LISTED_OPTIONS, &put, |option| {
         option.terms.writer_pubkey = world.long.public_key();
+        option.signed_by_writer = false;
         tokens(option, largest + 1);
     });
     let own = listed(&world.app, mine);
     assert_eq!(own.len(), MAX_LISTED_OPTIONS);
+    assert!(own.contains(&written));
     assert_eq!(own.last(), Some(&held.id), "newest first");
 }
 
@@ -542,6 +550,84 @@ async fn another_server_needs_nothing_but_the_chain() {
     let refused = world.another_server(&[]);
     let refused = refused.submit_options(from_txid(txid)).await;
     assert!(refused.unwrap_err().to_string().contains("still open"));
+}
+
+/// Anybody can write options in the name of any key. The record says whether the
+/// key itself did.
+#[tokio::test]
+async fn a_record_says_whether_the_writer_signed_the_offer() {
+    let world = World::new(&[]);
+    let (writer, stranger) = (&world.short, &world.third);
+    let terms = world.option_terms(OptionKind::Call);
+    let held = option_collateral(OptionKind::Call);
+    let own = world.offer_options(OptionKind::Call, 2).await;
+    assert!(own.iter().all(|option| option.signed_by_writer));
+    let other = world.another_server(&[]);
+    let known = other.submit_options(from_txid(&own[0].coin.txid)).await;
+    assert!(known.unwrap()[0].signed_by_writer, "from the chain alone");
+
+    // One new offer takes the place of two. They also pay the fee, so no coin of the wallet is in it.
+    let draft = build_offers(&terms, &held, 1, &option_coins(&own), &[]).unwrap();
+    let renewal = writer.sign_draft(draft);
+    let renewed = world.app.submit_options(from_hex(renewal.clone())).await;
+    assert!(renewed.unwrap()[0].signed_by_writer);
+
+    // A stranger pays for the next ones.
+    let by_stranger = |writer_pubkey: String| {
+        world.fund(stranger, 3 * BCH);
+        let named = OptionTerms {
+            writer_pubkey,
+            ..terms.clone()
+        };
+        let draft = build_offers(&named, &held, 1, &[], &world.wallet(stranger));
+        decode(&stranger.sign_draft(draft.unwrap()))
+    };
+    let foreign = by_stranger(writer.public_key());
+    let listed = world
+        .app
+        .submit_options(from_hex(foreign.encode_hex()))
+        .await;
+    assert!(!listed.unwrap()[0].signed_by_writer);
+
+    // Their inputs look like those of the writer, but they spend something else.
+    let offered = world.chain.transaction(&own[0].coin.txid).unwrap();
+    let paid = &offered.inputs[0].unlocking_bytecode;
+    let taken_back = &decode(&renewal).inputs[0].unlocking_bytecode;
+    let coin_of_stranger = &hex::encode(foreign.inputs[0].prev_txid);
+    let offer_of_stranger = &world.chain.add(by_stranger(stranger.public_key()));
+    let change = offered.outputs.len() as u32 - 1;
+    for (unlocking, txid, vout) in [
+        (paid, coin_of_stranger, 0),
+        (paid, coin_of_stranger, 1),
+        (paid, &own[0].coin.txid, 0),
+        (taken_back, coin_of_stranger, 0),
+        (taken_back, offer_of_stranger, 0),
+        (taken_back, &own[0].coin.txid, change),
+    ] {
+        let mut forged = by_stranger(writer.public_key());
+        forged.inputs[0].unlocking_bytecode = unlocking.clone();
+        forged.inputs[0].prev_txid = hex::decode(txid).unwrap().try_into().unwrap();
+        forged.inputs[0].prev_vout = vout;
+        let forged = world.chain.add(forged);
+        let listed = world.app.submit_options(from_txid(&forged)).await.unwrap();
+        assert!(!listed[0].signed_by_writer, "{txid}:{vout}");
+    }
+}
+
+/// Whether the writer signed has to be known before the offer goes out.
+#[tokio::test]
+async fn an_offer_waits_until_the_chain_shows_what_paid_for_it() {
+    let world = World::new(&[]);
+    let terms = world.option_terms(OptionKind::Call);
+    let signed = world.sign_options(&terms, &option_collateral(OptionKind::Call), 1);
+    let paid_by = hex::encode(decode(&signed).inputs[0].prev_txid);
+    let gone = world.chain.forget(&paid_by);
+    let refused = world.app.submit_options(from_hex(signed.clone())).await;
+    assert!(refused.unwrap_err().to_string().contains("No such"));
+    assert_eq!(world.chain.ledger().attempts, 0);
+    world.chain.add(gone);
+    let listed = world.app.submit_options(from_hex(signed)).await.unwrap();
+    assert!(listed[0].signed_by_writer);
 }
 
 #[tokio::test]
@@ -932,14 +1018,15 @@ async fn what_strangers_send_to_a_script_is_read_once() {
             let asked = world.chain.ledger().asked - before;
             (refused.unwrap_err().to_string(), asked)
         };
+        // The offer, the coin that paid for it, and then the same look.
         let (refused, count) = post().await;
-        assert_eq!(count, 1 + 2 + MAX_READS);
+        assert_eq!(count, 2 + 2 + MAX_READS);
         if payments == MAX_READS {
             assert!(refused.contains("more transactions than one look"));
         }
         let (refused, count) = post().await;
         assert!(refused.contains("still open"), "{refused}");
-        assert_eq!(count, 1 + 2 + 1);
+        assert_eq!(count, 2 + 2 + 1);
     }
 }
 

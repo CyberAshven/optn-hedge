@@ -1,6 +1,7 @@
 //! The bot's decisions: what to quote, which coin to use, what a contract
 //! waits for and which offers to take.
 
+use optn_core::address::Network;
 use optn_core::draft::TOKEN_OUTPUT_SATOSHIS;
 use optn_core::offer::Coin;
 use optn_core::offer_series::{OnchainOffer, OnchainOfferStatus};
@@ -9,7 +10,10 @@ use optn_core::series::Side;
 use optn_core::tx::{Assets, TokenAmount};
 use optn_core::types::{Contract, ContractStatus};
 use optn_mm::keeper::{affordable_payout, Rate, USUAL_COSTS};
-use optn_mm::{choose_coin, funding_action, lots_to_take, quote_limits, FundingAction};
+use optn_mm::{
+    choose_coin, funding_action, is_wanted, lots_to_take, quote_limits, BookOrder, Config,
+    FundingAction,
+};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -18,6 +22,49 @@ fn quotes_straddle_mid_by_the_half_spread() {
     assert_eq!(quote_limits(0, 25), (-25, 25));
     assert_eq!(quote_limits(40, 10), (30, 50));
     assert_eq!(quote_limits(-15, 0), (-15, -15));
+}
+
+/// After a restart with other settings the old quotes have to go.
+#[test]
+fn a_quote_stays_only_while_the_settings_ask_for_it() {
+    let config = Config {
+        series: vec!["USD-HEDGE-1D".into(), "USD-HEDGE-7D".into()],
+        lots: 10,
+        mid_bps: 5,
+        half_spread_bps: 25,
+        take_lots: 0,
+        max_fee_bps: 100,
+        settle_margin_bps: None,
+        settle_daily_satoshis: 0,
+        shelf: None,
+        network: Network::Chipnet,
+    };
+    let is_wanted_with = |changes: Value| {
+        let mut order = json!({
+            "id": "a", "seriesId": "USD-HEDGE-7D", "side": "short", "lots": 10,
+            "limitPremiumBps": -20, "traderPubkey": "02", "fundingOutpoints": [],
+            "signature": "", "filledLots": 0,
+        });
+        let changes = changes.as_object().unwrap().clone();
+        order.as_object_mut().unwrap().extend(changes);
+        let order: BookOrder = serde_json::from_value(order).unwrap();
+        is_wanted(&order, &config)
+    };
+    assert!(is_wanted_with(json!({})));
+    assert!(is_wanted_with(
+        json!({"side": "long", "limitPremiumBps": 30})
+    ));
+    for changes in [
+        json!({"side": "long"}),
+        json!({"limitPremiumBps": -19}),
+        json!({"limitPremiumBps": -21}),
+        json!({"lots": 9}),
+        json!({"lots": 11}),
+        json!({"filledLots": 1}),
+        json!({"seriesId": "USD-HEDGE-30D"}),
+    ] {
+        assert!(!is_wanted_with(changes.clone()), "{changes}");
+    }
 }
 
 fn coin(id: &str, satoshis: i64) -> Coin {

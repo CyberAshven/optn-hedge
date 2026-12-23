@@ -604,12 +604,46 @@ async fn an_option_is_offered_bought_and_used() {
     assert_eq!(page.event().await["option"]["status"], "exercised");
 }
 
+/// Quotes one lot, and does nothing about options.
+fn bot_config() -> BotConfig {
+    BotConfig {
+        series: vec![SERIES.into()],
+        lots: 1,
+        mid_bps: 0,
+        half_spread_bps: 25,
+        take_lots: 0,
+        max_fee_bps: 100,
+        settle_margin_bps: None,
+        settle_daily_satoshis: 0,
+        shelf: None,
+        network: Network::Chipnet,
+    }
+}
+
+/// The reference bot with these coins next to a server, and a full faucet of
+/// test dollars. Its key is there twice, to look at its coins.
+fn bot_next_to(
+    world: &World,
+    api: &Api,
+    config: BotConfig,
+    coins: &[i64],
+) -> (Arc<Mutex<Bot>>, Trader) {
+    let full = TxOutput::holding(&dollars(100_000_000), &faucet_locking_bytecode()).unwrap();
+    world.chain.add(payment_of(vec![full]));
+    let owner = Trader::new(77);
+    for satoshis in coins {
+        world.fund(&owner, *satoshis);
+    }
+    let endpoint = Endpoint::parse(&format!("http://{}", api.0)).unwrap();
+    let bot = Bot::new(endpoint, Trader::new(77).key, config);
+    (Arc::new(Mutex::new(bot)), owner)
+}
+
 /// The reference bot next to a server, with options of `kind` that end while one
 /// BCH costs `price`.
 struct Keeper {
     world: World,
     bot: Arc<Mutex<Bot>>,
-    /// The same key, to look at its coins.
     owner: Trader,
     options: Vec<OptionRecord>,
     price: i64,
@@ -630,29 +664,15 @@ impl Keeper {
         daily: i64,
     ) -> Keeper {
         let (world, api) = world(&[]).await;
-        let full = TxOutput::holding(&dollars(100_000_000), &faucet_locking_bytecode()).unwrap();
-        world.chain.add(payment_of(vec![full]));
         let offered = world.offer_options(kind, count).await;
         let signed = world.sign_option_take(&world.long, &offered);
         let options = world.app.submit_option_spends(&signed).await.unwrap();
-        let owner = Trader::new(77);
-        for satoshis in coins {
-            world.fund(&owner, *satoshis);
-        }
         let config = BotConfig {
-            series: vec![SERIES.into()],
-            lots: 1,
-            mid_bps: 0,
-            half_spread_bps: 25,
-            take_lots: 0,
-            max_fee_bps: 100,
             settle_margin_bps: margin,
             settle_daily_satoshis: daily,
-            network: Network::Chipnet,
+            ..bot_config()
         };
-        let endpoint = Endpoint::parse(&format!("http://{}", api.0)).unwrap();
-        let bot = Bot::new(endpoint, Trader::new(77).key, config);
-        let bot = Arc::new(Mutex::new(bot));
+        let (bot, owner) = bot_next_to(&world, &api, config, coins);
         Keeper {
             world,
             bot,
