@@ -32,22 +32,34 @@ interface OptionsPageProps {
 }
 
 const KINDS = [
-  { kind: 'put', title: 'Right to sell BCH', hint: 'Protects against a falling price', writer: 'You lock dollars' },
-  { kind: 'call', title: 'Right to buy BCH', hint: 'Gains from a rising price', writer: 'You lock BCH' },
+  { kind: 'put', title: 'Right to sell BCH', hint: 'Protects against a falling price', locks: 'dollars' },
+  { kind: 'call', title: 'Right to buy BCH', hint: 'Gains from a rising price', locks: 'BCH' },
 ] as const;
 
-const FIELDS: Array<{ name: Exclude<keyof OptionForm, 'kind'>; label: (token: DollarToken) => string }> = [
-  { name: 'size', label: () => 'BCH in one option' },
-  { name: 'strike', label: (token) => `Price of one BCH (${token.symbol})` },
-  { name: 'premium', label: () => 'Premium you ask (BCH)' },
-  { name: 'lots', label: () => `Number of options (up to ${MAX_LOTS})` },
-  { name: 'offerHours', label: () => 'On offer for (hours)' },
-  { name: 'days', label: () => 'Runs for (days)' },
+const FIELDS: Array<{ name: Exclude<keyof OptionForm, 'kind'>; label: string }> = [
+  { name: 'size', label: 'BCH in one option' },
+  { name: 'strike', label: 'Price of one BCH (USD)' },
+  { name: 'premium', label: 'Premium you ask (BCH)' },
+  { name: 'lots', label: `Options (1 to ${MAX_LOTS})` },
+  { name: 'offerHours', label: 'On offer for (hours)' },
+  { name: 'days', label: 'Runs for (days)' },
 ];
 
 const muted = { color: 'var(--text-muted)', fontSize: '0.85rem' } as const;
 const spread = { display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' } as const;
-const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** Why something failed. The network turns a coin that is already spent down in words nobody understands. */
+function reason(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  const isSpent = /mempool-conflict|missing-?inputs|missingorspent/i.test(text);
+  return isSpent ? 'Somebody else was faster, so nothing happened. Look again and retry.' : text;
+}
+
+const outpointsOf = (coins: OwnedCoin[]): string =>
+  coins
+    .map(({ txid, vout }) => `${txid}:${vout}`)
+    .sort()
+    .join();
 
 /** Total satoshis and dollars in the wallet. */
 function balanceOf(coins: OwnedCoin[], token: DollarToken): { satoshis: bigint; dollars: bigint } {
@@ -128,16 +140,26 @@ export function OptionsPage({ oracles, network, wallet, walletStatus, onOpenWall
     return () => timers.forEach(clearInterval);
   }, [refresh, refreshCoins]);
 
-  const run = async (action: () => Promise<string>) => {
+  /** Every action moves coins of the wallet, and the next one has to start from what it left. */
+  const run = async (action: (wallet: WizardConnectWallet) => Promise<string>) => {
+    if (!connected) return onOpenWallet();
     setBusy(true);
     setMessage({ kind: 'info', text: 'Check your wallet and approve the request there.' });
     try {
-      setMessage({ kind: 'success', text: await action() });
+      const before = outpointsOf(await walletCoins(wallet));
+      setMessage({ kind: 'success', text: await action(wallet) });
+      void refresh();
+      for (let look = 0; look < 10; look += 1) {
+        const after = await walletCoins(wallet);
+        setCoins(after);
+        if (outpointsOf(after) !== before) break;
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+      }
     } catch (error) {
       setMessage({ kind: 'error', text: reason(error) });
+      void refresh();
     } finally {
       setBusy(false);
-      await Promise.all([refresh(), refreshCoins()]);
     }
   };
 
@@ -203,12 +225,10 @@ export function OptionsPage({ oracles, network, wallet, walletStatus, onOpenWall
               className="btn btn-sm btn-primary"
               disabled={busy}
               onClick={() =>
-                connected
-                  ? void run(async () => {
-                      await buyOption(wallet, option, swap, token);
-                      return `Bought. You may ${rightText(swap, token)} until ${timeText(option.terms.expiry)}. See My options.`;
-                    })
-                  : onOpenWallet()
+                void run(async (buyer) => {
+                  await buyOption(buyer, option, swap, token);
+                  return `Bought. You may ${rightText(swap, token)} until ${timeText(option.terms.expiry)}. See My options.`;
+                })
               }
             >
               Buy this right
@@ -243,8 +263,8 @@ export function OptionsPage({ oracles, network, wallet, walletStatus, onOpenWall
             style={{ marginTop: 6 }}
             disabled={busy}
             onClick={() =>
-              void run(async () => {
-                await exerciseOption(wallet!, option, swap, token);
+              void run(async (holder) => {
+                await exerciseOption(holder, option, swap, token);
                 return `Done: you used the right to ${rightText(swap, token)}.`;
               })
             }
@@ -259,8 +279,8 @@ export function OptionsPage({ oracles, network, wallet, walletStatus, onOpenWall
             style={{ marginTop: 6 }}
             disabled={busy}
             onClick={() =>
-              void run(async () => {
-                await cancelOption(wallet!, option, swap, token);
+              void run(async (writer) => {
+                await cancelOption(writer, option, swap, token);
                 return `The offer is gone and your ${sidesText(swap, token).locked} are on their way back.`;
               })
             }
@@ -281,7 +301,7 @@ export function OptionsPage({ oracles, network, wallet, walletStatus, onOpenWall
         buyer decides whether to swap. After the end, what is locked goes back to the writer by itself.
       </p>
       {network === 'chipnet' && (
-        <div className="alert alert-info" style={{ ...spread, alignItems: 'center', marginBottom: 14 }}>
+        <div className="alert alert-info" style={{ ...spread, flexWrap: 'nowrap', alignItems: 'center', marginBottom: 14 }}>
           <span>
             For testing on chipnet. {token.symbol} is a free token that is worth nothing, and the contract has had no
             outside audit. {coins && <Balance coins={coins} token={token} />}
@@ -289,12 +309,9 @@ export function OptionsPage({ oracles, network, wallet, walletStatus, onOpenWall
           <button
             type="button"
             className="btn btn-sm"
+            style={{ flexShrink: 0 }}
             disabled={busy}
-            onClick={() =>
-              connected
-                ? void run(async () => `You got ${await claimTestDollars(wallet, network, token)}.`)
-                : onOpenWallet()
-            }
+            onClick={() => void run(async (claimer) => `You got ${await claimTestDollars(claimer, network, token)}.`)}
           >
             {connected ? 'Get test dollars' : 'Connect a wallet'}
           </button>
@@ -325,7 +342,7 @@ export function OptionsPage({ oracles, network, wallet, walletStatus, onOpenWall
         <div className="card">
           <h3 style={{ marginTop: 0 }}>Write an option</h3>
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            {KINDS.map(({ kind: side, title, writer }) => (
+            {KINDS.map(({ kind: side, title, locks }) => (
               <button
                 key={side}
                 type="button"
@@ -335,14 +352,21 @@ export function OptionsPage({ oracles, network, wallet, walletStatus, onOpenWall
                   setTyped(({ strike: _, ...rest }) => rest);
                 }}
               >
-                {title}: {writer.toLowerCase()}
+                {title}: you lock {locks}
               </button>
             ))}
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', columnGap: 14 }}>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
+              columnGap: 14,
+              alignItems: 'end',
+            }}
+          >
             {FIELDS.map(({ name, label }) => (
               <div key={name} className="field">
-                <label htmlFor={`option-${name}`}>{label(token)}</label>
+                <label htmlFor={`option-${name}`}>{label}</label>
                 <input
                   id={`option-${name}`}
                   className="input mono"
@@ -367,13 +391,11 @@ export function OptionsPage({ oracles, network, wallet, walletStatus, onOpenWall
             style={{ marginTop: 12 }}
             disabled={busy || (connected && read.problem !== undefined)}
             onClick={() =>
-              connected
-                ? void run(async () => {
-                    if (read.problem !== undefined) throw new Error(read.problem);
-                    const written = await writeOptions(wallet, read, token);
-                    return `${written.length === 1 ? 'The option is' : `${written.length} options are`} on offer.`;
-                  })
-                : onOpenWallet()
+              void run(async (writer) => {
+                if (read.problem !== undefined) throw new Error(read.problem);
+                const written = await writeOptions(writer, read, token);
+                return `${written.length === 1 ? 'The option is' : `${written.length} options are`} on offer.`;
+              })
             }
           >
             {connected ? 'Sign and offer' : 'Connect a wallet to write or buy'}
