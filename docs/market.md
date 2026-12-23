@@ -11,7 +11,7 @@ Both contracts let two people agree today on a price for later. So every offer i
 | End dates | 1, 7, 30 and 90 days from now | Every day (in UTC) on which an option on offer ends |
 | Sell BCH at | You take the hedge side: `price now / (1 + premium)` | You buy the right to sell: `dollars / (BCH + premium)` |
 | Buy BCH at | You take the long side: `price now / (1 + premium)` | You buy the right to buy: `dollars / (BCH - premium - 1,000 sats)` |
-| What you get at the end | This price | This price or a better one, because you never have to use the right |
+| What you get at the end | This price. The contract ends early when BCH falls to half of the start price or rises to ten times | This price or a better one, because you never have to use the right |
 | What else is in it | The price the oracle signs now. The order book only adds the premium | Nothing. The offers alone make the price |
 
 The hedge side pays the premium to the long side, and gets it when it is negative. The 1,000 sats of a right to buy are what the dollars sit on.

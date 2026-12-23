@@ -9,7 +9,7 @@ import type { MarketSummary } from '../types';
 const CONTRACTS = {
   hedges: {
     title: 'With an oracle',
-    promise: 'Exactly this price at the end. An outside oracle signs what BCH is worth then.',
+    promise: 'Exactly this price at the end, or sooner if BCH falls to half. An outside oracle signs what BCH is worth.',
   },
   options: {
     title: 'Without an oracle',
