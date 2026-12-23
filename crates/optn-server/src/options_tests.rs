@@ -386,7 +386,11 @@ async fn what_nobody_buys_or_uses_goes_home() {
         let at = async |clock: i64| {
             world.chain.ledger().tip.median_time_past = clock;
             world.set_clock(world.now().max(clock * 1_000));
-            world.app.reclaim_ended_options().await.unwrap()
+            let before = world.chain.ledger().attempts;
+            let sent = world.app.reclaim_ended_options().await.unwrap();
+            let tried = world.chain.ledger().attempts - before;
+            assert_eq!(tried, sent, "tried before the network allows it");
+            sent
         };
         // A locktime is final once the median time past is above it.
         assert_eq!(at(terms.offer_end).await, 0);
@@ -523,7 +527,7 @@ async fn few_looks_far_apart_prove_nothing() {
 #[tokio::test]
 async fn another_spend_of_the_same_coin_counts_at_once() {
     let world = World::new(&[]);
-    let lots = world.offer_options(OptionKind::Call, 2).await;
+    let lots = world.offer_options(OptionKind::Call, 3).await;
     // The first buyer's payment is replaced by that of another one.
     let first = buy(&world, &world.long, &lots[0]).await;
     world.chain.forget(&first.coin.txid);
@@ -535,6 +539,14 @@ async fn another_spend_of_the_same_coin_counts_at_once() {
     let cancelled = cancelled.unwrap().closed_txid.unwrap();
     world.chain.forget(&cancelled);
     let purchase = decode(&world.sign_option_take(&world.third, &lots[1]));
+    world.chain.add(purchase);
+    // A purchase loses although its buyer has used the option already.
+    let used = buy(&world, &world.long, &lots[2]).await;
+    let exercise = signed_exercise(&world, &world.long, &used);
+    let closed = world.app.submit_option_spend(&used.id, &exercise).await;
+    world.chain.forget(&closed.unwrap().closed_txid.unwrap());
+    world.chain.forget(&used.coin.txid);
+    let purchase = decode(&world.sign_option_take(&world.third, &lots[2]));
     world.chain.add(purchase);
 
     look(&world).await;
@@ -672,8 +684,10 @@ async fn test_dollars_come_out_of_the_faucet_and_nothing_else_does() {
 
     // This is no way to send other transactions.
     let other = payment(&[(claimer.script(), 5_000), (faucet, 1_000)]);
-    for hex in [other.encode_hex(), "00".into(), String::new()] {
-        assert!(world.app.claim_test_dollars(&hex).await.is_err());
+    let refused = world.app.claim_test_dollars(&other.encode_hex()).await;
+    assert!(refused.unwrap_err().to_string().contains("not a claim"));
+    for hex in ["00", ""] {
+        assert!(world.app.claim_test_dollars(hex).await.is_err());
     }
-    assert_eq!(world.chain.ledger().sent.len(), 1);
+    assert_eq!(world.chain.ledger().attempts, 1);
 }

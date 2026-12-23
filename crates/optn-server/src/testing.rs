@@ -64,6 +64,8 @@ pub struct Ledger {
     pub forgetful: bool,
     /// Transactions sent by the servers, oldest first.
     pub sent: Vec<Transaction>,
+    /// How many they tried to send, with the refused ones.
+    pub attempts: usize,
 }
 
 #[derive(Default)]
@@ -134,6 +136,7 @@ impl FakeChain {
 
     pub fn broadcast(&self, transaction: &Transaction) -> Result<String> {
         let mut ledger = self.online()?;
+        ledger.attempts += 1;
         if let Some(reason) = &ledger.refusal {
             bail!("{reason}");
         }
