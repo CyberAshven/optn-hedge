@@ -199,10 +199,6 @@ let core: Promise<Core> | undefined;
 
 /** Loads the core once, when a page first needs it. */
 export function loadCore(): Promise<Core> {
-  if (typeof WebAssembly === 'undefined') {
-    const why = 'This browser does not run WebAssembly, which the page needs to build and check transactions.';
-    return Promise.reject(new Error(`${why} On an iPhone or a Mac, Lockdown Mode turns it off.`));
-  }
   core ??= fetch(new URL('./optn.wasm', import.meta.url))
     .then((response) => {
       if (!response.ok) throw new Error(`The page could not load its core (HTTP ${response.status}).`);

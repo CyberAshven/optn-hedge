@@ -157,6 +157,16 @@ function MutualClose({
   const humanPrice = (raw?: string) =>
     raw === undefined ? '' : ` at ${(Number(raw) * priceScale).toFixed(2)} ${contract.unitCode}`;
 
+  let plan: ReturnType<typeof planClose> | undefined;
+  let refusal = problem;
+  if (core && side && open) {
+    try {
+      plan = planClose(core, contract, side, open);
+    } catch (err) {
+      refusal = `This proposal does not fit the contract. ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
   const run = async (action: () => Promise<MatchedContract>) => {
     setBusy(true);
     setError(null);
@@ -184,11 +194,11 @@ function MutualClose({
     );
   } else if (!side) {
     body = <div className="alert alert-info">This wallet is not a party to this contract.</div>;
-  } else if (!core) {
-    body = <div className={`alert alert-${problem ? 'error' : 'info'}`}>{problem ?? 'Loading.'}</div>;
-  } else if (open) {
+  } else if (refusal || !core) {
+    body = <div className={`alert alert-${refusal ? 'error' : 'info'}`}>{refusal ?? 'Loading.'}</div>;
+  } else if (open && plan) {
+    const accepted = plan;
     const signedByMe = side === 'short' ? open.shortSigned : open.longSigned;
-    const plan = planClose(core, contract, side, open);
     body = (
       <>
         <div className="alert alert-info">
@@ -204,7 +214,7 @@ function MutualClose({
             type="button"
             className="btn btn-primary btn-sm"
             disabled={busy}
-            onClick={() => void run(() => acceptClose(wallet!, contract, side, plan))}
+            onClick={() => void run(() => acceptClose(wallet!, contract, side, accepted))}
           >
             Sign and close now
           </button>
