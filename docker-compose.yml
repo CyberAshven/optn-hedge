@@ -82,6 +82,27 @@ services:
       # With the https profile, set WEB_BIND=127.0.0.1 and WEB_PORT=8081 so Caddy owns 80/443.
       - "${WEB_BIND:-0.0.0.0}:${WEB_PORT:-80}:80"
 
+  # Pays out options that have ended, so that their holders have nothing to do.
+  bot:
+    profiles: ["bot"]
+    build:
+      context: .
+      dockerfile: Dockerfile.mm
+    restart: unless-stopped
+    depends_on:
+      - server
+    # The user who owns the key file, because nobody else may read it.
+    user: "${BOT_UID:-1000}:${BOT_GID:-1000}"
+    environment:
+      OPTN_API_URL: "http://server:8080"
+      MM_NETWORK: "${BCH_NETWORK:-mainnet}"
+      MM_WIF_FILE: "/run/secrets/bot_wallet"
+      # The comma means no series. Name some to let the bot trade the hedge contracts too.
+      MM_SERIES: "${MM_SERIES:-,}"
+      MM_SETTLE_DAILY_SATS: "${MM_SETTLE_DAILY_SATS:-30000000}"
+    secrets:
+      - bot_wallet
+
   caddy:
     profiles: ["https"]
     image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
@@ -102,6 +123,10 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+
+secrets:
+  bot_wallet:
+    file: "${BOT_WALLET_FILE:-./bot-wallet.json}"
 
 volumes:
   optn_hedge_data:

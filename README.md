@@ -158,7 +158,18 @@ docker compose --profile oracle up -d --build
 
 If `oracle` ever goes down, `server` automatically fails over to `FALLBACK_ORACLE_RELAY_URL` and automatically switches back once `oracle` recovers.
 
-### 3. Public HTTPS
+### 3. With a bot that pays out options
+
+On chipnet the site offers options too, and somebody has to pay them out at the end. Run a bot for that next to the server. Give it a wallet of its own, put the key of that wallet into a file that only you can read, set `BOT_WALLET_FILE=/abs/path/bot-wallet.json` in `.env`, then run:
+
+```bash
+docker compose --profile bot up -d --build
+docker compose --profile bot logs bot   # shows the address of the bot: send it some chipnet coins
+```
+
+It settles options and does nothing else. What it pays, and what limits that, is described in [crates/optn-mm](crates/optn-mm/README.md).
+
+### 4. Public HTTPS
 
 Point a domain's DNS at the server and open ports 80 and 443. In `.env` set `DOMAIN=your.domain`, `WEB_BIND=127.0.0.1` and `WEB_PORT=8081`, then:
 
@@ -168,7 +179,7 @@ docker compose --profile https up -d --build
 
 Caddy (`Caddyfile`) obtains and renews the certificate itself, redirects HTTP to HTTPS, and adds HSTS and the usual security headers.
 
-### 4. Check before you open
+### 5. Check before you open
 
 `docker compose run --rm server optn-server preflight` (without Docker: `optn-server preflight`) reads the same settings as the server and reports what is wrong or missing: payout addresses and their network, every Electrum server's height, the oracle's price age and end date, the Chainlink check, the database, backups and the order size cap. It changes nothing and exits with an error while a check fails.
 
