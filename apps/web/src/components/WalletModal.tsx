@@ -20,6 +20,21 @@ interface WalletModalProps {
   onClose: () => void;
 }
 
+/**
+ * Browsers have `navigator.clipboard` over https and on localhost only. On a plain network address, such as
+ * http://192.168.0.10:8080, the older way still works.
+ */
+async function copyText(text: string): Promise<void> {
+  if (navigator.clipboard) return navigator.clipboard.writeText(text);
+  const field = document.createElement('textarea');
+  field.value = text;
+  document.body.append(field);
+  field.select();
+  const copied = document.execCommand('copy');
+  field.remove();
+  if (!copied) throw new Error('This browser does not let the page copy. Use the QR code or "Open in wallet".');
+}
+
 function WizardConnectSection({
   wallet,
   status,
@@ -30,6 +45,7 @@ function WizardConnectSection({
   const [qr, setQr] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [copiedUri, setCopiedUri] = useState<string | null>(null);
 
   useEffect(() => {
     if (status.state !== 'pairing' || !status.qrUri) {
@@ -94,9 +110,15 @@ function WizardConnectSection({
             <button
               type="button"
               className="btn btn-sm"
-              onClick={() => void navigator.clipboard?.writeText(status.uri ?? '')}
+              onClick={() =>
+                void run(async () => {
+                  const uri = status.uri ?? '';
+                  await copyText(uri);
+                  setCopiedUri(uri);
+                })
+              }
             >
-              Copy link
+              {copiedUri === status.uri ? 'Link copied' : 'Copy link'}
             </button>
           </div>
           <span style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>

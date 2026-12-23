@@ -73,7 +73,7 @@ What the contract fixes:
 
 You need a chipnet wallet with a little chipnet BCH, as for contract 1. The dollars are TEST-USD, a free token that is worth nothing.
 
-1. Connect the wallet and open the page **Options (no oracle)**.
+1. Connect the wallet and open the page **Options (no oracle)**. The address of the site with `#options` at the end leads straight to it.
 2. Press **Get test dollars**. Each time you get 10,000 TEST-USD.
 3. Buy a right that is on offer. The premium is paid at once, and the option appears under **My options**.
 4. Press **Use it** before the end, and the swap happens in one transaction. That also works when it does not pay off, so you can try it right away. The page tells you which of the two is the case.
