@@ -1,7 +1,7 @@
 //! Price oracles: the public keys contracts can settle on, the 16-byte price
 //! message, and the check that the oracle signed it.
 
-use crate::crypto::{parse_public_key, sha256, verify_schnorr};
+use crate::crypto::{parse_public_key, sha256, verify_schnorr, Key};
 use crate::{bail, number, Result};
 use serde::Serialize;
 
@@ -226,6 +226,24 @@ pub fn iso_time(unix_seconds: i64) -> String {
     )
 }
 
+/// Unix seconds from a time like `2028-04-15T00:00:00.123Z`, without its fraction.
+pub fn unix_time(iso: &str) -> Option<i64> {
+    let part = |start: usize, end: usize| iso.get(start..end)?.parse::<i64>().ok();
+    let (year, month, day) = (part(0, 4)?, part(5, 7)?, part(8, 10)?);
+    let (hour, minute, second) = (part(11, 13)?, part(14, 16)?, part(17, 19)?);
+    if !iso.ends_with('Z') || !(1..=12).contains(&month) {
+        return None;
+    }
+    // Years are counted from March, so that a leap day is the last day of one.
+    let (year, month) = match month {
+        3.. => (year, month - 3),
+        _ => (year - 1, month + 9),
+    };
+    let leap_days = year / 4 - year / 100 + year / 400;
+    let days = year * 365 + leap_days + (month * 153 + 2) / 5 + day - 1 - 719_468;
+    Some(((days * 24 + hour) * 60 + minute) * 60 + second)
+}
+
 // ---------------------------------------------------------------------------
 // Price messages
 
@@ -263,6 +281,59 @@ pub fn parse_price_message(message_hex: &str) -> Result<PriceMessage> {
     })
 }
 
+/// A message as an oracle signs it: when, its number among all messages, its
+/// number among the prices or what kind of other message it is, and the content.
+fn message(timestamp: i64, sequence: i64, number: i64, content: &[u8]) -> Result<Vec<u8>> {
+    let mut message = Vec::with_capacity(12 + content.len());
+    for (name, value) in [("time", timestamp), ("sequence", sequence)] {
+        if value <= 0 {
+            bail!("The {name} of an oracle message must be positive, got {value}");
+        }
+        message.extend(word(value)?);
+    }
+    message.extend(word(number)?);
+    message.extend(content);
+    Ok(message)
+}
+
+/// Scripts read these numbers, so they have to fit into 4 bytes with a sign.
+fn word(value: i64) -> Result<[u8; 4]> {
+    match i32::try_from(value) {
+        Ok(value) if value < i32::MAX => Ok(value.to_le_bytes()),
+        _ => bail!("{value} does not fit into an oracle message"),
+    }
+}
+
+/// What an oracle says about itself. The kinds are negative numbers of the
+/// PriceOracle specification.
+pub fn metadata_message(
+    timestamp: i64,
+    sequence: i64,
+    kind: i32,
+    content: &str,
+) -> Result<Vec<u8>> {
+    if kind >= 0 {
+        bail!("The kind of a metadata message must be negative, got {kind}");
+    }
+    message(timestamp, sequence, kind.into(), content.as_bytes())
+}
+
+impl PriceMessage {
+    /// The 16 bytes that [`parse_price_message`] reads.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        if self.price_sequence <= 0 || self.price <= 0 {
+            bail!("The price and its sequence must be positive in a price message");
+        }
+        let price = word(self.price)?;
+        message(
+            self.timestamp,
+            self.message_sequence,
+            self.price_sequence,
+            &price,
+        )
+    }
+}
+
 /// A price message with the oracle's signature over it, both in hex.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -272,6 +343,13 @@ pub struct SignedPrice {
 }
 
 impl SignedPrice {
+    pub fn sign(oracle: &Key, message: &[u8]) -> SignedPrice {
+        SignedPrice {
+            message_hex: hex::encode(message),
+            signature_hex: hex::encode(oracle.sign_schnorr(&sha256(message))),
+        }
+    }
+
     /// Whether `oracle_public_key` signed the message, the way the contracts check it.
     pub fn is_signed_by(&self, oracle_public_key: &str) -> bool {
         let (Ok(key), Ok(message), Ok(signature)) = (
@@ -339,15 +417,9 @@ pub(crate) mod tests {
         sequence: i32,
         price: i32,
     ) -> SignedPrice {
-        let mut message = Vec::new();
-        message.extend_from_slice(&(timestamp as u32).to_le_bytes());
-        message.extend_from_slice(&(sequence as u32).to_le_bytes());
-        message.extend_from_slice(&sequence.to_le_bytes());
-        message.extend_from_slice(&price.to_le_bytes());
-        SignedPrice {
-            signature_hex: hex::encode(key.sign_schnorr(&sha256(&message))),
-            message_hex: hex::encode(message),
-        }
+        // By hand, because this also makes messages that no oracle would sign.
+        let words = [timestamp as i32, sequence, sequence, price];
+        SignedPrice::sign(key, &words.map(i32::to_le_bytes).concat())
     }
 
     #[test]
@@ -357,6 +429,32 @@ pub(crate) mod tests {
         assert_eq!(iso_time(951_782_400), "2000-02-29T00:00:00.000Z");
         assert_eq!(iso_time(1_839_412_800), "2028-04-15T12:00:00.000Z");
         assert_eq!(iso_time(4_102_444_799), "2099-12-31T23:59:59.000Z");
+    }
+
+    #[test]
+    fn written_dates_are_read_back() {
+        for seconds in [
+            0,
+            951_782_399,
+            951_782_400,
+            1_709_164_800,
+            1_796_601_600,
+            4_102_444_800,
+        ] {
+            assert_eq!(unix_time(&iso_time(seconds)), Some(seconds));
+        }
+        assert_eq!(
+            unix_time("2026-12-23T22:11:10.288422740Z"),
+            Some(1_798_063_870)
+        );
+        for wrong in [
+            "",
+            "2026-12-23",
+            "2026-13-23T22:11:10Z",
+            "2026-12-23T22:11:10+01:00",
+        ] {
+            assert_eq!(unix_time(wrong), None, "{wrong}");
+        }
     }
 
     #[test]
@@ -380,6 +478,58 @@ pub(crate) mod tests {
         assert!(usd.check_maturity(latest + 1).is_err());
         assert!(usd.is_open_for_new_contracts(latest - 7_200));
         assert!(!usd.is_open_for_new_contracts(latest - 7_199));
+    }
+
+    /// The messages of `vendor/priceoracle-library` for the same numbers.
+    #[test]
+    fn messages_are_those_of_the_reference_library() {
+        let price = PriceMessage {
+            timestamp: 1_796_601_600,
+            message_sequence: 7,
+            price_sequence: 1,
+            price: 41_235,
+        };
+        let bytes = price.to_bytes().unwrap();
+        assert_eq!(hex::encode(&bytes), "00f7156b070000000100000013a10000");
+        assert_eq!(parse_price_message(&hex::encode(&bytes)).unwrap(), price);
+        let ending = metadata_message(1_796_601_600, 4, -5, "1900000000").unwrap();
+        assert_eq!(
+            hex::encode(&ending),
+            "00f7156b04000000fbffffff31393030303030303030"
+        );
+        let key = Key::from_secret(&[42; 32]).unwrap();
+        let signed = SignedPrice::sign(&key, &bytes);
+        assert!(signed.is_signed_by(&key.public_key_hex()));
+        assert_eq!(signed.signature_hex, "24b8ecf659adbd369e92bb2f507b23953cbe28a3a177221a66695c2e7d5a656f3db2005a69a7c7b98a51a8c851a13045d550e0ff629b747af4f7b86d213c7e42");
+    }
+
+    #[test]
+    fn a_message_holds_only_numbers_that_scripts_can_read() {
+        let largest = i64::from(i32::MAX) - 1;
+        let price = |timestamp, sequence, price| {
+            let message = PriceMessage {
+                timestamp,
+                message_sequence: sequence,
+                price_sequence: sequence,
+                price,
+            };
+            message.to_bytes()
+        };
+        assert!(price(largest, largest, largest).is_ok());
+        assert!(price(1, 1, 1).is_ok());
+        for (timestamp, sequence, value) in [
+            (largest + 1, 1, 1),
+            (1, largest + 1, 1),
+            (1, 1, largest + 1),
+            (0, 1, 1),
+            (1, 0, 1),
+            (1, 1, 0),
+            (1, 1, -1),
+        ] {
+            assert!(price(timestamp, sequence, value).is_err());
+        }
+        assert!(metadata_message(1, 1, 0, "").is_err());
+        assert!(metadata_message(1, 1, -1, "").is_ok());
     }
 
     #[test]

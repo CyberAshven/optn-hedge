@@ -13,7 +13,7 @@ use std::ops::RangeInclusive;
 use std::sync::Mutex;
 
 /// Prices kept per oracle, two weeks of one a minute.
-const MAX_HISTORY: usize = 20_000;
+pub const MAX_HISTORY: usize = 20_000;
 /// A price fetched more recently than this is not fetched again.
 const TICK_FRESH_MS: i64 = 20_000;
 
@@ -84,6 +84,44 @@ struct RelayMessage {
     message: String,
     #[serde(default)]
     signature: String,
+}
+
+/// Up to `count` prices that the oracle signed, the newest ones or those with
+/// price sequences from the first to the second of `range`.
+pub async fn read_relay(
+    http: &Http,
+    relay: &str,
+    public_key: &str,
+    count: usize,
+    range: Option<(i64, i64)>,
+) -> Result<Vec<OraclePrice>> {
+    let mut url = format!("{relay}/api/v1/oracleMessages?publicKey={public_key}&count={count}");
+    if let Some((first, last)) = range {
+        url += &format!("&minDataSequence={first}&maxDataSequence={last}");
+    }
+    let body = http.fetch(url, None).await?;
+    let answer: RelayAnswer = serde_json::from_str(&body)
+        .map_err(|_| Error::new(format!("{relay}: the answer is not a list of messages")))?;
+    let mut signed_by_oracle = 0;
+    let mut prices = Vec::new();
+    for item in &answer.oracle_messages {
+        let signed = SignedPrice {
+            message_hex: item.message.to_lowercase(),
+            signature_hex: item.signature.to_lowercase(),
+        };
+        if !signed.is_signed_by(public_key) {
+            continue;
+        }
+        signed_by_oracle += 1;
+        // Other kinds of message are signed too; they are no prices.
+        if let Ok(message) = parse_price_message(&signed.message_hex) {
+            prices.push(OraclePrice { signed, message });
+        }
+    }
+    if signed_by_oracle == 0 && !answer.oracle_messages.is_empty() {
+        bail!("{relay} returned messages with invalid signatures for {public_key}");
+    }
+    Ok(prices)
 }
 
 impl Prices {
@@ -211,7 +249,7 @@ impl Prices {
             };
             // What a relay lacks, or does not answer, is left to the next one.
             let count = (last - missing + 1) as usize;
-            let fetched = self.fetch_from(relay, &key, count, Some((missing, last)));
+            let fetched = read_relay(&self.http, relay, &key, count, Some((missing, last)));
             let fetched = fetched.await.unwrap_or_default();
             self.remember(&key, &fetched);
             // Taken from the answer, because old prices may not fit in the history.
@@ -222,48 +260,12 @@ impl Prices {
             .collect()
     }
 
-    async fn fetch_from(
-        &self,
-        relay: &str,
-        public_key: &str,
-        count: usize,
-        range: Option<(i64, i64)>,
-    ) -> Result<Vec<OraclePrice>> {
-        let mut url = format!("{relay}/api/v1/oracleMessages?publicKey={public_key}&count={count}");
-        if let Some((first, last)) = range {
-            url += &format!("&minDataSequence={first}&maxDataSequence={last}");
-        }
-        let body = self.http.fetch(url, None).await?;
-        let answer: RelayAnswer = serde_json::from_str(&body)
-            .map_err(|_| Error::new(format!("{relay}: the answer is not a list of messages")))?;
-        let mut signed_by_oracle = 0;
-        let mut prices = Vec::new();
-        for item in &answer.oracle_messages {
-            let signed = SignedPrice {
-                message_hex: item.message.to_lowercase(),
-                signature_hex: item.signature.to_lowercase(),
-            };
-            if !signed.is_signed_by(public_key) {
-                continue;
-            }
-            signed_by_oracle += 1;
-            // Other kinds of message are signed too; they are no prices.
-            if let Ok(message) = parse_price_message(&signed.message_hex) {
-                prices.push(OraclePrice { signed, message });
-            }
-        }
-        if signed_by_oracle == 0 && !answer.oracle_messages.is_empty() {
-            bail!("{relay} returned messages with invalid signatures for {public_key}");
-        }
-        Ok(prices)
-    }
-
     /// The newest `count` prices, from the first relay that answers. An own
     /// relay without messages has failed; the public one may have none yet.
     async fn fetch_newest(&self, public_key: &str, count: usize) -> Result<Vec<OraclePrice>> {
         let mut errors: Vec<String> = Vec::new();
         for (source, relay) in &self.relays {
-            let mut answer = self.fetch_from(relay, public_key, count, None).await;
+            let mut answer = read_relay(&self.http, relay, public_key, count, None).await;
             if *source != Source::Fallback && answer.as_ref().is_ok_and(Vec::is_empty) {
                 answer = Err(Error::new(format!("no messages for {public_key}")));
             }

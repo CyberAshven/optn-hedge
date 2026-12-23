@@ -12,6 +12,7 @@ use crate::orderbook::{CreateOfferRequest, TakeRequest};
 use crate::prices::OraclePrice;
 use crate::records::{OptionRecord, SeriesOrder};
 use crate::store::Store;
+use axum::Router;
 use optn_core::address::{address_to_locking_bytecode, p2pkh_address, Network};
 use optn_core::crypto::{hash160, sha256, Key};
 use optn_core::draft::{Draft, Holding, WalletCoin, TOKEN_OUTPUT_SATOSHIS};
@@ -31,9 +32,11 @@ use optn_core::types::{Contract, Mode, Side};
 use optn_core::{bail, Error, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use tokio::net::TcpListener;
 
 /// When the oracle signed its first price, 400.00 USD.
 pub const START: i64 = 1_760_000_000;
@@ -797,6 +800,15 @@ fn server(
     let clock = Arc::new(move || clock.load(Ordering::Relaxed));
     let chain = Some(Chain::Fake(chain.clone()));
     Arc::new(App::with(config.unwrap(), store, chain, http, clock).unwrap())
+}
+
+/// Serves these routes on a free port of this machine.
+pub async fn serve(router: Router) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let service = router.into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, service).await });
+    address
 }
 
 /// An empty directory, deleted when dropped.

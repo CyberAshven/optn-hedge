@@ -17,8 +17,7 @@ pub const DATABASE_FILE: &str = "optn-hedge.db";
 /// Batches kept in memory for the API. The database keeps them all.
 const BATCHES_IN_MEMORY: usize = 5_000;
 
-const SCHEMA_VERSION: i64 = 4;
-const SCHEMA: [&str; SCHEMA_VERSION as usize] = [
+const SCHEMA: [&str; 4] = [
     "CREATE TABLE offers (id TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
      CREATE TABLE contracts (address TEXT PRIMARY KEY, status TEXT NOT NULL, body TEXT NOT NULL) STRICT;
      CREATE INDEX contracts_status ON contracts (status);
@@ -39,7 +38,7 @@ const SCHEMA: [&str; SCHEMA_VERSION as usize] = [
     "DELETE FROM options;",
 ];
 
-fn database(error: rusqlite::Error) -> Error {
+pub fn database(error: rusqlite::Error) -> Error {
     Error::new(format!("Database error: {error}"))
 }
 
@@ -98,41 +97,54 @@ fn load<T: DeserializeOwned>(db: &Connection, sql: &str) -> Result<Vec<T>> {
     Ok(out)
 }
 
-fn migrate(db: &mut Connection) -> Result<()> {
+/// Opens the database in `path`, or an empty one in memory, and brings it to
+/// the last of the `schema` steps. A change is on disk before it counts as done.
+pub fn open_database(path: Option<&Path>, schema: &[&str]) -> Result<Connection> {
+    let db = match path {
+        Some(path) => Connection::open(path),
+        None => Connection::open_in_memory(),
+    };
+    let db = db.map_err(database)?;
+    if path.is_some() {
+        db.pragma_update(None, "journal_mode", "WAL")
+            .map_err(database)?;
+    }
+    db.pragma_update(None, "synchronous", "FULL")
+        .map_err(database)?;
+    db.busy_timeout(Duration::from_secs(5)).map_err(database)?;
     let version: i64 = db
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(database)?;
-    if version > SCHEMA_VERSION {
-        bail!("Database schema version {version} is newer than this server ({SCHEMA_VERSION}).");
-    }
-    let steps = SCHEMA[version as usize..].concat();
+    let newest = schema.len();
+    let Some(steps) = schema.get(version as usize..) else {
+        bail!("Database schema version {version} is newer than this server ({newest}).");
+    };
     db.execute_batch(&format!(
-        "BEGIN IMMEDIATE; {steps} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+        "BEGIN IMMEDIATE; {} PRAGMA user_version = {newest}; COMMIT;",
+        steps.concat()
     ))
-    .map_err(database)
+    .map_err(database)?;
+    Ok(db)
+}
+
+pub fn create_directory(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir)
+        .map_err(|error| Error::new(format!("Cannot create {dir:?}: {error}")))
 }
 
 impl Store {
     pub fn open(data_dir: &Path) -> Result<Store> {
-        std::fs::create_dir_all(data_dir)
-            .map_err(|error| Error::new(format!("Cannot create {data_dir:?}: {error}")))?;
+        create_directory(data_dir)?;
         let path = data_dir.join(DATABASE_FILE);
-        let db = Connection::open(&path).map_err(database)?;
-        db.pragma_update(None, "journal_mode", "WAL")
-            .map_err(database)?;
-        Store::load(db, Some(path))
+        Store::load(open_database(Some(&path), &SCHEMA)?, Some(path))
     }
 
     /// Forgotten when dropped: for commands that keep nothing, and for tests.
     pub fn in_memory() -> Result<Store> {
-        Store::load(Connection::open_in_memory().map_err(database)?, None)
+        Store::load(open_database(None, &SCHEMA)?, None)
     }
 
-    fn load(mut db: Connection, path: Option<PathBuf>) -> Result<Store> {
-        db.pragma_update(None, "synchronous", "FULL")
-            .map_err(database)?;
-        db.busy_timeout(Duration::from_secs(5)).map_err(database)?;
-        migrate(&mut db)?;
+    fn load(db: Connection, path: Option<PathBuf>) -> Result<Store> {
         let p2p_offers: Vec<StoredP2pOffer> = load(&db, "SELECT body FROM offers")?;
         let contracts: Vec<Contract> = load(&db, "SELECT body FROM contracts")?;
         let orders: Vec<SeriesOrder> = load(&db, "SELECT body FROM orders")?;
@@ -443,6 +455,8 @@ mod tests {
     use optn_core::option::OptionKind;
     use optn_core::types::Side;
     use serde_json::json;
+
+    const SCHEMA_VERSION: i64 = SCHEMA.len() as i64;
 
     /// An order in the words of the first versions of the server.
     fn order_json(id: &str) -> String {

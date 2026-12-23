@@ -11,13 +11,15 @@ use std::sync::Mutex;
 
 /// Chainlink BCH/USD on BNB Chain: a new answer at least every 900 s, 8 decimals.
 const FEED: &str = "0x43d80f616DAf0b0B42a928EeD32147dC59027D41";
+pub const HEARTBEAT_MS: i64 = 900_000;
 const LATEST_ROUND_DATA: &str = "0xfeaf968c";
-const MAX_AGE_MS: i64 = 900_000 + 120_000;
+const MAX_AGE_MS: i64 = HEARTBEAT_MS + 120_000;
 
+/// Dollars for one BCH and when Chainlink said so.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Reference {
-    price: f64,
-    updated_at_ms: i64,
+pub struct Reference {
+    pub price: f64,
+    pub updated_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -65,25 +67,18 @@ impl PriceGuard {
         }
     }
 
-    /// Reads the feed from the first node that answers.
     pub async fn refresh(&self) {
-        let request = json!({"jsonrpc": "2.0", "id": 1, "method": "eth_call",
-            "params": [{"to": FEED, "data": LATEST_ROUND_DATA}, "latest"]});
-        for url in &self.rpc_urls {
-            let answer = self
-                .http
-                .fetch(url.clone(), Some(request.to_string()))
-                .await;
-            let read = answer.and_then(|body| read_answer(&body));
-            let mut state = self.state.lock().unwrap();
-            match read {
-                Ok(reference) => {
-                    state.reference = Some(reference);
-                    state.last_error = None;
-                    return;
-                }
-                Err(error) => state.last_error = Some(error.to_string()),
+        if self.rpc_urls.is_empty() {
+            return;
+        }
+        let read = read_feed(&self.http, &self.rpc_urls).await;
+        let mut state = self.state.lock().unwrap();
+        match read {
+            Ok(reference) => {
+                state.reference = Some(reference);
+                state.last_error = None;
             }
+            Err(error) => state.last_error = Some(error.to_string()),
         }
     }
 
@@ -143,6 +138,21 @@ impl PriceGuard {
             last_error: self.state.lock().unwrap().last_error.clone(),
         }
     }
+}
+
+/// Reads the feed from the first node that answers.
+pub async fn read_feed(http: &Http, rpc_urls: &[String]) -> Result<Reference> {
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "eth_call",
+        "params": [{"to": FEED, "data": LATEST_ROUND_DATA}, "latest"]});
+    let mut read = Err(Error::new("There is no Chainlink node to ask"));
+    for url in rpc_urls {
+        let answer = http.fetch(url.clone(), Some(request.to_string())).await;
+        read = answer.and_then(|body| read_answer(&body));
+        if read.is_ok() {
+            break;
+        }
+    }
+    read
 }
 
 fn read_answer(body: &str) -> Result<Reference> {

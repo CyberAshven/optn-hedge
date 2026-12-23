@@ -1,5 +1,6 @@
-//! Outgoing HTTP: oracle relays and the Chainlink JSON-RPC nodes.
+//! Outgoing HTTP: oracle relays, exchanges and JSON-RPC nodes.
 
+use base64::Engine;
 use optn_core::{Error, Result};
 use std::sync::Arc;
 use std::time::Duration;
@@ -45,13 +46,32 @@ impl Http {
     /// Fetches `url`, with a POST when there is a JSON body. An answer that is
     /// not 2xx is an error.
     pub async fn fetch(&self, url: String, json_body: Option<String>) -> Result<String> {
+        self.blocking(move |http| http.fetch_blocking(&url, json_body.as_deref(), None))
+            .await
+    }
+
+    /// Posts a JSON body to a server that asks for a login.
+    pub async fn post_as(&self, url: String, body: String, login: String) -> Result<String> {
+        self.blocking(move |http| http.fetch_blocking(&url, Some(&body), Some(&login)))
+            .await
+    }
+
+    async fn blocking(
+        &self,
+        request: impl FnOnce(Http) -> Result<String> + Send + 'static,
+    ) -> Result<String> {
         let http = self.clone();
-        tokio::task::spawn_blocking(move || http.fetch_blocking(&url, json_body.as_deref()))
+        tokio::task::spawn_blocking(move || request(http))
             .await
             .unwrap_or_else(|error| Err(Error::new(format!("Request failed: {error}"))))
     }
 
-    fn fetch_blocking(&self, url: &str, json_body: Option<&str>) -> Result<String> {
+    fn fetch_blocking(
+        &self,
+        url: &str,
+        json_body: Option<&str>,
+        login: Option<&str>,
+    ) -> Result<String> {
         #[allow(clippy::infallible_destructuring_match)] // In tests it is not.
         let agent = match self {
             Http::Real(agent) => agent,
@@ -59,10 +79,14 @@ impl Http {
             Http::Fake(answer) => return answer(url, json_body),
         };
         let response = match json_body {
-            Some(body) => agent
-                .post(url)
-                .header("Content-Type", "application/json")
-                .send(body),
+            Some(body) => {
+                let mut request = agent.post(url).header("Content-Type", "application/json");
+                if let Some(login) = login {
+                    let basic = base64::engine::general_purpose::STANDARD.encode(login);
+                    request = request.header("Authorization", format!("Basic {basic}"));
+                }
+                request.send(body)
+            }
             None => agent.get(url).call(),
         };
         response
