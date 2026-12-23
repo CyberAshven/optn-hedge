@@ -5,12 +5,13 @@
 //! allowed, so anybody can run the same thing next to it.
 
 use crate::app::App;
+use crate::chain::{HistoryItem, Utxo};
 use crate::offers::{SubmitOfferRequest, LOOK_FOR_DROPPED_SECONDS};
 use crate::records::{OptionRecord, OptionStatus, StoredOption};
 use crate::store::Changes;
 use optn_core::draft::Holding;
 use optn_core::option::{
-    build_reclaim, decode_announcement, decode_spend, OptionSpend, OptionTerms, MAX_LOTS,
+    build_reclaim, decode_announcement, decode_spend, OptionKind, OptionSpend, MAX_LOTS,
 };
 use optn_core::tokens::{dollar_tokens, faucet_locking_bytecode};
 use optn_core::tx::{TokenAmount, Transaction, TxInput};
@@ -18,10 +19,17 @@ use optn_core::{bail, Error, Result};
 use serde::Deserialize;
 use serde_json::json;
 use std::cmp::Reverse;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 pub const MAX_LISTED_OPTIONS: usize = 2_000;
 /// The longest an option may run. The writer's coins are locked for that long.
 const MAX_OPTION_SECONDS: i64 = 366 * 86_400;
+/// Transactions read in one look. Anybody can pay to the script of an option,
+/// and every payment is one more to read. The next look goes on from there.
+const MAX_READS: usize = 200;
+/// How many transactions, and coins they spend, are remembered.
+const MAX_REMEMBERED: usize = 100_000;
 
 /// Which options to list: by default the ones on offer.
 #[derive(Debug, Default, Deserialize)]
@@ -88,7 +96,13 @@ impl OptionRecord {
         moves.into_iter().flatten().collect()
     }
 
-    /// From when on anyone may send the collateral home.
+    /// Whether this record has moved on from where `other` still is.
+    fn is_ahead_of(&self, other: &OptionRecord) -> bool {
+        let (own, other) = (self.trail(), other.trail());
+        other.len() < own.len() && own.starts_with(&other)
+    }
+
+    /// From when on anyone may send the collateral home. `None` once nothing is locked.
     fn end(&self) -> Option<i64> {
         match self.status {
             OptionStatus::Open => Some(self.terms.offer_end),
@@ -107,28 +121,39 @@ impl StoredOption {
         }
     }
 
+    /// The transaction that made the offer. It may have made others too.
+    fn offering_txid(&self) -> &str {
+        let id = &self.option.id;
+        id.split_once(':').map_or(id, |(txid, _)| txid)
+    }
+
+    /// The record as it was first offered.
+    fn as_offered(&self) -> Result<StoredOption> {
+        let mut option = self.option.clone();
+        let Some(Ok(vout)) = option.id.split_once(':').map(|(_, vout)| vout.parse()) else {
+            bail!("Option {} has no valid id.", option.id);
+        };
+        (option.coin.txid, option.coin.vout) = (self.offering_txid().into(), vout);
+        option.status = OptionStatus::Open;
+        option.holder_pubkey = None;
+        option.bought_txid = None;
+        option.closed_txid = None;
+        Ok(StoredOption::new(option))
+    }
+
     /// The record as of the last of its transactions that cannot vanish any
     /// more, or as it was first offered.
     fn as_confirmed(&self) -> Result<StoredOption> {
-        let mut option = self.option.clone();
-        option.closed_txid = None;
-        if option.bought_txid.is_some() && option.bought_txid == self.confirmed_txid {
-            option.status = OptionStatus::Bought;
-        } else {
-            let first_coin = option.id.split_once(':');
-            let Some((txid, Ok(vout))) = first_coin.map(|(txid, vout)| (txid, vout.parse())) else {
-                bail!("Option {} has no valid id.", option.id);
+        let mut known = self.as_offered()?;
+        if self.option.bought_txid.is_some() && self.option.bought_txid == self.confirmed_txid {
+            known.option = OptionRecord {
+                status: OptionStatus::Bought,
+                closed_txid: None,
+                ..self.option.clone()
             };
-            (option.coin.txid, option.coin.vout) = (txid.into(), vout);
-            option.status = OptionStatus::Open;
-            option.holder_pubkey = None;
-            option.bought_txid = None;
         }
-        Ok(StoredOption {
-            option,
-            confirmed_txid: self.confirmed_txid.clone(),
-            absent: None,
-        })
+        known.confirmed_txid = self.confirmed_txid.clone();
+        Ok(known)
     }
 
     /// Whether the chain can still tell something new about it.
@@ -141,6 +166,188 @@ impl StoredOption {
             _ => true,
         }
     }
+}
+
+/// The coins that transactions spend. That never changes, so nothing has to be
+/// read at every look.
+#[derive(Default)]
+pub struct SpentCoins {
+    by_txid: HashMap<String, Vec<String>>,
+    size: usize,
+}
+
+impl SpentCoins {
+    fn remember(&mut self, transaction: &Transaction) {
+        let txid = transaction.txid();
+        if self.by_txid.contains_key(&txid) {
+            return;
+        }
+        let size = 1 + transaction.inputs.len();
+        if self.size + size > MAX_REMEMBERED {
+            *self = SpentCoins::default();
+        }
+        self.size += size;
+        let spent = transaction.inputs.iter().map(TxInput::outpoint);
+        self.by_txid.insert(txid, spent.collect());
+    }
+
+    /// Whether the transaction spends the coin, or is not known yet.
+    fn may_spend(&self, txid: &str, coin: &str) -> bool {
+        let spent = self.by_txid.get(txid);
+        spent.is_none_or(|spent| spent.iter().any(|spent| spent == coin))
+    }
+}
+
+/// One look at everything a transaction offered. Its lots share their script,
+/// so what the chain server says about it is asked once.
+struct Look<'a> {
+    app: &'a App,
+    coins: HashMap<Vec<u8>, Vec<Utxo>>,
+    histories: HashMap<Vec<u8>, Vec<HistoryItem>>,
+    /// The transactions that moved one of the options on.
+    moves: HashMap<String, Transaction>,
+    reads: usize,
+}
+
+impl<'a> Look<'a> {
+    fn new(app: &'a App) -> Look<'a> {
+        Look {
+            app,
+            coins: HashMap::new(),
+            histories: HashMap::new(),
+            moves: HashMap::new(),
+            reads: 0,
+        }
+    }
+
+    async fn transaction(&mut self, txid: &str) -> Result<Transaction> {
+        if let Some(known) = self.moves.get(txid) {
+            return Ok(known.clone());
+        }
+        if self.reads == MAX_READS {
+            bail!(
+                "There are more transactions than one look reads. The next one goes on from here."
+            );
+        }
+        self.reads += 1;
+        let transaction = self.app.chain()?.transaction(txid).await?;
+        let mut known = self.app.spent_coins.lock().unwrap();
+        known.remember(&transaction);
+        Ok(transaction)
+    }
+
+    async fn fate(&mut self, option: &OptionRecord, expected: &[&String]) -> Result<Fate> {
+        let (chain, script) = (self.app.chain()?, option.locking_bytecode()?);
+        let outpoint = option.coin.outpoint();
+        if !self.coins.contains_key(&script) {
+            let coins = chain.utxos(&script).await?;
+            self.coins.insert(script.clone(), coins);
+        }
+        let mut coins = self.coins[&script].iter();
+        if let Some(coin) = coins.find(|coin| coin.outpoint() == outpoint) {
+            let is_confirmed = coin.height > 0;
+            return Ok(Fate::Unspent { is_confirmed });
+        }
+        if !self.histories.contains_key(&script) {
+            let history = chain.history(&script).await?;
+            self.histories.insert(script.clone(), history);
+        }
+        let history = &self.histories[&script];
+        let is_known = history.iter().any(|item| item.txid == option.coin.txid);
+        // Anybody can send something to this script, so the spend seen last
+        // time comes first, and after it the newest.
+        let mut candidates: Vec<HistoryItem> = {
+            let known = self.app.spent_coins.lock().unwrap();
+            let may_spend = |item: &&HistoryItem| known.may_spend(&item.txid, &outpoint);
+            history.iter().rev().filter(may_spend).cloned().collect()
+        };
+        candidates.retain(|item| item.txid != option.coin.txid);
+        candidates.sort_by_key(|item| !expected.contains(&&item.txid));
+        for item in candidates {
+            let transaction = self.transaction(&item.txid).await?;
+            let mut inputs = transaction.inputs.iter();
+            if inputs.any(|input| input.outpoint() == outpoint) {
+                self.moves.insert(item.txid, transaction.clone());
+                let is_confirmed = item.height > 0;
+                return Ok(Fate::Spent {
+                    transaction,
+                    is_confirmed,
+                });
+            }
+        }
+        Ok(match is_known {
+            true => Fate::Unspent {
+                is_confirmed: false,
+            },
+            false => Fate::Unknown,
+        })
+    }
+
+    /// Follows the collateral from the coin of `seen` to where it is now.
+    /// `None` when the chain does not show that coin.
+    async fn walk(
+        &mut self,
+        mut seen: StoredOption,
+        expected: &[&String],
+    ) -> Result<Option<StoredOption>> {
+        let mut is_first = true;
+        while !seen.option.status.is_over() {
+            match self.fate(&seen.option, expected).await? {
+                Fate::Unspent { is_confirmed } => {
+                    if is_confirmed {
+                        seen.confirmed_txid = Some(seen.option.coin.txid.clone());
+                    }
+                    break;
+                }
+                Fate::Spent {
+                    transaction,
+                    is_confirmed,
+                } => {
+                    seen.option = seen.option.after(&transaction)?;
+                    if is_confirmed {
+                        seen.confirmed_txid = Some(transaction.txid());
+                    }
+                }
+                Fate::Unknown if is_first => return Ok(None),
+                // Its transaction was just read, so the coin is there.
+                Fate::Unknown => break,
+            }
+            is_first = false;
+        }
+        Ok(Some(seen))
+    }
+
+    /// Where the chain says the collateral is now. `None` when it shows nothing of the option.
+    async fn sight(&mut self, stored: &StoredOption) -> Result<Option<StoredOption>> {
+        let expected = stored.option.trail();
+        let seen = self.walk(stored.as_confirmed()?, &expected).await?;
+        if seen.is_some() || stored.confirmed_txid.is_none() {
+            return Ok(seen);
+        }
+        // What was in a block only gives way to something else in its place.
+        match self.walk(stored.as_offered()?, &expected).await? {
+            Some(seen) if !stored.option.is_ahead_of(&seen.option) => Ok(Some(seen)),
+            _ => bail!("the chain server does not show a coin that was in a block"),
+        }
+    }
+}
+
+/// Shortens a list to what may be listed. Each kind has half of the room, and
+/// what the other one leaves, because coins and dollars cannot be compared.
+fn cut<K: Ord>(
+    options: Vec<Arc<StoredOption>>,
+    rank: impl Fn(&OptionRecord) -> K,
+) -> Vec<Arc<StoredOption>> {
+    let is_call = |stored: &Arc<StoredOption>| stored.option.kind == OptionKind::Call;
+    let (mut calls, mut puts): (Vec<_>, Vec<_>) = options.into_iter().partition(is_call);
+    let room_beside = |other: &[_]| MAX_LISTED_OPTIONS - other.len().min(MAX_LISTED_OPTIONS / 2);
+    let rooms = [room_beside(&puts), room_beside(&calls)];
+    for (kind, room) in [&mut calls, &mut puts].into_iter().zip(rooms) {
+        kind.sort_by_key(|stored| rank(&stored.option));
+        kind.truncate(room);
+    }
+    calls.append(&mut puts);
+    calls
 }
 
 impl App {
@@ -156,35 +363,35 @@ impl App {
             .ok_or_else(|| Error::new("Option not found."))
     }
 
-    /// Newest first.
+    /// Newest first. Strangers can fill the book, and can write options in the
+    /// name of any key. So a list that gets too long keeps what is held by one
+    /// of the keys, which only the key itself can have bought, and then the largest.
     pub fn list_options(&self, query: &OptionsQuery) -> Vec<OptionRecord> {
         let keys: Option<Vec<&str>> = query.public_keys.as_deref().map(|k| k.split(',').collect());
-        let status = match &keys {
-            Some(_) => query.status,
-            None => Some(query.status.unwrap_or(OptionStatus::Open)),
-        };
-        let is_party = |option: &OptionRecord, key: &str| {
-            option.terms.writer_pubkey == key || option.holder_pubkey.as_deref() == Some(key)
-        };
+        let is_one_of = |key: &str| keys.as_ref().is_some_and(|keys| keys.contains(&key));
+        let is_held =
+            |option: &OptionRecord| option.holder_pubkey.as_deref().is_some_and(is_one_of);
+        let now = self.now_seconds();
         let mut options = self.store.options();
         options.retain(|stored| {
             let option = &stored.option;
-            status.is_none_or(|status| option.status == status)
-                && keys
-                    .as_ref()
-                    .is_none_or(|keys| keys.iter().any(|key| is_party(option, key)))
+            if keys.is_some() {
+                let has_status = query.status.is_none_or(|status| option.status == status);
+                return has_status && (is_held(option) || is_one_of(&option.terms.writer_pubkey));
+            }
+            let has_ended = option.status == OptionStatus::Open && option.terms.offer_end <= now;
+            option.status == query.status.unwrap_or(OptionStatus::Open) && !has_ended
         });
+        if options.len() > MAX_LISTED_OPTIONS {
+            options = cut(options, |option| {
+                let size = Reverse(option.coin.assets.amount());
+                (option.end().is_none(), !is_held(option), size)
+            });
+        }
         options.sort_by_key(|stored| Reverse(stored.option.created_at_ms));
-        options.truncate(
-            query
-                .limit
-                .unwrap_or(MAX_LISTED_OPTIONS)
-                .min(MAX_LISTED_OPTIONS),
-        );
-        options
-            .into_iter()
-            .map(|stored| stored.option.clone())
-            .collect()
+        options.truncate(query.limit.unwrap_or(MAX_LISTED_OPTIONS));
+        let records = options.iter().map(|stored| stored.option.clone());
+        records.collect()
     }
 
     // -- offering, buying, exercising, cancelling ----------------------------
@@ -196,10 +403,23 @@ impl App {
         let (transaction, is_new) = request.transaction(chain).await?;
         let _lock = self.locks.lock(&transaction.txid()).await;
         let offers = self.announced_options(&transaction)?;
-        if is_new {
-            check_times(&offers[0].terms, self.now_seconds())?;
-            chain.broadcast(&transaction).await?;
+        let (terms, now) = (&offers[0].terms, self.now_seconds());
+        if terms.expiry > now + MAX_OPTION_SECONDS {
+            bail!("An option may run for a year at most.");
         }
+        if is_new {
+            if terms.offer_end <= now {
+                bail!("The offer would end before it starts.");
+            }
+            if let Err(error) = chain.broadcast(&transaction).await {
+                if chain.tip().await.is_ok() {
+                    return Err(error);
+                }
+                self.look_out_for(offers)?;
+                bail!("The network does not answer, so it is not known whether the offer went out. If it did, it is listed as soon as the network answers again. ({error})");
+            }
+        }
+        let mut look = Look::new(self);
         let mut listed = Vec::new();
         for offer in offers {
             let known = self.store.option(&offer.id);
@@ -207,14 +427,16 @@ impl App {
                 listed.push(known.option.clone());
                 continue;
             }
-            let mut stored = StoredOption::new(offer);
-            if !is_new {
-                // It may have been bought since, and its holder looks for a server that knows it.
-                match self.sight(&stored).await? {
-                    Some(seen) if !seen.option.status.is_over() => stored = seen,
-                    _ => continue,
-                }
-            }
+            // It may have been bought since, and its holder looks for a server that knows it.
+            let offered = StoredOption::new(offer);
+            let stored = match look.sight(&offered).await {
+                Ok(Some(seen)) if seen.option.status.is_over() => continue,
+                Ok(Some(seen)) => seen,
+                // It was sent just now. The next looks follow it.
+                _ if is_new => offered,
+                Ok(None) => continue,
+                Err(error) => return Err(error),
+            };
             self.save_option(stored.clone())?;
             listed.push(stored.option);
         }
@@ -222,6 +444,17 @@ impl App {
             bail!("The chain shows nothing of this transaction that is still open.");
         }
         Ok(listed)
+    }
+
+    /// Keeps offers that may or may not have gone out, for the next looks to find.
+    fn look_out_for(&self, offers: Vec<OptionRecord>) -> Result<()> {
+        for mut offer in offers {
+            if self.store.option(&offer.id).is_none() {
+                offer.status = OptionStatus::Dropped;
+                self.save_option(StoredOption::new(offer))?;
+            }
+        }
+        Ok(())
     }
 
     /// The offers in a transaction: each output that holds what its announcement says.
@@ -334,86 +567,12 @@ impl App {
         Ok(())
     }
 
-    async fn fate(&self, option: &OptionRecord, expected: &[&String]) -> Result<Fate> {
-        let (chain, script) = (self.chain()?, option.locking_bytecode()?);
-        let outpoint = option.coin.outpoint();
-        let coins = chain.utxos(&script).await?;
-        if let Some(coin) = coins.iter().find(|coin| coin.outpoint() == outpoint) {
-            let is_confirmed = coin.height > 0;
-            return Ok(Fate::Unspent { is_confirmed });
-        }
-        let mut history = chain.history(&script).await?;
-        let known = history.len();
-        history.retain(|item| item.txid != option.coin.txid);
-        let is_known = history.len() < known;
-        // Anybody can send something to this script, so the spend seen last
-        // time comes first, and after it the newest.
-        history.reverse();
-        history.sort_by_key(|item| !expected.contains(&&item.txid));
-        for item in history {
-            let transaction = chain.transaction(&item.txid).await?;
-            let mut inputs = transaction.inputs.iter();
-            if inputs.any(|input| input.outpoint() == outpoint) {
-                let is_confirmed = item.height > 0;
-                return Ok(Fate::Spent {
-                    transaction,
-                    is_confirmed,
-                });
-            }
-        }
-        Ok(match is_known {
-            true => Fate::Unspent {
-                is_confirmed: false,
-            },
-            false => Fate::Unknown,
-        })
-    }
-
-    /// Where the chain says the collateral is now. `None` when it shows nothing of the option.
-    async fn sight(&self, stored: &StoredOption) -> Result<Option<StoredOption>> {
-        let mut seen = stored.as_confirmed()?;
-        let expected = stored.option.trail();
-        let mut is_first = true;
-        while !seen.option.status.is_over() {
-            match self.fate(&seen.option, &expected).await? {
-                Fate::Unspent { is_confirmed } => {
-                    if is_confirmed {
-                        seen.confirmed_txid = Some(seen.option.coin.txid.clone());
-                    }
-                    break;
-                }
-                Fate::Spent {
-                    transaction,
-                    is_confirmed,
-                } => {
-                    seen.option = seen.option.after(&transaction)?;
-                    if is_confirmed {
-                        seen.confirmed_txid = Some(transaction.txid());
-                    }
-                }
-                Fate::Unknown if seen.confirmed_txid.as_ref() == Some(&seen.option.coin.txid) => {
-                    bail!("the chain server does not show a coin that was in a block")
-                }
-                Fate::Unknown if is_first => return Ok(None),
-                // Its transaction was just read, so the coin is there.
-                Fate::Unknown => break,
-            }
-            is_first = false;
-        }
-        Ok(Some(seen))
-    }
-
     /// Brings a record in line with the chain: at once when the chain shows more
     /// or something else, and only after a while when it shows less. The caller
     /// holds the lock of the option.
-    async fn follow_option(&self, stored: StoredOption) -> Result<()> {
-        let seen = self.sight(&stored).await?;
-        let shows_less = |seen: &StoredOption| {
-            let (trail, seen) = (stored.option.trail(), seen.option.trail());
-            seen.len() < trail.len() && trail.starts_with(&seen)
-        };
-        let updated = match seen {
-            Some(seen) if !shows_less(&seen) => seen,
+    async fn follow_option(&self, look: &mut Look<'_>, stored: StoredOption) -> Result<()> {
+        let updated = match look.sight(&stored).await? {
+            Some(seen) if !stored.option.is_ahead_of(&seen.option) => seen,
             None if stored.option.status == OptionStatus::Dropped => return Ok(()),
             behind => {
                 let absent = self.absence(stored.absent.as_ref());
@@ -432,20 +591,22 @@ impl App {
         self.save_option(updated)
     }
 
-    /// Looks at every option that is not over for good.
+    /// Looks at every option that is not over for good, one offering transaction at a time.
     pub async fn refresh_options(&self) {
-        for stored in self.store.options() {
-            if !stored.is_watched(self.now_seconds()) {
-                continue;
-            }
-            let id = &stored.option.id;
-            let _lock = self.lock_option(id).await;
-            let followed = match self.stored_option(id) {
-                Ok(stored) => self.follow_option(stored).await,
-                Err(error) => Err(error),
-            };
-            if let Err(error) = followed {
-                eprintln!("Option {id} skipped: {error}");
+        // In the order of their ids, which begin with that transaction.
+        let mut watched = self.store.options();
+        watched.retain(|stored| stored.is_watched(self.now_seconds()));
+        for lots in watched.chunk_by(|a, b| a.offering_txid() == b.offering_txid()) {
+            let _lock = self.locks.lock(lots[0].offering_txid()).await;
+            let mut look = Look::new(self);
+            for id in lots.iter().map(|lot| &lot.option.id) {
+                let followed = match self.stored_option(id) {
+                    Ok(stored) => self.follow_option(&mut look, stored).await,
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = followed {
+                    eprintln!("Option {id} skipped: {error}");
+                }
             }
         }
     }
@@ -491,17 +652,6 @@ impl App {
             ..stored
         })
     }
-}
-
-/// Refuses what is most likely a slip, before any coin is locked.
-fn check_times(terms: &OptionTerms, now_seconds: i64) -> Result<()> {
-    if terms.offer_end <= now_seconds {
-        bail!("The offer would end before it starts.");
-    }
-    if terms.expiry > now_seconds + MAX_OPTION_SECONDS {
-        bail!("An option may run for a year at most.");
-    }
-    Ok(())
 }
 
 #[cfg(test)]

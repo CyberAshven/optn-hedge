@@ -51,16 +51,12 @@ pub fn locking_bytecode_of_key(public_key: &str) -> Result<Vec<u8>> {
 
 /// The wallet's coins of one token, or its plain BCH coins, largest first.
 pub fn largest_first<'a>(wallet: &'a [WalletCoin], category: Option<&str>) -> Vec<&'a WalletCoin> {
-    let amount = |coin: &WalletCoin| match &coin.coin.assets.token {
-        Some(token) => token.amount,
-        None => coin.coin.assets.satoshis,
-    };
     let is_wanted = |coin: &&WalletCoin| {
         let token = coin.coin.assets.token.as_ref();
         token.map(|token| token.category.as_str()) == category
     };
     let mut coins: Vec<_> = wallet.iter().filter(is_wanted).collect();
-    coins.sort_by_key(|coin| Reverse(amount(coin)));
+    coins.sort_by_key(|coin| Reverse(coin.coin.assets.amount()));
     coins
 }
 

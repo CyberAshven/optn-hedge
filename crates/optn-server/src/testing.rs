@@ -58,6 +58,8 @@ pub struct Ledger {
     pub refusal: Option<String>,
     /// A broadcast arrives, but its answer gets lost.
     pub loses_answers: bool,
+    /// The chain server goes away once it has taken a transaction.
+    pub leaves_after_sending: bool,
     /// No question gets an answer.
     pub offline: bool,
     /// Answers as if no transaction had ever touched any script.
@@ -66,6 +68,8 @@ pub struct Ledger {
     pub sent: Vec<Transaction>,
     /// How many they tried to send, with the refused ones.
     pub attempts: usize,
+    /// How many questions were asked, with those nobody answered.
+    pub asked: usize,
 }
 
 #[derive(Default)]
@@ -77,7 +81,8 @@ impl FakeChain {
     }
 
     fn online(&self) -> Result<MutexGuard<'_, Ledger>> {
-        let ledger = self.ledger();
+        let mut ledger = self.ledger();
+        ledger.asked += 1;
         if ledger.offline {
             bail!("chain server offline");
         }
@@ -143,6 +148,7 @@ impl FakeChain {
         ledger.check(transaction)?;
         ledger.transactions.push((transaction.clone(), 0));
         ledger.sent.push(transaction.clone());
+        ledger.offline = ledger.leaves_after_sending;
         if ledger.loses_answers {
             bail!("no answer");
         }

@@ -1,8 +1,10 @@
 use super::*;
 use crate::records::Absence;
-use crate::testing::{dollars, option_collateral, payment, payment_of, Trader, World, DAY};
+use crate::testing::{
+    dollars, option_collateral, payment, payment_of, spending, Trader, World, DAY,
+};
 use optn_core::address::{p2pkh_address, Network};
-use optn_core::option::{build_cancel, build_exercise, OptionKind, MAX_RECLAIM_FEE};
+use optn_core::option::{build_cancel, build_exercise, OptionTerms, MAX_RECLAIM_FEE};
 use optn_core::tokens::{build_claim, TEST_DOLLARS_PER_CLAIM};
 use optn_core::tx::{Assets, TxOutput};
 
@@ -197,6 +199,121 @@ async fn options_are_found_by_status_and_by_key() {
     assert_eq!(find(Some(OptionStatus::Open), &both, None), [""; 0]);
 }
 
+/// Puts `count` options into the database that differ from `like` by their id and by `change`.
+fn fill(world: &World, count: usize, like: &OptionRecord, change: impl Fn(&mut OptionRecord)) {
+    let first = world.app.store.options().len();
+    let copy = |n: usize| {
+        let mut option = like.clone();
+        option.id = format!("{:064x}:0", first + n);
+        option.created_at_ms = world.now();
+        change(&mut option);
+        StoredOption::new(option)
+    };
+    let options = (0..count).map(copy).collect();
+    let changes = Changes {
+        options,
+        ..Changes::default()
+    };
+    world.app.store.save(changes).unwrap();
+}
+
+#[tokio::test]
+async fn nobody_can_hide_an_option_behind_others() {
+    let world = World::new(&[]);
+    let put = offer(&world, OptionKind::Put).await;
+    let held = buy(&world, &world.long, &put).await;
+    let put = offer(&world, OptionKind::Put).await;
+    let call = offer(&world, OptionKind::Call).await;
+    world.advance(1_000);
+    let market = || listed(&world.app, OptionsQuery::default());
+    let tokens = |option: &mut OptionRecord, amount| {
+        option.coin.assets.token.as_mut().unwrap().amount = amount;
+    };
+    let largest = option_collateral(OptionKind::Put).amount();
+
+    // A full book, and one more: the smallest goes, not the oldest.
+    fill(&world, MAX_LISTED_OPTIONS - 2, &put, |option| {
+        tokens(option, 2)
+    });
+    assert_eq!(market().len(), MAX_LISTED_OPTIONS);
+    fill(&world, 1, &put, |option| tokens(option, 1));
+    let smallest = format!("{:064x}:0", world.app.store.options().len() - 1);
+    let book = market();
+    assert_eq!(book.len(), MAX_LISTED_OPTIONS);
+    assert!(book.contains(&put.id) && book.contains(&call.id) && !book.contains(&smallest));
+
+    // Larger numbers of dollars do not push out the BCH of a call.
+    let more = 10 * call.coin.assets.satoshis;
+    fill(&world, MAX_LISTED_OPTIONS, &put, |option| {
+        tokens(option, more)
+    });
+    let book = market();
+    assert_eq!(book.len(), MAX_LISTED_OPTIONS);
+    assert!(book.contains(&call.id) && !book.contains(&put.id));
+
+    // Anybody can write options in the name of the holder, but not sell them one.
+    let mine = OptionsQuery {
+        public_keys: Some(world.long.public_key()),
+        ..OptionsQuery::default()
+    };
+    fill(&world, MAX_LISTED_OPTIONS, &put, |option| {
+        option.terms.writer_pubkey = world.long.public_key();
+        tokens(option, largest + 1);
+    });
+    let own = listed(&world.app, mine);
+    assert_eq!(own.len(), MAX_LISTED_OPTIONS);
+    assert_eq!(own.last(), Some(&held.id), "newest first");
+}
+
+#[tokio::test]
+async fn each_kind_has_half_of_a_long_list_and_what_the_other_leaves() {
+    let world = World::new(&[]);
+    let mut of_kind = Vec::new();
+    for kind in KINDS {
+        let option = StoredOption::new(offer(&world, kind).await);
+        of_kind.push(Arc::new(option));
+    }
+    let (max, half) = (MAX_LISTED_OPTIONS, MAX_LISTED_OPTIONS / 2);
+    for (made, kept) in [
+        ([max + 1, 0], [max, 0]),
+        ([half + 1, half], [half, half]),
+        ([half - 1, max], [half - 1, half + 1]),
+        ([max, half - 1], [half + 1, half - 1]),
+        ([max, max], [half, half]),
+    ] {
+        let copies = |kind: usize| vec![of_kind[kind].clone(); made[kind]];
+        let list = cut([copies(1), copies(0)].concat(), |option| {
+            Reverse(option.coin.assets.amount())
+        });
+        let calls = list.iter().filter(|o| o.option.kind == OptionKind::Call);
+        let calls = calls.count();
+        assert_eq!([calls, list.len() - calls], kept, "{made:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_offer_leaves_the_market_at_its_end() {
+    let world = World::new(&[]);
+    let offered = offer(&world, OptionKind::Call).await;
+    let end = offered.terms.offer_end * 1_000;
+    let open = || OptionsQuery {
+        status: Some(OptionStatus::Open),
+        ..OptionsQuery::default()
+    };
+    world.set_clock(end - 1);
+    assert_eq!(listed(&world.app, OptionsQuery::default()), [&*offered.id]);
+    assert_eq!(listed(&world.app, open()), [&*offered.id]);
+    world.set_clock(end);
+    assert!(listed(&world.app, OptionsQuery::default()).is_empty());
+    assert!(listed(&world.app, open()).is_empty());
+    // Its writer still waits for it.
+    let written = OptionsQuery {
+        public_keys: Some(world.short.public_key()),
+        ..open()
+    };
+    assert_eq!(listed(&world.app, written), [&*offered.id]);
+}
+
 #[tokio::test]
 async fn another_server_needs_nothing_but_the_chain() {
     let world = World::new(&[]);
@@ -235,6 +352,74 @@ async fn another_server_needs_nothing_but_the_chain() {
     let refused = world.another_server(&[]);
     let refused = refused.submit_options(from_txid(txid)).await;
     assert!(refused.unwrap_err().to_string().contains("still open"));
+}
+
+#[tokio::test]
+async fn an_offer_posted_again_is_listed_the_way_the_chain_has_it() {
+    let world = World::new(&[]);
+    let kind = OptionKind::Call;
+    let signed = world.sign_options(&world.option_terms(kind), &option_collateral(kind), 2);
+    let post = async |app: &App| app.submit_options(from_hex(signed.clone())).await;
+    // A chain server that is slow to show it, and one that goes away after taking it.
+    world.chain.ledger().forgetful = true;
+    let lots = post(&world.app).await.unwrap();
+    assert!(lots.iter().all(|lot| lot.status == OptionStatus::Open));
+    world.chain.ledger().forgetful = false;
+    let other = World::new(&[]);
+    other.chain.ledger().leaves_after_sending = true;
+    let made = other.sign_options(&other.option_terms(kind), &option_collateral(kind), 1);
+    let offered = other.app.submit_options(from_hex(made)).await.unwrap();
+    assert_eq!(offered[0].status, OptionStatus::Open);
+
+    let cancel = signed_cancel(&world, &lots[0]);
+    let cancelled = world.app.submit_option_spend(&lots[0].id, &cancel).await;
+    cancelled.unwrap();
+    let bought = buy(&world, &world.long, &lots[1]).await;
+    let late = world.another_server(&[]);
+    assert_eq!(post(&late).await.unwrap(), std::slice::from_ref(&bought));
+    let used = signed_exercise(&world, &world.long, &bought);
+    let used = world.app.submit_option_spend(&bought.id, &used).await;
+    used.unwrap();
+    let refused = post(&world.another_server(&[])).await.unwrap_err();
+    assert!(refused.to_string().contains("still open"), "{refused}");
+}
+
+#[tokio::test]
+async fn an_offer_nobody_answered_for_is_found_when_it_did_go_out() {
+    let world = World::new(&[]);
+    let kind = OptionKind::Put;
+    let terms = world.option_terms(kind);
+    let signed = world.sign_options(&terms, &option_collateral(kind), 2);
+    let post = async || world.app.submit_options(from_hex(signed.clone())).await;
+    // A refusal is an answer.
+    world.chain.ledger().refusal = Some("mempool full".into());
+    assert_eq!(post().await.unwrap_err().to_string(), "mempool full");
+    assert!(world.app.store.options().is_empty());
+    world.chain.ledger().refusal = None;
+
+    world.chain.ledger().loses_answers = true;
+    world.chain.ledger().leaves_after_sending = true;
+    let unclear = post().await.unwrap_err().to_string();
+    assert!(unclear.contains("not known whether"), "{unclear}");
+    assert!(listed(&world.app, OptionsQuery::default()).is_empty());
+    look(&world).await;
+    assert!(listed(&world.app, OptionsQuery::default()).is_empty());
+    world.chain.ledger().offline = false;
+    look(&world).await;
+    let found = listed(&world.app, OptionsQuery::default());
+    assert_eq!(found.len(), 2);
+
+    // Asking again in the dark takes nothing away.
+    world.chain.ledger().offline = true;
+    assert!(post().await.is_err());
+    assert_eq!(listed(&world.app, OptionsQuery::default()), found);
+    world.chain.ledger().offline = false;
+    let clock = terms.offer_end + 1;
+    world.chain.ledger().tip.median_time_past = clock;
+    world.chain.ledger().loses_answers = false;
+    world.chain.ledger().leaves_after_sending = false;
+    world.set_clock(clock * 1_000);
+    assert_eq!(world.app.reclaim_ended_options().await, Ok(2));
 }
 
 // -- what is refused --------------------------------------------------------
@@ -308,6 +493,39 @@ async fn an_offer_ends_in_the_future_and_within_a_year() {
     let refused = submit(now + DAY, longest + 1).await.unwrap_err();
     assert!(refused.to_string().contains("a year at most"), "{refused}");
     assert_eq!(world.chain.ledger().sent.len(), 2);
+
+    // An offer that went out elsewhere has the same limit. One that is over still has to go home.
+    let post = async |offer_end: i64, expiry: i64| {
+        let terms = OptionTerms {
+            offer_end,
+            expiry,
+            ..world.option_terms(kind)
+        };
+        let signed = world.sign_options(&terms, &option_collateral(kind), 1);
+        let txid = world.chain.add(decode(&signed));
+        world.app.submit_options(from_txid(&txid)).await
+    };
+    assert!(post(now + DAY, longest).await.is_ok());
+    let refused = post(now + DAY, longest + 1).await.unwrap_err();
+    assert!(refused.to_string().contains("a year at most"), "{refused}");
+    let ended = post(now, now + DAY).await.unwrap();
+    assert_eq!(ended[0].status, OptionStatus::Open);
+}
+
+#[tokio::test]
+async fn one_transaction_lists_twenty_offers_at_most() {
+    let world = World::new(&[]);
+    let kind = OptionKind::Call;
+    let terms = world.option_terms(kind);
+    let locking = terms.locking_bytecode(None).unwrap();
+    let lot = TxOutput::holding(&option_collateral(kind), &locking).unwrap();
+    for (made, listed) in [(MAX_LOTS, MAX_LOTS), (MAX_LOTS + 1, MAX_LOTS)] {
+        let mut outputs = vec![lot.clone(); made];
+        outputs.push(TxOutput::new(0, terms.announcement().unwrap()).unwrap());
+        let txid = world.chain.add(payment_of(outputs));
+        let found = world.app.submit_options(from_txid(&txid)).await;
+        assert_eq!(found.unwrap().len(), listed);
+    }
 }
 
 #[tokio::test]
@@ -469,6 +687,97 @@ async fn whatever_happens_elsewhere_is_picked_up() {
         assert_eq!(used.closed_txid, Some(txid));
         assert_eq!(status(&world, &lots[2]), OptionStatus::Expired);
     }
+}
+
+/// The writer takes all lots back in one transaction, which no server is told about.
+fn cancel_together(world: &World, lots: &[OptionRecord]) -> String {
+    let mut cancel = decode(&signed_cancel(world, &lots[0]));
+    for lot in &lots[1..] {
+        let other = decode(&signed_cancel(world, lot));
+        cancel.inputs.extend(other.inputs);
+    }
+    world.chain.add(cancel)
+}
+
+#[tokio::test]
+async fn what_strangers_send_to_a_script_is_read_once() {
+    // What one look asks: the coins, the history, and transactions it has not seen.
+    let asked = async |world: &World| {
+        let before = world.chain.ledger().asked;
+        look(world).await;
+        world.chain.ledger().asked - before
+    };
+    for payments in [MAX_READS - 1, MAX_READS] {
+        let world = World::new(&[]);
+        let lots = world.offer_options(OptionKind::Put, MAX_LOTS).await;
+        assert_eq!(asked(&world).await, 1, "one question for all lots");
+        let cancelled = cancel_together(&world, &lots);
+        let script = lots[0].terms.locking_bytecode(None).unwrap();
+        for _ in 0..payments {
+            world.chain.add(payment(&[(script.clone(), 1_000)]));
+        }
+        let is_known = |status| lots.iter().all(|lot| self::status(&world, lot) == status);
+        assert_eq!(asked(&world).await, 2 + MAX_READS);
+        if payments == MAX_READS {
+            // The one that matters was next.
+            assert!(is_known(OptionStatus::Open));
+            assert_eq!(asked(&world).await, 2 + 1);
+        }
+        assert!(is_known(OptionStatus::Cancelled));
+        assert_eq!(asked(&world).await, 2 + 1);
+        world.chain.confirm(&cancelled);
+        look(&world).await;
+        assert_eq!(asked(&world).await, 0);
+
+        // The same for a server that is only told the txid.
+        let other = world.another_server(&[]);
+        let post = async || {
+            let before = world.chain.ledger().asked;
+            let refused = other.submit_options(from_txid(&lots[0].coin.txid)).await;
+            let asked = world.chain.ledger().asked - before;
+            (refused.unwrap_err().to_string(), asked)
+        };
+        let (refused, count) = post().await;
+        assert_eq!(count, 1 + 2 + MAX_READS);
+        if payments == MAX_READS {
+            assert!(refused.contains("more transactions than one look"));
+        }
+        let (refused, count) = post().await;
+        assert!(refused.contains("still open"), "{refused}");
+        assert_eq!(count, 1 + 2 + 1);
+    }
+}
+
+#[test]
+fn what_is_remembered_of_transactions_has_a_limit() {
+    let spending_coins = |count: u32| {
+        let mut transaction = spending(&"ab".repeat(32), 0);
+        let input = transaction.inputs.remove(0);
+        let coin = |prev_vout| TxInput {
+            prev_vout,
+            ..input.clone()
+        };
+        transaction.inputs = (0..count).map(coin).collect();
+        transaction
+    };
+    let coin = format!("{}:0", "ab".repeat(32));
+    let is_known = |known: &SpentCoins, transaction: &Transaction| {
+        let txid = transaction.txid();
+        !known.may_spend(&txid, "another coin")
+    };
+    let mut known = SpentCoins::default();
+    let large = spending_coins(MAX_REMEMBERED as u32 - 3);
+    let small = spending_coins(1);
+    known.remember(&large);
+    known.remember(&small);
+    known.remember(&small);
+    assert!(is_known(&known, &large) && is_known(&known, &small));
+    assert!(known.may_spend(&large.txid(), &coin) && known.may_spend(&small.txid(), &coin));
+    // It is full now, and starts again.
+    let next = spending_coins(0);
+    known.remember(&next);
+    assert!(!is_known(&known, &large) && !is_known(&known, &small));
+    assert!(is_known(&known, &next));
 }
 
 #[tokio::test]
@@ -653,6 +962,33 @@ async fn what_was_in_a_block_stays() {
     world.chain.ledger().offline = true;
     look(&world).await;
     assert_eq!(now_on(&world.app, &lots[1]), bought);
+}
+
+#[tokio::test]
+async fn a_block_gives_way_only_to_another_one() {
+    let world = World::new(&[]);
+    let offered = offer(&world, OptionKind::Call).await;
+    world.chain.confirm(&offered.coin.txid);
+    let first = buy(&world, &world.long, &offered).await;
+    world.chain.confirm(&first.coin.txid);
+    look(&world).await;
+    // The chain server shows the offer but not its purchase: it may only be behind.
+    world.chain.forget(&first.coin.txid);
+    for _ in 0..15 {
+        look(&world).await;
+    }
+    assert_eq!(now_on(&world.app, &offered), first);
+    // Another purchase in its place says that the first one is gone.
+    let second = decode(&world.sign_option_take(&world.third, &offered));
+    let second = world.chain.add(second);
+    look(&world).await;
+    let bought = now_on(&world.app, &offered);
+    assert_eq!(bought.holder_pubkey, Some(world.third.public_key()));
+    assert_eq!(bought.coin.txid, second);
+    world.chain.confirm(&second);
+    look(&world).await;
+    let stored = world.app.stored_option(&offered.id).unwrap();
+    assert_eq!(stored.confirmed_txid, Some(second));
 }
 
 // -- test dollars -----------------------------------------------------------

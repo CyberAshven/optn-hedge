@@ -36,6 +36,14 @@ pub struct TokenAmount {
     pub amount: i64,
 }
 
+impl Assets {
+    /// What coins of one kind are compared by: the tokens, or without any the satoshis.
+    pub fn amount(&self) -> i64 {
+        let tokens = self.token.as_ref().map(|token| token.amount);
+        tokens.unwrap_or(self.satoshis)
+    }
+}
+
 impl TokenAmount {
     /// The category as scripts and transactions carry it.
     pub fn category_bytes(&self) -> Result<[u8; 32]> {

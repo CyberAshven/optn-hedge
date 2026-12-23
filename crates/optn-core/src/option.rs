@@ -285,7 +285,9 @@ pub fn build_offers(
 }
 
 /// Buys the offer in `coin`. The wallet's largest BCH coin says who the holder
-/// is: the covenant wants a coin of the buyer next to its own.
+/// is: the covenant wants a coin of the buyer next to its own. The terms do not
+/// say how much is locked or in which token, so the caller compares the coin
+/// with what the buyer agreed to.
 pub fn build_take(terms: &OptionTerms, coin: &Holding, wallet: &[WalletCoin]) -> Result<Draft> {
     terms.check_collateral(&coin.assets)?;
     let Some(first) = largest_first(wallet, None).into_iter().next() else {
@@ -360,11 +362,7 @@ pub fn build_reclaim(terms: &OptionTerms, holder: Option<&str>, coin: &Holding) 
         unlocking,
         SEQUENCE_LOCKTIME,
     )?;
-    let draft = send_home(terms, coin, draft)?;
-    if draft.unsigned.miner_fee() > MAX_RECLAIM_FEE.into() {
-        bail!("The miner fee is above what the covenant allows.");
-    }
-    Ok(draft)
+    send_home(terms, coin, draft)
 }
 
 /// Everything in `coin` goes to the writer, less the miner fee.
@@ -655,6 +653,39 @@ mod tests {
     }
 
     #[test]
+    fn change_is_paid_out_from_the_smallest_coin_nodes_relay() {
+        let (terms, collateral) = call();
+        let build = |satoshis| {
+            let wallet = [coin(2, 1, sats(satoshis))];
+            build_offers(&terms, &collateral, 1, &wallet).unwrap()
+        };
+        let writer = key(2).p2pkh_locking_bytecode();
+        let size = build(200_000_000).signed_size() as i64;
+        let least = collateral.satoshis + size + CHANGE_DUST as i64;
+        assert_eq!(paid_to(&build(least), &writer).0, CHANGE_DUST as i64);
+        assert_eq!(build(least).unsigned.miner_fee(), size.into());
+        // One less, and all of it is left to the miner.
+        assert_eq!(paid_to(&build(least - 1), &writer).0, 0);
+        let fee = build(least - 1).unsigned.miner_fee();
+        assert_eq!(fee, i128::from(size) + CHANGE_DUST - 1);
+    }
+
+    #[test]
+    fn a_transaction_takes_a_hundred_coins_of_the_wallet_at_most() {
+        let (terms, _) = call();
+        let wallet: Vec<_> = (0..150).map(|n| coin(2, n, sats(10_000))).collect();
+        let build = |satoshis| build_offers(&terms, &sats(satoshis), 1, &wallet);
+        // With change, which the largest offer that a hundred coins pay for does not have.
+        let size = build(980_000).unwrap().signed_size() as i64 - 34;
+        let most = 1_000_000 - size;
+        let draft = build(most).unwrap();
+        assert_eq!(draft.unsigned.transaction.inputs.len(), 100);
+        assert_eq!(draft.unsigned.miner_fee(), size.into());
+        let error = build(most + 1).unwrap_err().to_string();
+        assert!(error.contains("more than 100 coins"), "{error}");
+    }
+
+    #[test]
     fn the_buyer_pays_the_premium_and_becomes_the_holder() {
         for (terms, collateral) in [call(), put()] {
             let offer = holding(9, collateral.clone());
@@ -768,6 +799,60 @@ mod tests {
         assert!(decode_spend(&[]).is_err());
         assert!(decode_spend(&[0x54, 0x51]).is_err());
         assert!(decode_spend(&[0x51, 0x76]).is_err());
+    }
+
+    #[test]
+    fn the_way_home_never_costs_more_than_the_covenant_allows() {
+        let holder = key(3).public_key_hex();
+        let (terms, _) = call();
+        let largest = OptionTerms {
+            premium_satoshis: MAX_SATOSHIS,
+            offer_end: UINT31 - MIN_HOLD_SECONDS,
+            expiry: UINT31,
+            strike: Assets {
+                satoshis: TOKEN_OUTPUT_SATOSHIS,
+                token: Some(dollars(i64::MAX)),
+            },
+            ..terms
+        };
+        // No collateral takes more bytes than tokens do.
+        let held = Assets {
+            satoshis: MAX_SATOSHIS,
+            token: Some(dollars(i64::MAX)),
+        };
+        let draft = build_reclaim(&largest, Some(&holder), &holding(9, held)).unwrap();
+        let fee = draft.unsigned.miner_fee();
+        assert_eq!(fee, 497);
+        assert!(fee <= MAX_RECLAIM_FEE.into());
+    }
+
+    #[test]
+    fn a_coin_goes_home_only_if_nodes_relay_what_is_left() {
+        for (terms, collateral) in [call(), put()] {
+            let least = match collateral.token {
+                Some(_) => TOKEN_OUTPUT_SATOSHIS,
+                None => CHANGE_DUST as i64,
+            };
+            let holding_sats = |satoshis| {
+                let token = collateral.token.clone();
+                holding(9, Assets { satoshis, token })
+            };
+            let build = |satoshis| {
+                let coin = holding_sats(satoshis);
+                [
+                    build_cancel(&terms, &coin),
+                    build_reclaim(&terms, None, &coin),
+                ]
+            };
+            let drafts = build(collateral.satoshis).map(|draft| draft.unwrap());
+            for (at, draft) in drafts.iter().enumerate() {
+                let exact = least + draft.unsigned.miner_fee() as i64;
+                let sent = build(exact)[at].clone().unwrap();
+                assert_eq!(sent.unsigned.transaction.outputs[0].value, least as u64);
+                let error = build(exact - 1)[at].clone().unwrap_err().to_string();
+                assert!(error.contains("too little to send home"), "{error}");
+            }
+        }
     }
 
     #[test]
