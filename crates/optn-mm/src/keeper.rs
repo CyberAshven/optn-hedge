@@ -135,22 +135,15 @@ impl Bot {
         let mut wallet = self.wallet(&reserved)?;
         let mut sent = 0;
         for due in due {
-            let settlement = self.settlement(&due, &mut wallet, &reserved);
-            let is_sent = settlement.is_ok();
+            let settlement = self.settlement(&due, &mut wallet);
+            sent += usize::from(settlement.is_ok());
             let result = settlement.and_then(|(draft, payout)| {
-                self.submit("/api/v1/options/submit", draft)?;
+                self.submit("/api/v1/options/submit", draft, &mut wallet)?;
                 Ok(payout)
             });
             log.push(self.note(&due, result, now_seconds));
-            if is_sent {
-                sent += 1;
-                if sent == MAX_PER_ROUND {
-                    break;
-                }
-                let Ok(coins) = self.wallet(&reserved) else {
-                    break;
-                };
-                wallet = coins;
+            if sent == MAX_PER_ROUND {
+                break;
             }
         }
         Ok(log)
@@ -199,12 +192,7 @@ impl Bot {
     }
 
     /// The settlement of one option, and what its holder gets.
-    fn settlement(
-        &self,
-        due: &Due,
-        wallet: &mut Vec<WalletCoin>,
-        reserved: &HashSet<String>,
-    ) -> Result<(Draft, i64), String> {
+    fn settlement(&self, due: &Due, wallet: &mut Vec<WalletCoin>) -> Result<(Draft, i64), String> {
         let OptionCoin { terms, coin } = &due.option.held;
         let mut under_dollars = 0;
         if let Some(strike) = &terms.strike.token {
@@ -216,7 +204,6 @@ impl Bot {
             let held: i128 = dollars.map(|token| i128::from(token.amount)).sum();
             if held < i128::from(strike.amount) && self.config.network == Network::Chipnet {
                 self.claim_test_dollars(&strike.category, wallet)?;
-                *wallet = self.wallet(reserved)?;
             }
         } else {
             let paid: i64 = self.settlements.paid.iter().map(|(_, paid)| paid).sum();
@@ -268,7 +255,11 @@ impl Bot {
     }
 
     /// Fetches test dollars to pay the strike of calls with. They are free.
-    fn claim_test_dollars(&self, category: &str, wallet: &[WalletCoin]) -> Result<(), String> {
+    fn claim_test_dollars(
+        &self,
+        category: &str,
+        wallet: &mut Vec<WalletCoin>,
+    ) -> Result<(), String> {
         let faucet = faucet_locking_bytecode();
         let faucet = locking_bytecode_to_address(self.config.network.prefix(), &faucet)?;
         let has_enough = |coin: &&Holding| {
@@ -278,30 +269,43 @@ impl Bot {
         let coins = self.holdings(&faucet)?;
         let coin = coins.iter().find(has_enough);
         let coin = coin.ok_or("the faucet has no test dollars left")?;
-        self.submit("/api/v1/test-dollars", build_claim(coin, wallet)?)
+        self.submit("/api/v1/test-dollars", build_claim(coin, wallet)?, wallet)
     }
 
-    /// Signs the bot's own inputs of a draft and sends it through the server.
-    fn submit(&self, path: &str, draft: Draft) -> Result<(), String> {
+    /// Signs the bot's own inputs of a draft and sends it through the server, which
+    /// lists the old coins for a moment longer: `wallet` is what the bot has now.
+    fn submit(&self, path: &str, draft: Draft, wallet: &mut Vec<WalletCoin>) -> Result<(), String> {
         let (mut transaction, sources) = (draft.unsigned.transaction, &draft.unsigned.sources);
         for (index, _) in &draft.signers {
             transaction.sign_p2pkh_input(*index, &self.key, sources)?;
         }
         let signed = json!({ "signedTransactionHex": transaction.encode_hex() });
-        self.call("POST", path, Some(signed)).map(|_| ())
+        self.call("POST", path, Some(signed))?;
+        let inputs = transaction.inputs.iter();
+        let spent: HashSet<String> = inputs.map(|input| input.outpoint()).collect();
+        wallet.retain(|coin| !spent.contains(&coin.coin.outpoint()));
+        let own = self.key.p2pkh_locking_bytecode();
+        let outputs = (0..).zip(&transaction.outputs);
+        wallet.extend(outputs.filter_map(|(vout, output)| {
+            let (assets, locking) = output.contents().ok()?;
+            let txid = transaction.txid();
+            (locking == own).then(|| self.wallet_coin(Holding { txid, vout, assets }))
+        }));
+        Ok(())
     }
 
     /// Everything on the bot's address that no quote of it needs, tokens too.
     fn wallet(&self, reserved: &HashSet<String>) -> Result<Vec<WalletCoin>, String> {
-        let public_key = self.key.public_key_hex();
         let coins = self.holdings(&self.address)?.into_iter();
         let free = coins.filter(|coin| !reserved.contains(&coin.outpoint()));
-        Ok(free
-            .map(|coin| WalletCoin {
-                public_key: public_key.clone(),
-                coin,
-            })
-            .collect())
+        Ok(free.map(|coin| self.wallet_coin(coin)).collect())
+    }
+
+    fn wallet_coin(&self, coin: Holding) -> WalletCoin {
+        WalletCoin {
+            public_key: self.key.public_key_hex(),
+            coin,
+        }
     }
 
     fn holdings(&self, address: &str) -> Result<Vec<Holding>, String> {

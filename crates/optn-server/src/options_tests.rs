@@ -551,10 +551,10 @@ async fn an_offer_posted_again_is_listed_the_way_the_chain_has_it() {
     let signed = world.sign_options(&world.option_terms(kind), &option_collateral(kind), 2);
     let post = async |app: &App| app.submit_options(from_hex(signed.clone())).await;
     // A chain server that is slow to show it, and one that goes away after taking it.
-    world.chain.ledger().forgetful = true;
+    world.chain.ledger().indexed = Some(0);
     let lots = post(&world.app).await.unwrap();
     assert!(lots.iter().all(|lot| lot.status == OptionStatus::Open));
-    world.chain.ledger().forgetful = false;
+    world.chain.ledger().indexed = None;
     let other = World::new(&[]);
     other.chain.ledger().leaves_after_sending = true;
     let made = other.sign_options(&other.option_terms(kind), &option_collateral(kind), 1);
@@ -1166,7 +1166,7 @@ async fn what_was_in_a_block_stays() {
     assert!(is_watched(&lots[0]) && is_watched(&bought) && !is_watched(&used));
 
     // A chain server that knows nothing changes nothing.
-    world.chain.ledger().forgetful = true;
+    world.chain.ledger().indexed = Some(0);
     for _ in 0..15 {
         look(&world).await;
     }

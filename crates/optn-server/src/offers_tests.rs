@@ -864,16 +864,16 @@ async fn a_short_or_rare_absence_undoes_nothing() {
     world.app.refresh_offers().await;
     let lots = || offer(&world, &short).terms.lots;
     // Many looks within ten minutes.
-    world.chain.ledger().forgetful = true;
+    world.chain.ledger().indexed = Some(0);
     for _ in 0..20 {
         world.advance(1_000);
         world.app.refresh_offers().await;
     }
     assert_eq!(lots(), 6);
     // Seen once, the count starts again.
-    world.chain.ledger().forgetful = false;
+    world.chain.ledger().indexed = None;
     look(&world).await;
-    world.chain.ledger().forgetful = true;
+    world.chain.ledger().indexed = Some(0);
     // Few looks over a long time.
     for _ in 0..4 {
         world.advance(24 * 60 * MINUTE);
@@ -925,7 +925,7 @@ async fn a_fill_in_a_block_is_final() {
     let stored = world.app.store.offer(&short.id).unwrap();
     assert!(stored.pending_spends.is_empty());
     assert_eq!(stored.confirmed_txid, Some(txid));
-    world.chain.ledger().forgetful = true;
+    world.chain.ledger().indexed = Some(0);
     for _ in 0..30 {
         look(&world).await;
     }
@@ -1042,7 +1042,7 @@ async fn an_offer_in_a_block_is_never_dropped() {
     let posted = post(&world, Side::Short, 10, 20).await;
     world.chain.confirm(&posted.txid);
     look(&world).await;
-    world.chain.ledger().forgetful = true;
+    world.chain.ledger().indexed = Some(0);
     for _ in 0..30 {
         look(&world).await;
     }

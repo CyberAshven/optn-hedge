@@ -64,8 +64,9 @@ pub struct Ledger {
     pub leaves_after_sending: bool,
     /// No question gets an answer.
     pub offline: bool,
-    /// Answers as if no transaction had ever touched any script.
-    pub forgetful: bool,
+    /// How many transactions its index has, if not all. The index knows which
+    /// coins and which history belong to a script.
+    pub indexed: Option<usize>,
     /// Transactions sent by the servers, oldest first.
     pub sent: Vec<Transaction>,
     /// How many they tried to send, with the refused ones.
@@ -93,13 +94,14 @@ impl FakeChain {
 
     pub fn utxos(&self, locking_bytecode: &[u8]) -> Result<Vec<Utxo>> {
         let ledger = self.online()?;
+        let indexed = ledger.index();
         let mut coins = Vec::new();
-        for (transaction, height) in ledger.known() {
+        for (transaction, height) in indexed {
             for (vout, output) in transaction.outputs.iter().enumerate() {
                 // A coin with a token is listed under its script without the token.
                 let pays = output.locking_field.ends_with(locking_bytecode);
                 let outpoint = format!("{}:{vout}", transaction.txid());
-                if pays && ledger.spender(&outpoint).is_none() {
+                if pays && !is_spent(indexed, &outpoint) {
                     coins.push(Utxo {
                         txid: transaction.txid(),
                         vout: vout as u32,
@@ -119,7 +121,7 @@ impl FakeChain {
         let pays = |output: &TxOutput| output.locking_field.ends_with(locking_bytecode);
         let spends = |input: &TxInput| ledger.output(&input.outpoint()).is_some_and(pays);
         Ok(ledger
-            .known()
+            .index()
             .iter()
             .filter(|(t, _)| t.outputs.iter().any(pays) || t.inputs.iter().any(spends))
             .map(|(transaction, height)| HistoryItem {
@@ -164,6 +166,12 @@ impl FakeChain {
         txid
     }
 
+    /// The index misses everything that is sent from now on.
+    pub fn stop_index(&self) {
+        let mut ledger = self.ledger();
+        ledger.indexed = Some(ledger.transactions.len());
+    }
+
     pub fn confirm(&self, txid: &str) {
         let mut ledger = self.ledger();
         let mut transactions = ledger.transactions.iter_mut();
@@ -184,26 +192,21 @@ impl FakeChain {
     }
 }
 
+fn is_spent(transactions: &[(Transaction, i64)], outpoint: &str) -> bool {
+    let mut inputs = transactions.iter().flat_map(|(t, _)| &t.inputs);
+    inputs.any(|input| input.outpoint() == outpoint)
+}
+
 impl Ledger {
-    /// The transactions it admits to.
-    fn known(&self) -> &[(Transaction, i64)] {
-        if self.forgetful {
-            &[]
-        } else {
-            &self.transactions
-        }
+    /// The transactions its index has.
+    fn index(&self) -> &[(Transaction, i64)] {
+        &self.transactions[..self.indexed.unwrap_or(self.transactions.len())]
     }
 
     fn output(&self, outpoint: &str) -> Option<&TxOutput> {
         let (txid, vout) = outpoint.split_once(':')?;
         let (transaction, _) = self.transactions.iter().find(|(t, _)| t.txid() == txid)?;
         transaction.outputs.get(vout.parse::<usize>().ok()?)
-    }
-
-    fn spender(&self, outpoint: &str) -> Option<&Transaction> {
-        let spends = |t: &Transaction| t.inputs.iter().any(|input| input.outpoint() == outpoint);
-        let found = self.transactions.iter().find(|(t, _)| spends(t));
-        found.map(|(transaction, _)| transaction)
     }
 
     /// What a node checks, except that it does not run contracts: of those only
@@ -213,7 +216,7 @@ impl Ledger {
         let mut sources = Vec::new();
         for input in &transaction.inputs {
             let outpoint = input.outpoint();
-            if self.spender(&outpoint).is_some() {
+            if is_spent(&self.transactions, &outpoint) {
                 bail!("txn-mempool-conflict");
             }
             match self.output(&outpoint) {

@@ -830,6 +830,18 @@ async fn the_bot_settles_what_is_worth_most_first() {
     }
 }
 
+/// The index of a real chain server is a moment behind the network. The bot knows what it has sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn old_lists_of_coins_do_not_stop_the_bot() {
+    let mut keeper =
+        Keeper::with(OptionKind::Put, 2, 36_000, &[4 * COIN], Some(50), i64::MAX).await;
+    keeper.add(OptionKind::Call, 33_000).await;
+    keeper.add(OptionKind::Call, 32_000).await;
+    keeper.world.chain.stop_index();
+    let log = keeper.round(SETTLE_SECONDS * 9 / 10).await;
+    assert_eq!(keeper.settled(), 4, "{log:?}");
+}
+
 /// Many small coins cost more than the bot reckons with. The holder pays for that, not the bot.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_bot_earns_its_margin_whatever_coins_it_has() {
