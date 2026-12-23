@@ -412,8 +412,8 @@ function holderText(options: OptionRecord[], swap: Swap, token: DollarToken, now
   switch (status) {
     case 'bought':
       return now < terms.expiry
-        ? `Yours until ${timeText(terms.expiry)}. If it is worth something then, a bot pays you out within about half a day.`
-        : 'The time is over. If it is worth something, a bot pays you out within about half a day. Until then you can still use it yourself.';
+        ? `Yours until ${timeText(terms.expiry)}. If it is worth something then, a bot normally pays you out within about half a day. To be certain, use it before.`
+        : 'The time is over. If it is worth something, a bot normally pays you out within about half a day. Until then you can still use it yourself.';
     case 'exercised':
       return `You used it: ${rightText(swap, token)}.`;
     case 'settled': {

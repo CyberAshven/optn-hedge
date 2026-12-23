@@ -84,7 +84,7 @@ You need a chipnet wallet with a little chipnet BCH, as for contract 1. The doll
 2. Press **Get test dollars**. Each time you get 10,000 TEST-USD. You need them to use a right to buy, and to write a right to sell.
 3. Under **Buy**, say how much BCH you want to protect and for how many days, and press **Buy** at the price you like. The page picks cheap offers that together cover it, and one signature buys them all. They appear under **My options**.
 4. Press **Use now**, and the swap happens in one transaction. That also works when it does not pay off, so you can try it right away. The page tells you which of the two is the case.
-5. Or do nothing. If the right is worth something at the end, a bot pays you out within about half a day.
+5. Or do nothing. If the right is worth something at the end, a bot normally pays you out within about half a day.
 6. Write options yourself: choose which side you lock, the price, the premium and when they end. To play the buyer as well, open the page in a second browser with a second wallet. Until somebody buys them, you can take them back.
 
 To watch a payout on the same day, write a right to sell at ten times the market price, on offer for 1 hour and ending 3 hours from now, and buy it with the second wallet: enter 0 days there. The bot pays the holder within the first hour after the end, and the clock of the network may add another one.

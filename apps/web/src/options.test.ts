@@ -368,7 +368,7 @@ describe('the sentences', () => {
     expect(rightText(put, token)).toBe('sell 0.01 BCH for 3.80 TEST-USD');
     expect(rightText(call, token)).toBe('buy 0.01 BCH for 4.20 TEST-USD');
     expect(text(held(put, 'bought'), EXPIRY - 1)).toBe(
-      `Yours until ${timeText(EXPIRY)}. If it is worth something then, a bot pays you out within about half a day.`,
+      `Yours until ${timeText(EXPIRY)}. If it is worth something then, a bot normally pays you out within about half a day. To be certain, use it before.`,
     );
     expect(text(held(put, 'bought'), EXPIRY)).toMatch(/^The time is over\. .* half a day/);
     expect(text(held(put, 'exercised'))).toBe('You used it: sell 0.02 BCH for 7.60 TEST-USD.');
