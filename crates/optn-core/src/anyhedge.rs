@@ -49,6 +49,15 @@ fn to_i64(value: i128) -> Result<i64> {
     i64::try_from(value).map_err(|_| Error::new(format!("{value} is out of range for a contract.")))
 }
 
+/// The key a side closes early with. It may be no point on the curve: whoever
+/// fills an on-chain offer can put any 33 bytes here, and the contract has to
+/// be settled all the same.
+fn closing_key(text: &str) -> Result<[u8; 33]> {
+    let bytes = hex::decode(text.trim()).ok();
+    let key = bytes.and_then(|bytes| bytes.try_into().ok());
+    key.ok_or_else(|| Error::new(format!("Not a 33-byte public key: {text}")))
+}
+
 impl Parameters {
     /// Rebuilds the arguments from a contract record.
     pub fn of(contract: &Contract) -> Result<Parameters> {
@@ -64,8 +73,8 @@ impl Parameters {
             short_locking_bytecode: address_to_locking_bytecode(&contract.short_payout_address)?,
             long_locking_bytecode: address_to_locking_bytecode(&contract.long_payout_address)?,
             enable_mutual_redemption: contract.enable_mutual_redemption,
-            short_public_key: parse_public_key(&contract.short_mutual_redeem_public_key)?,
-            long_public_key: parse_public_key(&contract.long_mutual_redeem_public_key)?,
+            short_public_key: closing_key(&contract.short_mutual_redeem_public_key)?,
+            long_public_key: closing_key(&contract.long_mutual_redeem_public_key)?,
         })
     }
 
@@ -264,8 +273,8 @@ pub fn create_contract(
         short_locking_bytecode: address_to_locking_bytecode(&terms.short_payout_address)?,
         long_locking_bytecode: address_to_locking_bytecode(&terms.long_payout_address)?,
         enable_mutual_redemption: terms.enable_mutual_redemption,
-        short_public_key: parse_public_key(&terms.short_public_key)?,
-        long_public_key: parse_public_key(&terms.long_public_key)?,
+        short_public_key: closing_key(&terms.short_public_key)?,
+        long_public_key: closing_key(&terms.long_public_key)?,
     };
     parameters.check_safe(start.price)?;
     let locking = p2sh32_locking_bytecode(&parameters.redeem_script());

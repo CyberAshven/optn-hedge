@@ -203,7 +203,10 @@ async fn orders_outside_the_rules_are_refused() {
 
     let foreign = world.fund(&world.long, COIN);
     let foreign = refused(&|o| o.funding_outpoints = vec![foreign.clone()]).await;
-    assert!(foreign.contains("not locked to traderPubkey"), "{foreign}");
+    assert!(
+        foreign.contains("not locked to the P2PKH address"),
+        "{foreign}"
+    );
     let mut changed = world.order(&world.short, Side::Short, 9, 20);
     changed.lots = 10;
     let changed = refusal(&world, changed).await;
@@ -250,7 +253,7 @@ async fn a_proof_may_show_coins_on_several_keys_of_a_wallet() {
     let digest = order_digest(&order);
     order.signature = trader.sign(&digest);
     let plain = refusal(&world, order.clone()).await;
-    assert!(plain.contains("not locked to traderPubkey"), "{plain}");
+    assert!(plain.contains("not locked to the P2PKH address"), "{plain}");
 
     let chain = world.app.chain().unwrap();
     let coins = chain.coins(&order.funding_outpoints).await.unwrap();

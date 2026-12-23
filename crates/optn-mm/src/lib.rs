@@ -116,9 +116,7 @@ pub fn funding_action<'a>(contract: &'a Contract, my_pubkey: &str) -> FundingAct
         SessionStatus::CollectingInputs if mine.is_none() => {
             FundingAction::SubmitInputs { side, order_id }
         }
-        SessionStatus::CollectingSignatures
-            if mine.is_some_and(|mine| mine.signed_transaction_hex.is_none()) =>
-        {
+        SessionStatus::CollectingSignatures if mine.is_some_and(|mine| !mine.signed) => {
             FundingAction::Sign { side, order_id }
         }
         _ => FundingAction::Nothing,

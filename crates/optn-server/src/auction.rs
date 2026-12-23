@@ -14,7 +14,6 @@ use optn_core::crypto::{hash160, parse_public_key};
 use optn_core::fees::{scheduled_fee, FeeBasis};
 use optn_core::number::round;
 use optn_core::oracle::Oracle;
-use optn_core::script::p2pkh_locking_bytecode;
 use optn_core::series::{
     list_series_ids, lots_to_nominal_units, parse_series_id, premium_satoshis, shape_of,
     tenor_seconds, SeriesId, LOT_CURRENCY_UNITS,
@@ -256,12 +255,9 @@ impl App {
             bail!("limitPremiumBps must be an integer between -10000 and 10000.");
         }
         let trader = request.trader_pubkey;
-        let Some(key) = parse_public_key(&trader)
-            .ok()
-            .filter(|key| hex::encode(key) == trader)
-        else {
+        if !parse_public_key(&trader).is_ok_and(|key| hex::encode(key) == trader) {
             bail!("traderPubkey must be a lowercase 33-byte compressed public key.");
-        };
+        }
         if !(1..=MAX_FUNDING_OUTPOINTS).contains(&request.funding_outpoints.len()) {
             bail!("fundingOutpoints must list 1-{MAX_FUNDING_OUTPOINTS} \"txid:vout\" entries.");
         }
@@ -317,17 +313,9 @@ impl App {
                 }
                 coins
             }
-            // A signature only speaks for the trader's own key.
             Authorization::Signature => {
-                let coins = self.chain()?.coins(&order.funding_outpoints).await?;
-                let own = p2pkh_locking_bytecode(&hash160(&key));
-                if let Some(coin) = coins.iter().find(|coin| coin.locking_bytecode != own) {
-                    bail!(
-                        "Funding outpoint {} is not locked to traderPubkey's P2PKH address.",
-                        coin.outpoint()
-                    );
-                }
-                coins
+                self.coins_of_key(&order.funding_outpoints, &order.trader_pubkey)
+                    .await?
             }
         };
         let available: i128 = coins.iter().map(|coin| i128::from(coin.satoshis)).sum();

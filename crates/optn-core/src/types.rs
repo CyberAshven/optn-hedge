@@ -127,6 +127,10 @@ pub struct FundingSide {
     pub inputs: Vec<FundingInput>,
     pub change_address: String,
     pub submitted_at_ms: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub signed: bool,
+    /// The transaction with this side's signatures. The server shows it to
+    /// nobody: whoever holds one half can complete the funding when it suits them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signed_transaction_hex: Option<String>,
 }
@@ -230,7 +234,7 @@ pub struct MutualClose {
     pub expires_at_ms: i64,
     pub short_signed: bool,
     pub long_signed: bool,
-    /// 65-byte Schnorr signatures with their sighash byte, hex.
+    /// 65-byte Schnorr signatures with their sighash byte, hex. Not public either.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub short_signature_hex: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

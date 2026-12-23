@@ -9,6 +9,7 @@ use optn_core::types::PriceTick;
 use optn_core::{bail, Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+use std::ops::RangeInclusive;
 use std::sync::Mutex;
 
 /// Prices kept per oracle, two weeks of one a minute.
@@ -176,20 +177,22 @@ impl Prices {
         }
     }
 
-    /// Known prices from `first` up to the first gap.
-    fn known_from(&self, public_key: &str, first: i64, count: usize) -> Vec<OraclePrice> {
+    /// The known prices with these sequences.
+    fn known(
+        &self,
+        public_key: &str,
+        sequences: RangeInclusive<i64>,
+    ) -> BTreeMap<i64, OraclePrice> {
         let state = self.state.lock().unwrap();
-        let Some(history) = state.history.get(public_key) else {
-            return Vec::new();
-        };
-        (first..)
-            .map_while(|sequence| history.get(&sequence).cloned())
-            .take(count)
+        let history = state.history.get(public_key).into_iter();
+        history
+            .flat_map(|history| history.range(sequences.clone()))
+            .map(|(sequence, price)| (*sequence, price.clone()))
             .collect()
     }
 
     /// Up to `count` prices in sequence, starting at `first` and ending before
-    /// the first one that is missing.
+    /// the first one that no relay has.
     pub async fn prices_from(
         &self,
         public_key: &str,
@@ -197,18 +200,26 @@ impl Prices {
         count: usize,
     ) -> Vec<OraclePrice> {
         let key = public_key.to_lowercase();
-        let known = self.known_from(&key, first, count);
-        let latest = self.tick(&key).map(|tick| tick.price_sequence);
-        let last = known.last().map(|price| price.message.price_sequence);
-        if known.len() == count || (last.is_some() && latest.is_some() && last >= latest) {
-            return known;
+        let last = first + count as i64 - 1;
+        let newest = self.tick(&key).map(|tick| tick.price_sequence);
+        let end = last.min(newest.unwrap_or(last));
+        let mut prices = self.known(&key, first..=last);
+        for (_, relay) in &self.relays {
+            let Some(missing) = (first..=end).find(|sequence| !prices.contains_key(sequence))
+            else {
+                break;
+            };
+            // What a relay lacks, or does not answer, is left to the next one.
+            let count = (last - missing + 1) as usize;
+            let fetched = self.fetch_from(relay, &key, count, Some((missing, last)));
+            let fetched = fetched.await.unwrap_or_default();
+            self.remember(&key, &fetched);
+            // Taken from the answer, because old prices may not fit in the history.
+            prices.extend(fetched.into_iter().map(|p| (p.message.price_sequence, p)));
         }
-        let range = Some((first, first + count as i64 - 1));
-        // A relay that fails leaves what is known; the caller goes on later.
-        if self.fetch(&key, count, range).await.is_err() {
-            return known;
-        }
-        self.known_from(&key, first, count)
+        (first..=last)
+            .map_while(|sequence| prices.remove(&sequence))
+            .collect()
     }
 
     async fn fetch_from(
@@ -247,17 +258,12 @@ impl Prices {
         Ok(prices)
     }
 
-    /// Asks the relays in order until one answers. An own relay without
-    /// messages has failed; the public one may have none yet.
-    async fn fetch(
-        &self,
-        public_key: &str,
-        count: usize,
-        range: Option<(i64, i64)>,
-    ) -> Result<Vec<OraclePrice>> {
+    /// The newest `count` prices, from the first relay that answers. An own
+    /// relay without messages has failed; the public one may have none yet.
+    async fn fetch_newest(&self, public_key: &str, count: usize) -> Result<Vec<OraclePrice>> {
         let mut errors: Vec<String> = Vec::new();
         for (source, relay) in &self.relays {
-            let mut answer = self.fetch_from(relay, public_key, count, range).await;
+            let mut answer = self.fetch_from(relay, public_key, count, None).await;
             if *source != Source::Fallback && answer.as_ref().is_ok_and(Vec::is_empty) {
                 answer = Err(Error::new(format!("no messages for {public_key}")));
             }
@@ -296,7 +302,7 @@ impl Prices {
 
     /// Fetches the newest price. `None` when the oracle has not signed one yet.
     async fn refresh(&self, oracle: &Oracle) -> Result<Option<PriceTick>> {
-        let prices = self.fetch(&oracle.public_key, 2, None).await?;
+        let prices = self.fetch_newest(&oracle.public_key, 2).await?;
         let latest = prices.iter().max_by_key(|p| p.message.price_sequence);
         let Some(latest) = latest else {
             return Ok(None);
@@ -309,10 +315,10 @@ impl Prices {
     fn accept(&self, oracle: &Oracle, price: &OraclePrice) {
         let message = price.message;
         // Settlement needs the message whose sequence is exactly one lower.
-        let previous = self
-            .known_from(&oracle.public_key, message.price_sequence - 1, 1)
-            .pop();
-        let (previous_message_hex, previous_signature_hex) = previous
+        let previous = message.price_sequence - 1;
+        let (previous_message_hex, previous_signature_hex) = self
+            .known(&oracle.public_key, previous..=previous)
+            .remove(&previous)
             .map(|p| (p.signed.message_hex, p.signed.signature_hex))
             .unzip();
         let tick = PriceTick {
@@ -574,9 +580,16 @@ mod tests {
         let good = [13, 11, 10].map(|sequence| relays.price(sequence));
         relays.say("primary", &[&[forged], &good[..]].concat());
         assert_eq!(relays.sequences_from(10, 5).await, [10, 11]);
-        let question = relays.questions().pop().unwrap();
-        let range = "&count=5&minDataSequence=10&maxDataSequence=14";
-        assert!(question.ends_with(range), "{question}");
+        let questions = relays.questions();
+        let ranges = questions.iter().map(|q| q.split("&count=").last().unwrap());
+        assert_eq!(
+            ranges.collect::<Vec<_>>(),
+            [
+                "5&minDataSequence=10&maxDataSequence=14",
+                "3&minDataSequence=12&maxDataSequence=14",
+                "3&minDataSequence=12&maxDataSequence=14",
+            ]
+        );
 
         // Known prices need no relay.
         assert_eq!(relays.sequences_from(10, 2).await, [10, 11]);
@@ -588,10 +601,45 @@ mod tests {
         relays.say("primary", &[relays.price(12)]);
         assert_eq!(relays.sequences_from(10, 5).await, [10, 11, 12, 13]);
         // Nothing can follow the newest price.
+        relays.questions();
         relays.say("primary", &[relays.price(13)]);
         relays.prices.refresh_all().await;
         relays.questions();
         assert_eq!(relays.sequences_from(12, 5).await, [12, 13]);
+        assert!(relays.sequences_from(14, 5).await.is_empty());
         assert!(relays.questions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn what_one_relay_lacks_comes_from_the_next() {
+        let relays = Relays::new();
+        relays.say("primary", &[10, 12, 15].map(|n| relays.price(n)));
+        relays.say("backup", &[11].map(|n| relays.price(n)));
+        relays.say("fallback", &[13, 14].map(|n| relays.price(n)));
+        assert_eq!(relays.sequences_from(10, 6).await, [10, 11, 12, 13, 14, 15]);
+        // Asking for old prices says nothing about how the relays are doing.
+        assert_eq!(relays.prices.status().active_source, Source::None);
+    }
+
+    /// A contract that rested for long starts with prices older than the ones kept.
+    #[tokio::test]
+    async fn prices_older_than_the_history_are_read_as_well() {
+        let relays = Relays::new();
+        let newer = OraclePrice {
+            signed: relays.price(100),
+            message: parse_price_message(&relays.price(100).message_hex).unwrap(),
+        };
+        let kept: Vec<OraclePrice> = (0..MAX_HISTORY as i64)
+            .map(|n| {
+                let mut price = newer.clone();
+                price.message.price_sequence += n;
+                price
+            })
+            .collect();
+        relays
+            .prices
+            .remember(&relays.oracle.public_key_hex(), &kept);
+        relays.say("primary", &[10, 11].map(|n| relays.price(n)));
+        assert_eq!(relays.sequences_from(10, 5).await, [10, 11]);
     }
 }

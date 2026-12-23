@@ -190,7 +190,8 @@ export interface FundingSideState {
   inputs: FundingSideInput[];
   changeAddress: string;
   submittedAtMs: number;
-  signedTransactionHex?: string;
+  /** The signed copy itself stays on the server. */
+  signed?: boolean;
 }
 
 /** Two-party funding of one contract in a single transaction. */
@@ -246,9 +247,6 @@ export interface MutualCloseState {
   expiresAtMs: number;
   shortSigned: boolean;
   longSigned: boolean;
-  /** 65-byte Schnorr signatures (with sighash byte), hex. */
-  shortSignatureHex?: string;
-  longSignatureHex?: string;
   txId?: string;
   error?: string;
 }

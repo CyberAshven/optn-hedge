@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 use tokio_rustls::rustls::{self, pki_types::ServerName};
 use tokio_rustls::TlsConnector;
@@ -28,6 +28,12 @@ pub struct Utxo {
     /// 0 or below while in no block.
     pub height: i64,
     pub has_token: bool,
+}
+
+impl Utxo {
+    pub fn outpoint(&self) -> String {
+        format!("{}:{}", self.txid, self.vout)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -250,16 +256,16 @@ pub struct Electrum {
 type Waiting = HashMap<u64, oneshot::Sender<Answer>>;
 
 struct Connection {
-    writer: tokio::sync::Mutex<Box<dyn AsyncWrite + Send + Unpin>>,
+    requests: mpsc::UnboundedSender<String>,
     /// `None` once the connection is gone.
     waiting: Arc<Mutex<Option<Waiting>>>,
     next_id: AtomicU64,
-    reader: tokio::task::AbortHandle,
+    tasks: [tokio::task::AbortHandle; 2],
 }
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        self.reader.abort();
+        self.tasks.iter().for_each(|task| task.abort());
     }
 }
 
@@ -442,12 +448,15 @@ impl Connection {
         W: AsyncWrite + Send + Unpin + 'static,
     {
         let waiting = Arc::new(Mutex::new(Some(Waiting::new())));
-        let reader = tokio::spawn(read_answers(reader, waiting.clone())).abort_handle();
+        let (requests, queue) = mpsc::unbounded_channel();
+        let reading = read_answers(reader, waiting.clone());
+        let writing = write_requests(writer, queue, waiting.clone());
+        let tasks = [tokio::spawn(reading), tokio::spawn(writing)];
         Connection {
-            writer: tokio::sync::Mutex::new(Box::new(writer)),
+            requests,
             waiting,
             next_id: AtomicU64::new(0),
-            reader,
+            tasks: tasks.map(|task| task.abort_handle()),
         }
     }
 
@@ -470,17 +479,13 @@ impl Connection {
         let mut request =
             json!({"jsonrpc": "2.0", "id": id, "method": method, "params": parameters}).to_string();
         request.push('\n');
-        let exchange = async {
-            let mut writer = self.writer.lock().await;
-            writer.write_all(request.as_bytes()).await.ok()?;
-            writer.flush().await.ok()?;
-            drop(writer);
-            receiver.await.ok()
-        };
-        match timeout(REQUEST_TIMEOUT, exchange).await {
+        if self.requests.send(request).is_err() {
+            return Err(lost("the connection was closed"));
+        }
+        match timeout(REQUEST_TIMEOUT, receiver).await {
             Err(_) => Err(lost("no answer in time")),
-            Ok(None) => Err(lost("the connection was closed")),
-            Ok(Some(answer)) => match answer.error.filter(|error| !error.is_null()) {
+            Ok(Err(_)) => Err(lost("the connection was closed")),
+            Ok(Ok(answer)) => match answer.error.filter(|error| !error.is_null()) {
                 None => Ok(answer.result),
                 Some(error) => {
                     let message = error["message"].as_str().map(str::to_string);
@@ -490,6 +495,22 @@ impl Connection {
             },
         }
     }
+}
+
+/// Writes whole lines, one after the other. Whoever asks can give up at any
+/// time, and half a line would spoil the connection for everybody else.
+async fn write_requests(
+    mut writer: impl AsyncWrite + Unpin,
+    mut queue: mpsc::UnboundedReceiver<String>,
+    waiting: Arc<Mutex<Option<Waiting>>>,
+) {
+    while let Some(line) = queue.recv().await {
+        let written = writer.write_all(line.as_bytes()).await;
+        if written.is_err() || writer.flush().await.is_err() {
+            break;
+        }
+    }
+    waiting.lock().unwrap().take();
 }
 
 async fn read_answers(reader: impl AsyncRead + Unpin, waiting: Arc<Mutex<Option<Waiting>>>) {
@@ -674,6 +695,27 @@ mod tests {
         assert_eq!(ask("a").await.unwrap().0, first.port);
         assert_eq!(ask("hang up").await.unwrap().0, second.port);
         assert_eq!(ask("a").await.unwrap().0, second.port);
+    }
+
+    #[tokio::test]
+    async fn a_request_that_is_given_up_leaves_no_half_line_behind() {
+        let electrum = Electrum::new(vec![server("").await]);
+        let ask = |method: &'static str, parameters| {
+            electrum.request::<(u16, String)>(method, parameters)
+        };
+        ask("a", json!([])).await.unwrap();
+        // More than fits into the buffers of the connection.
+        let mut long = Box::pin(ask("b", json!(["x".repeat(32 << 20)])));
+        std::future::poll_fn(|context| {
+            assert!(std::future::Future::poll(long.as_mut(), context).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        drop(long);
+        let connection = electrum.connection.lock().await.clone().unwrap();
+        assert_eq!(ask("c", json!([])).await.unwrap().1, "c");
+        let same = electrum.connection.lock().await.clone().unwrap();
+        assert!(Arc::ptr_eq(&connection, &same));
     }
 
     #[tokio::test]

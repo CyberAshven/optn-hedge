@@ -2,9 +2,10 @@
 
 use crate::app::App;
 use optn_core::address::address_to_locking_bytecode;
-use optn_core::crypto::verify_digest_signature;
+use optn_core::crypto::{hash160, parse_public_key, verify_digest_signature};
 use optn_core::offer::Coin;
 use optn_core::proof::{check_proof, decode_proof, PROOF_PREFIX};
+use optn_core::script::p2pkh_locking_bytecode;
 use optn_core::tx::TxOutput;
 use optn_core::{bail, Error, Result};
 
@@ -40,6 +41,21 @@ impl App {
             .collect();
         check_proof(&proof, digest, public_key, &sources?)?;
         Ok(Authorization::Proof(coins))
+    }
+
+    /// Looks up coins that `public_key` named with a signature. It only speaks
+    /// for coins on its own address; a proof spends the coins, so it speaks for
+    /// any coin of the wallet.
+    pub async fn coins_of_key(&self, outpoints: &[String], public_key: &str) -> Result<Vec<Coin>> {
+        let own = p2pkh_locking_bytecode(&hash160(&parse_public_key(public_key)?));
+        let coins = self.chain()?.coins(outpoints).await?;
+        if let Some(coin) = coins.iter().find(|coin| coin.locking_bytecode != own) {
+            bail!(
+                "Funding outpoint {} is not locked to the P2PKH address of the key that signed.",
+                coin.outpoint()
+            );
+        }
+        Ok(coins)
     }
 
     /// The script of an address of this server's network.

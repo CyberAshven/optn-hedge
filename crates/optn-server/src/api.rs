@@ -21,8 +21,8 @@ use axum::http::header::{
     HeaderName, HeaderValue, REFERRER_POLICY, RETRY_AFTER, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
 };
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, StatusCode};
-use axum::middleware::{from_fn_with_state, Next};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::middleware::{from_fn, from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, post};
 use axum::{Extension, Json, Router};
@@ -158,7 +158,8 @@ pub fn router(app: Arc<App>) -> Router {
             post(check_settlement),
         )
         .route("/contracts/{address}/settle", post(settle))
-        .merge(on_chain);
+        .merge(on_chain)
+        .route_layer(from_fn(finish));
 
     let mut router = Router::new()
         .nest("/api/v1", api)
@@ -213,6 +214,17 @@ async fn admit(
     };
     response.headers_mut().extend(SECURITY_HEADERS);
     response
+}
+
+/// A request that changes something runs to its end, also when whoever sent it
+/// hangs up. Otherwise a transaction could go out and never be recorded.
+async fn finish(request: Request, next: Next) -> Response {
+    if matches!(*request.method(), Method::GET | Method::HEAD) {
+        return next.run(request).await;
+    }
+    let work = tokio::spawn(next.run(request));
+    work.await
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 async fn needs_chain(State(app): Server, request: Request, next: Next) -> Response {
@@ -386,7 +398,7 @@ async fn register_funding(
 ) -> Reply {
     let txid = request.funding_tx_id.filter(|txid| !txid.trim().is_empty());
     let contract = app.verify_funding(&address, txid.as_deref()).await?;
-    if contract.status != ContractStatus::AwaitingFunding {
+    if app.is_contract_paid_for(&contract.contract_address) {
         return ok(json!({"contract": contract}));
     }
     let not_seen = "Funding transaction not found on-chain yet.";

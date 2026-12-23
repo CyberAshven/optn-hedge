@@ -237,29 +237,25 @@ pub fn merge_signed_funding(
     Ok(merged)
 }
 
-/// Checks that a transaction funds `contract`: exactly one output pays its
-/// address the exact amount, and every settlement fee output is there. Returns
-/// the index of the contract output.
+/// Checks that a transaction funds `contract`: an output pays its address the
+/// exact amount, and every settlement fee output is there. Returns the index of
+/// the contract output. Other payments to the address change nothing: anybody
+/// can add one, and the contract holds what it needs without them.
 pub fn check_funding(transaction: &Transaction, contract: &Contract) -> Result<u32> {
     let locking = address_to_locking_bytecode(&contract.contract_address)?;
-    let outputs = &transaction.outputs;
-    let mut found = (0..outputs.len()).filter(|&index| outputs[index].locking_field == locking);
-    let (Some(index), None) = (found.next(), found.next()) else {
-        bail!(
-            "Expected exactly one contract output, found {}.",
-            outputs
-                .iter()
-                .filter(|output| output.locking_field == locking)
-                .count()
-        );
-    };
     let expected = contract.output_satoshis();
-    if outputs[index].sats() != expected {
-        bail!(
-            "Contract output is {} sats; expected exactly {expected}.",
-            outputs[index].value
-        );
-    }
+    let outputs = &transaction.outputs;
+    let mut paid = (0..outputs.len()).filter(|&index| outputs[index].locking_field == locking);
+    let first = paid.clone().next();
+    let Some(index) = paid.find(|&index| outputs[index].sats() == expected) else {
+        match first {
+            Some(index) => bail!(
+                "Contract output is {} sats; expected exactly {expected}.",
+                outputs[index].value
+            ),
+            None => bail!("No output pays the contract."),
+        }
+    };
     let mut used = BTreeSet::from([index]);
     for fee in &contract.dev_fee_outputs {
         let wanted = fee_output(fee)?;
@@ -301,6 +297,7 @@ mod tests {
                 .collect(),
             change_address: p2pkh_address("bchtest", &hash160(&key.public_key)),
             submitted_at_ms: 1,
+            signed: false,
             signed_transaction_hex: None,
         }
     }
@@ -413,8 +410,17 @@ mod tests {
             *value = value.saturating_add_signed(change);
             assert!(check_funding(&bad, &contract).is_err());
         }
-        let mut twice = good.clone();
-        twice.outputs.push(good.outputs[0].clone());
-        assert!(check_funding(&twice, &contract).is_err());
+        // More money for the same address neither helps nor hurts.
+        let mut other = good.outputs[0].clone();
+        other.value = 700;
+        let mut extra = good.clone();
+        extra.outputs.push(other.clone());
+        assert_eq!(check_funding(&extra, &contract), Ok(0));
+        extra.outputs.swap(0, 4);
+        assert_eq!(check_funding(&extra, &contract), Ok(4));
+        extra.outputs[4] = other;
+        assert!(check_funding(&extra, &contract).is_err());
+        extra.outputs.clear();
+        assert!(check_funding(&extra, &contract).is_err());
     }
 }

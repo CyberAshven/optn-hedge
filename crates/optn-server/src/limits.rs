@@ -2,7 +2,7 @@
 
 use optn_core::{Error, Result};
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Mutex;
 
 /// Which hops of `X-Forwarded-For` are believed.
@@ -95,6 +95,18 @@ fn contains((network, bits): &(IpAddr, u8), address: IpAddr) -> bool {
         (IpAddr::V4(a), IpAddr::V4(b)) => same(a.to_bits().into(), b.to_bits().into(), 32),
         (IpAddr::V6(a), IpAddr::V6(b)) => same(a.to_bits(), b.to_bits(), 128),
         _ => false,
+    }
+}
+
+/// Whom a request is counted against. One connection to the internet usually
+/// comes with 2^64 IPv6 addresses, so those count as one.
+fn counted_as(client: IpAddr) -> IpAddr {
+    match client {
+        IpAddr::V6(address) => {
+            let network = address.to_bits() & !u128::from(u64::MAX);
+            Ipv6Addr::from_bits(network).into()
+        }
+        client => client,
     }
 }
 
@@ -245,7 +257,7 @@ impl RateLimiter {
             RequestClass::Write => &self.write,
             RequestClass::Heavy => &self.heavy,
         };
-        let taken = buckets.lock().unwrap().take(client, now_ms);
+        let taken = buckets.lock().unwrap().take(counted_as(client), now_ms);
         taken.map_err(|wait_ms| (wait_ms + 999).div_euclid(1_000).max(1))
     }
 
@@ -257,7 +269,7 @@ impl RateLimiter {
 
     pub fn open_connection(&self, client: IpAddr) -> bool {
         let mut connections = self.connections.lock().unwrap();
-        let count = connections.entry(client).or_default();
+        let count = connections.entry(counted_as(client)).or_default();
         if self.max_connections > 0
             && *count >= self.max_connections
             && !self.exempt.contains(&client)
@@ -269,6 +281,7 @@ impl RateLimiter {
     }
 
     pub fn close_connection(&self, client: IpAddr) {
+        let client = counted_as(client);
         let mut connections = self.connections.lock().unwrap();
         if let Some(count) = connections.get_mut(&client) {
             *count -= 1;
@@ -347,6 +360,32 @@ mod tests {
         assert!(!limiter.open_connection(other));
         limiter.close_connection(other);
         assert!(limiter.open_connection(other));
+    }
+
+    #[test]
+    fn the_addresses_of_one_ipv6_network_share_a_budget() {
+        let limits = Limits {
+            read_per_minute: 1,
+            write_per_minute: 1,
+            heavy_per_minute: 1,
+            exempt: vec![ip("2001:db8:1:1::9")],
+        };
+        let limiter = RateLimiter::new(&limits, 1);
+        let [first, neighbour, last, next, bot] = [
+            "2001:db8:1:1::1",
+            "2001:db8:1:1::2",
+            "2001:db8:1:1:ffff:ffff:ffff:ffff",
+            "2001:db8:1:2::",
+            "2001:db8:1:1::9",
+        ]
+        .map(ip);
+        let read = |client| limiter.take(RequestClass::Read, client, 0).is_ok();
+        assert_eq!([first, neighbour, last].map(read), [true, false, false]);
+        assert!(read(next) && read(bot) && read(bot));
+        assert!(limiter.open_connection(first));
+        assert!(!limiter.open_connection(last));
+        limiter.close_connection(first);
+        assert!(limiter.open_connection(last));
     }
 
     #[test]

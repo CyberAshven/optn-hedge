@@ -5,6 +5,7 @@
 use crate::app::App;
 use crate::proofs::Authorization;
 use crate::store::Changes;
+use crate::watcher::spender_of;
 use optn_core::funding::{check_signed_side, merge_signed_funding, plan_funding, FundingPlan};
 use optn_core::series::funding_inputs_signing_digest;
 use optn_core::types::{
@@ -18,6 +19,8 @@ use std::collections::BTreeSet;
 
 pub const MAX_FUNDING_OUTPOINTS: usize = 20;
 const SIDES: [Side; 2] = [Side::Short, Side::Long];
+/// Transactions of an address in which a coin committed minutes ago is looked for.
+const NEWEST_SPENDS: usize = 100;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,6 +46,14 @@ fn premium_paid_by_short(contract: &Contract) -> i64 {
         Side::Short => contract.maker_premium_satoshis,
         Side::Long => -contract.maker_premium_satoshis,
     }
+}
+
+/// Both signed, and the transaction is not on the network yet.
+fn is_complete(session: &FundingSession) -> bool {
+    let signed =
+        |side: Option<&FundingSide>| side.is_some_and(|side| side.signed_transaction_hex.is_some());
+    session.status == SessionStatus::CollectingSignatures
+        && SIDES.iter().all(|side| signed(session.side(*side)))
 }
 
 fn plan(contract: &Contract, session: &FundingSession) -> Result<FundingPlan> {
@@ -118,7 +129,10 @@ impl App {
                 ))
             })?;
         let coins = match authorization {
-            Authorization::Signature => self.chain()?.coins(outpoints).await?,
+            Authorization::Signature => {
+                self.coins_of_key(outpoints, contract.public_key(side))
+                    .await?
+            }
             Authorization::Proof(coins) => {
                 let proven: BTreeSet<_> = coins.iter().map(|coin| coin.outpoint()).collect();
                 if proven != outpoints.iter().cloned().collect() {
@@ -139,6 +153,7 @@ impl App {
                 .collect(),
             change_address: request.change_address,
             submitted_at_ms: self.now_ms(),
+            signed: false,
             signed_transaction_hex: None,
         });
         if session.short.is_some() && session.long.is_some() {
@@ -179,17 +194,33 @@ impl App {
         let signed_hex = request.signed_transaction_hex.trim().to_lowercase();
         check_signed_side(&plan, &signed_hex, request.side)?;
         if let Some(side) = session.side_mut(request.side) {
+            side.signed = true;
             side.signed_transaction_hex = Some(signed_hex);
         }
+        let is_complete = is_complete(&session);
+        // Kept before anything is sent, so that a side that signed is never
+        // taken for one that did not.
+        let contract = self.update_contract(Contract {
+            funding_session: Some(session),
+            ..contract
+        })?;
+        if is_complete {
+            return self.send_funding(contract).await;
+        }
+        Ok(contract)
+    }
+
+    /// Sends the transaction both sides signed, or gives the contract up when
+    /// the price moved too far meanwhile. The caller holds the contract's lock.
+    async fn send_funding(&self, contract: Contract) -> Result<Contract> {
+        let mut session = self.session_of(&contract);
+        let plan = plan(&contract, &session)?;
         let signed = |side| {
             let state = session.side(side);
             state.and_then(|state| state.signed_transaction_hex.as_deref())
         };
         let (Some(short), Some(long)) = (signed(Side::Short), signed(Side::Long)) else {
-            return self.update_contract(Contract {
-                funding_session: Some(session),
-                ..contract
-            });
+            bail!("Both sides must sign first.");
         };
         let funding = merge_signed_funding(&plan, &contract, short, long)?;
 
@@ -202,8 +233,19 @@ impl App {
             }
         }
 
-        let txid = self.chain()?.broadcast(&funding).await?;
+        let txid = match self.chain()?.broadcast(&funding).await {
+            Ok(txid) => txid,
+            Err(refused) => {
+                session.error = Some(format!("The funding was not sent: {refused}"));
+                self.update_contract(Contract {
+                    funding_session: Some(session),
+                    ..contract
+                })?;
+                return Err(refused);
+            }
+        };
         session.status = SessionStatus::Broadcast;
+        session.error = None;
         session.funding_tx_id = Some(txid.clone());
         let fundings = SIDES.map(|side| (contract.public_key(side).to_string(), true));
         let contract = Contract {
@@ -242,8 +284,18 @@ impl App {
             [side] => Some(*side),
             _ => None,
         };
+        // It only counts against a key that signed for this contract: an order,
+        // or coins. A peer-to-peer offer can name any key.
+        let agreed = |side: Side| {
+            let order = match side {
+                Side::Short => &contract.short_order_id,
+                Side::Long => &contract.long_order_id,
+            };
+            order.is_some() || session.side(side).is_some()
+        };
         let fundings = defaulted
             .iter()
+            .filter(|side| agreed(**side))
             .map(|side| (contract.public_key(*side).to_string(), false))
             .collect();
         let contract = Contract {
@@ -264,7 +316,28 @@ impl App {
         Ok(contract)
     }
 
-    /// Voids contracts whose funding deadline passed. The sides that did not act defaulted.
+    /// The sides that spent a coin they had committed. A coin that is merely
+    /// not shown proves nothing: the chain server may be behind.
+    async fn sides_that_spent(&self, session: &FundingSession) -> Result<Vec<Side>> {
+        let chain = self.chain()?;
+        let mut spent = Vec::new();
+        for side in SIDES {
+            for input in session.side(side).iter().flat_map(|side| &side.inputs) {
+                let locking = hex::decode(&input.locking_bytecode_hex)
+                    .map_err(|_| Error::new("a locking script is not hex"))?;
+                let coin = input.outpoint();
+                let spender = spender_of(chain, &locking, &coin, NEWEST_SPENDS).await?;
+                if spender.is_some() {
+                    spent.push(side);
+                    break;
+                }
+            }
+        }
+        Ok(spent)
+    }
+
+    /// Voids contracts whose funding deadline passed. The sides that did not act
+    /// defaulted. A transaction that the network did not take is sent again.
     pub async fn expire_funding(&self) {
         for contract in self.store.contracts() {
             if contract.status != ContractStatus::AwaitingFunding {
@@ -272,7 +345,7 @@ impl App {
             }
             let address = &contract.contract_address;
             if let Err(error) = self.expire_funding_of(address).await {
-                eprintln!("Funding deadline of {address} not handled: {error}");
+                eprintln!("Funding of {address}: {error}");
             }
         }
     }
@@ -297,14 +370,21 @@ impl App {
                 _ => Vec::new(),
             }
         };
-        if missing(&self.contract(address)?).is_empty() {
+        let contract = self.contract(address)?;
+        if missing(&contract).is_empty() && !is_complete(&self.session_of(&contract)) {
             return Ok(());
         }
         let _lock = self.locks.lock(address).await;
         // It may have been funded in another way.
         let contract = self.look_for_funding(self.contract(address)?, None).await?;
+        if contract.status != ContractStatus::AwaitingFunding {
+            return Ok(());
+        }
+        if is_complete(&self.session_of(&contract)) {
+            return self.send_funding_again(contract).await;
+        }
         let missing = missing(&contract);
-        if contract.status != ContractStatus::AwaitingFunding || missing.is_empty() {
+        if missing.is_empty() {
             return Ok(());
         }
         let names: Vec<_> = missing.iter().map(|side| side.as_str()).collect();
@@ -316,12 +396,30 @@ impl App {
         self.void_contract(contract, session, &missing, reason)?;
         Ok(())
     }
+
+    /// Both sides signed, but the network did not take the transaction. When it
+    /// still does not at the deadline, the contract is given up. The caller
+    /// holds the contract's lock.
+    async fn send_funding_again(&self, contract: Contract) -> Result<()> {
+        let session = self.session_of(&contract);
+        let Err(refused) = self.send_funding(contract.clone()).await else {
+            return Ok(());
+        };
+        if self.now_ms() <= session.signing_deadline_ms.unwrap_or_default() {
+            return Err(refused);
+        }
+        let spent = self.sides_that_spent(&session).await?;
+        let reason = format!("The network did not take the funding transaction: {refused}");
+        self.void_contract(contract, session, &spent, reason)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{script_of, World, COIN, WEEK};
+    use crate::public_json::to_public;
+    use crate::testing::{script_of, spending, World, COIN, SERIES, WEEK};
     use optn_core::proof::build_proof;
     use optn_core::tx::Transaction;
 
@@ -408,10 +506,23 @@ mod tests {
         assert_eq!(voided.status, ContractStatus::Voided);
         assert_eq!(session(&voided).status, SessionStatus::Failed);
         assert_eq!(session(&voided).defaulted_side, Some(Side::Long));
+        // Nothing shows that the owner of the long key knew of this offer.
+        assert_eq!(records(&world), [(0, 0), (0, 0)]);
+        assert!(!world.app.is_contract_in_use(address));
+
+        // Behind an order of the auction is the trader's signature.
+        world.place(Side::Short, 10, 20).await;
+        world.place(Side::Long, 10, 20).await;
+        world.price_at(world.now() / 1_000 + 1, 40_000);
+        let batch = world.app.run_batch(SERIES).await.unwrap().unwrap();
+        let address = &batch.contract_addresses[0];
+        world.commit_coin(address, Side::Short, COIN).await.unwrap();
+        world.advance(INPUTS_MS + 1);
+        world.app.expire_funding().await;
+        assert_eq!(world.contract(address).status, ContractStatus::Voided);
         assert_eq!(records(&world), [(0, 0), (0, 1)]);
         world.app.expire_funding().await;
         assert_eq!(records(&world), [(0, 0), (0, 1)]);
-        assert!(!world.app.is_contract_in_use(address));
     }
 
     #[tokio::test]
@@ -438,14 +549,32 @@ mod tests {
         assert_eq!(records(&world), [(0, 1), (0, 0)]);
         assert!(world.chain.ledger().sent.is_empty());
 
-        // Nobody acted: no side is named, and both keep a record of it.
+        // Nobody acted: no side is named.
         world.next_price(40_000);
         let contract = world.new_contract(WEEK).await;
         world.advance(INPUTS_MS + 1);
         world.app.expire_funding().await;
         let voided = world.contract(&contract.contract_address);
+        assert_eq!(voided.status, ContractStatus::Voided);
         assert_eq!(session(&voided).defaulted_side, None);
-        assert_eq!(records(&world), [(0, 2), (0, 1)]);
+        assert_eq!(records(&world), [(0, 1), (0, 0)]);
+    }
+
+    /// Whoever signs last could otherwise wait and see where the price goes.
+    #[tokio::test]
+    async fn the_signature_of_one_side_is_not_shown() {
+        let world = World::new(&[]);
+        let contract = committed(&world).await;
+        let address = &contract.contract_address;
+        let half = world.sign_funding(address, Side::Short).await.unwrap();
+        let short = session(&half).short.as_ref().unwrap();
+        let signed = short.signed_transaction_hex.clone().unwrap();
+        let shown = to_public(json!(half));
+        assert_eq!(shown["fundingSession"]["short"]["signed"], true);
+        assert_eq!(shown["fundingSession"]["long"].get("signed"), None);
+        let signed = Transaction::decode_hex(&signed).unwrap();
+        let unlocking = hex::encode(&signed.inputs[0].unlocking_bytecode);
+        assert!(!shown.to_string().contains(&unlocking));
     }
 
     /// A side could otherwise sign or not depending on where the price went.
@@ -511,6 +640,14 @@ mod tests {
             (
                 request(vec![coin.clone(); 2], change.clone(), Side::Short),
                 "Duplicate",
+            ),
+            (
+                request(
+                    vec![world.fund(&world.long, COIN)],
+                    change.clone(),
+                    Side::Short,
+                ),
+                "not locked to the P2PKH address",
             ),
         ] {
             let refused = submit(request).await.unwrap_err().to_string();
@@ -592,22 +729,91 @@ mod tests {
             .unwrap();
     }
 
-    #[tokio::test]
-    async fn a_refused_funding_can_be_sent_again() {
-        let world = World::new(&[]);
-        let contract = committed(&world).await;
+    /// A contract both sides signed while the network took no transactions.
+    async fn refused(world: &World) -> Contract {
+        let contract = committed(world).await;
         let address = &contract.contract_address;
         world.sign_funding(address, Side::Short).await.unwrap();
         world.chain.ledger().refusal = Some("mempool full".into());
-        assert!(world.sign_funding(address, Side::Long).await.is_err());
-        assert_eq!(
-            world.contract(address).status,
-            ContractStatus::AwaitingFunding
-        );
-        assert_eq!(records(&world), [(0, 0), (0, 0)]);
+        let answer = world.sign_funding(address, Side::Long).await;
+        assert_eq!(answer.unwrap_err().to_string(), "mempool full");
+        let waiting = world.contract(address);
+        assert_eq!(waiting.status, ContractStatus::AwaitingFunding);
+        let sides = SIDES.map(|side| session(&waiting).side(side).unwrap().signed);
+        assert_eq!(sides, [true, true]);
+        let error = session(&waiting).error.as_ref().unwrap();
+        assert!(error.contains("mempool full"), "{error}");
+        waiting
+    }
+
+    #[tokio::test]
+    async fn a_refused_funding_is_sent_again() {
+        let world = World::new(&[]);
+        let address = refused(&world).await.contract_address;
+        world.advance(SIGNING_MS);
+        world.app.expire_funding().await;
+        let waiting = world.contract(&address);
+        assert_eq!(waiting.status, ContractStatus::AwaitingFunding);
         world.chain.ledger().refusal = None;
-        let funded = world.sign_funding(address, Side::Long).await.unwrap();
+        // Late, but both had signed in time.
+        world.advance(1);
+        world.app.expire_funding().await;
+        let funded = world.contract(&address);
         assert_eq!(funded.status, ContractStatus::Funded);
+        assert_eq!(session(&funded).error, None);
+        assert_eq!(records(&world), [(1, 0), (1, 0)]);
+        assert_eq!(world.chain.ledger().sent.len(), 1);
+
+        // A side may also just send its signature again.
+        let world = World::new(&[]);
+        let address = refused(&world).await.contract_address;
+        world.chain.ledger().refusal = None;
+        let funded = world.sign_funding(&address, Side::Long).await.unwrap();
+        assert_eq!(funded.status, ContractStatus::Funded);
+    }
+
+    #[tokio::test]
+    async fn a_funding_the_network_never_takes_is_given_up() {
+        let world = World::new(&[]);
+        let address = refused(&world).await.contract_address;
+        world.advance(SIGNING_MS + 1);
+        // Without the chain nobody can tell why it was refused.
+        world.chain.ledger().offline = true;
+        world.app.expire_funding().await;
+        let waiting = world.contract(&address);
+        assert_eq!(waiting.status, ContractStatus::AwaitingFunding);
+        world.chain.ledger().offline = false;
+        world.app.expire_funding().await;
+        let voided = world.contract(&address);
+        assert_eq!(voided.status, ContractStatus::Voided);
+        assert_eq!(session(&voided).defaulted_side, None);
+        assert_eq!(records(&world), [(0, 0), (0, 0)]);
+    }
+
+    /// The other side signed as agreed, so the record goes to the one that did not mean it.
+    #[tokio::test]
+    async fn a_side_that_spends_its_coin_after_signing_defaults() {
+        for side in SIDES {
+            let world = World::new(&[]);
+            let contract = committed(&world).await;
+            let address = &contract.contract_address;
+            let coin = &session(&contract).side(side).unwrap().inputs[0];
+            for signer in [side, optn_core::types::other_side(side)] {
+                if signer != side {
+                    world.chain.add(spending(&coin.txid, coin.vout));
+                }
+                let sent = world.sign_funding(address, signer).await;
+                assert_eq!(sent.is_ok(), signer == side);
+            }
+            world.advance(SIGNING_MS + 1);
+            world.app.expire_funding().await;
+            let voided = world.contract(address);
+            assert_eq!(voided.status, ContractStatus::Voided);
+            assert_eq!(session(&voided).defaulted_side, Some(side));
+            let defaults = records(&world).map(|(_, defaults)| defaults);
+            let expected = SIDES.map(|other| i64::from(other == side));
+            assert_eq!(defaults, expected);
+        }
     }
 
     #[tokio::test]

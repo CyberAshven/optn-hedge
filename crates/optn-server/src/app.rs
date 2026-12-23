@@ -113,6 +113,19 @@ impl App {
         known.is_some_and(|contract| contract.status != ContractStatus::Voided)
     }
 
+    /// The same question for a fill of on-chain offers, which pays for its
+    /// contract at once. A contract that nobody paid for does not stand in its
+    /// way: anybody can have one made for any two keys.
+    pub fn is_contract_paid_for(&self, address: &str) -> bool {
+        let known = self.store.contract(address);
+        known.is_some_and(|contract| {
+            !matches!(
+                contract.status,
+                ContractStatus::Voided | ContractStatus::AwaitingFunding
+            )
+        })
+    }
+
     /// Sends an event to every connected page.
     pub fn publish(&self, event: Value) {
         if self.events.receiver_count() > 0 {

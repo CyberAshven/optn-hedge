@@ -668,6 +668,133 @@ async fn an_offer_goes_home_when_its_time_is_over() {
     assert_eq!(refund(end + 3_600, end + 1).await, Ok(0));
 }
 
+// -- what a taker is free to choose --------------------------------------------
+
+/// Whoever profits from a contract that is never paid out must not be able to
+/// hide it. The contract of the last fill of `posted` pays out at the bound.
+async fn is_settled(world: &World, posted: &OnchainOffer) -> bool {
+    let contract = contract_of(world, posted);
+    assert_eq!(contract.status, ContractStatus::Funded);
+    assert_eq!(contract.short_order_id.as_ref(), Some(&posted.id));
+    world.next_price(20_000);
+    world.app.check_contracts().await;
+    contract_of(world, posted).status == ContractStatus::Settled
+}
+
+#[tokio::test]
+async fn a_second_payment_to_the_contract_hides_nothing() {
+    let world = World::new(&[]);
+    let posted = post(&world, Side::Short, 4, 15).await;
+    world.next_price(40_000);
+    let taken = signed_take(&world.app, &world, &world.long, &posted.id, 4).await;
+    let (prepared, _) = taken.unwrap();
+    let mut request: serde_json::Value =
+        serde_json::from_str(&prepared.wallet_connect_request).unwrap();
+    let mut fill = Transaction::decode_hex(&prepared.unsigned_transaction_hex).unwrap();
+    // The taker pays it out of its own change.
+    let mut second = fill.outputs[0].clone();
+    second.value = 1_000;
+    fill.outputs.last_mut().unwrap().value -= 1_100;
+    fill.outputs.push(second);
+    request["transaction"] = fill.encode_hex().into();
+    let signed = world.long.approve(&request.to_string());
+    let submitted = world.app.submit_offer_spend(&posted.id, &signed).await;
+    assert_eq!(submitted.unwrap().status, OnchainOfferStatus::Filled);
+    assert!(is_settled(&world, &posted).await);
+}
+
+#[tokio::test]
+async fn a_public_key_that_is_none_hides_nothing() {
+    let world = World::new(&[]);
+    let posted = post(&world, Side::Short, 4, 15).await;
+    let start = world.next_price(40_000).signed;
+    let coin = world.fund(&world.long, COINS);
+    let coins = world.app.chain().unwrap().coins(&[coin]).await.unwrap();
+    let mut party = Party::from_public_key(&world.long.public_key()).unwrap();
+    party.public_key = [0; 33];
+    let offer_coin = posted.coin();
+    let taker = FillLeg::Coins {
+        party,
+        coins: &coins,
+        change_locking_bytecode: world.long.script(),
+    };
+    let (short, long) = legs_for_take(&posted.terms, &offer_coin, taker);
+    let plan = build_fill(FillRequest {
+        shape: &posted.terms.shape,
+        short,
+        long,
+        start: &start,
+        lots: 4,
+        premium_bps: 15,
+        fee_outputs: Vec::new(),
+    });
+    let plan = plan.map_err(|error| error.message).unwrap();
+    let mut fill = plan.unsigned.transaction;
+    let signed = fill.sign_p2pkh_input(1, &world.long.key, &plan.unsigned.sources);
+    signed.unwrap();
+    world.chain.add(fill);
+    world.app.refresh_offers().await;
+    assert_eq!(status(&world, &posted), OnchainOfferStatus::Filled);
+    let contract = contract_of(&world, &posted);
+    assert_eq!(contract.long_mutual_redeem_public_key, "00".repeat(33));
+    assert!(is_settled(&world, &posted).await);
+}
+
+/// Anybody can have a contract made for any two keys. It costs nothing.
+#[tokio::test]
+async fn a_contract_nobody_paid_for_stands_in_no_way() {
+    let world = World::new(&[]);
+    let posted = post(&world, Side::Short, 4, 15).await;
+    world.next_price(40_000);
+    let taken = signed_take(&world.app, &world, &world.long, &posted.id, 4).await;
+    let (prepared, _) = taken.unwrap();
+    let mut same = world.hedge_offer();
+    same.collateral_bch = 0.1;
+    same.low_liquidation_price_multiplier = 0.5;
+    let (same, _) = world.app.create_p2p_offer(same).unwrap();
+    let taker = crate::testing::taken_by(&world.long);
+    let empty = world.app.take_p2p_offer(&same.offer.id, taker).await;
+    let empty = empty.unwrap();
+    assert_eq!(
+        Some(&empty.contract_address),
+        prepared.contract_address.as_ref()
+    );
+    assert_eq!(empty.status, ContractStatus::AwaitingFunding);
+
+    take(&world, &world.long, &posted.id, 4).await.unwrap();
+    assert_eq!(
+        contract_of(&world, &posted).contract_address,
+        empty.contract_address
+    );
+    assert!(is_settled(&world, &posted).await);
+}
+
+#[tokio::test]
+async fn a_contract_that_is_missing_is_recorded_later() {
+    let world = World::new(&[]);
+    let short = post(&world, Side::Short, 10, 20).await;
+    let long = post(&world, Side::Long, 4, 10).await;
+    world.next_price(40_000);
+    assert_eq!(world.app.match_offers().await, 1);
+    let recorded = contract_of(&world, &short);
+    for posted in [&short, &long] {
+        // A server that knows of the fill but not of its contract.
+        let other = world.another_server(&[]);
+        let stored = world.app.store.offer(&posted.id).unwrap();
+        other.save_offers(vec![(*stored).clone()]).unwrap();
+        other.refresh_offers().await;
+        let contract = other.contract(&recorded.contract_address).unwrap();
+        assert_eq!(contract.status, ContractStatus::Funded);
+        assert_eq!(contract.funding_tx_id, recorded.funding_tx_id);
+        assert_eq!(
+            contract.maker_premium_satoshis,
+            recorded.maker_premium_satoshis
+        );
+        let from = [&contract.short_order_id, &contract.long_order_id];
+        assert_eq!(from.into_iter().flatten().collect::<Vec<_>>(), [&posted.id]);
+    }
+}
+
 // -- following the chain -----------------------------------------------------
 
 /// A second server without fee recipients that knows the same two offers.

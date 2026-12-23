@@ -453,6 +453,35 @@ async fn an_onchain_offer_is_posted_taken_and_cancelled() {
 }
 
 #[tokio::test]
+async fn a_client_that_hangs_up_stops_nothing() {
+    let (world, api) = world(&[]).await;
+    let request = world.offer_request(&world.short, Side::Short, 10, 15);
+    let prepared = world.app.prepare_offer(request).await.unwrap();
+    let signed = world.short.approve(&prepared.wallet_connect_request);
+    let body = json!({"transactionHex": signed}).to_string();
+    // The request has to wait for this.
+    let busy = world.app.locks.lock("onchain-offers").await;
+    let mut stream = TcpStream::connect(api.0).await.unwrap();
+    let head = format!(
+        "POST /api/v1/onchain-offers HTTP/1.1\r\nhost: x\r\ncontent-length: {}\r\n\r\n",
+        body.len()
+    );
+    let request = head + &body;
+    stream.write_all(request.as_bytes()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(stream);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(busy);
+    let listed = async {
+        while world.app.store.offers().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    timeout(Duration::from_secs(10), listed).await.unwrap();
+    assert_eq!(world.chain.ledger().sent.len(), 1);
+}
+
+#[tokio::test]
 async fn a_simulation_shows_what_the_contract_will_be() {
     let (world, api) = world(&[]).await;
     let contract = world.new_contract(WEEK).await;

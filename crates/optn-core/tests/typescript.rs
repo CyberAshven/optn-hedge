@@ -122,6 +122,7 @@ fn funding_side(coins: &Value, owner: u8) -> FundingSide {
         inputs: list(coins).iter().map(read::<FundingInput>).collect(),
         change_address: address(owner),
         submitted_at_ms: 0,
+        signed: false,
         signed_transaction_hex: None,
     }
 }

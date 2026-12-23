@@ -61,6 +61,15 @@ pub struct SubmitOfferRequest {
     pub txid: Option<String>,
 }
 
+/// Notes in a contract which offer it came from.
+fn set_offer(contract: &mut Contract, offer: &OnchainOffer) {
+    let id = Some(offer.id.clone());
+    match offer.terms.side {
+        Side::Short => contract.short_order_id = id,
+        Side::Long => contract.long_order_id = id,
+    }
+}
+
 /// The most attractive to a taker first, then the oldest.
 fn priority(offer: &OnchainOffer) -> (i64, i64) {
     let limit = offer.terms.limit_premium_bps;
@@ -576,7 +585,7 @@ impl App {
             )?,
         })?;
         let contract_address = self.address_of_fill(&plan)?;
-        if self.is_contract_in_use(&contract_address) {
+        if self.is_contract_paid_for(&contract_address) {
             bail!(
                 "You already opened this same contract at this price. Try again in about a minute."
             );
@@ -743,10 +752,7 @@ impl App {
                     .ok();
             }
             if let Some(contract) = &mut contract {
-                match offer.terms.side {
-                    Side::Short => contract.short_order_id = Some(offer.id.clone()),
-                    Side::Long => contract.long_order_id = Some(offer.id.clone()),
-                }
+                set_offer(contract, offer);
             }
             offer.fills.push(OnchainOfferFill {
                 txid: txid.clone(),
@@ -795,7 +801,38 @@ impl App {
         Ok(())
     }
 
-    /// The contract record of a fill that is on the network.
+    /// Records the contracts of earlier fills that could not be recorded at the
+    /// time. Both sides have money in them, so this is tried until it works. The
+    /// caller holds the lock of the offer book.
+    async fn record_missing_contracts(&self, offer: &OnchainOffer) -> Result<()> {
+        for fill in &offer.fills {
+            let address = &fill.contract_address;
+            let _lock = self.locks.lock(address).await;
+            if self.store.contract(address).is_some() {
+                continue;
+            }
+            let transaction = self.chain()?.transaction(&fill.txid).await?;
+            // The covenant fixes which input an offer is.
+            let input = match offer.terms.side {
+                Side::Short => transaction.inputs.first(),
+                Side::Long => transaction.inputs.get(1),
+            };
+            let Some(input) = input else {
+                bail!("{} is no fill.", fill.txid);
+            };
+            let spend = decode_offer_spend(&input.unlocking_bytecode)?;
+            let mut contract =
+                self.contract_of_fill_tx(offer, &spend, &transaction, address, fill.premium_bps)?;
+            set_offer(&mut contract, offer);
+            self.store.save_contract(contract.clone())?;
+            self.publish(json!({"type": "contract_created", "contract": contract}));
+        }
+        Ok(())
+    }
+
+    /// The contract record of a fill that is on the network. Whoever built the
+    /// fill chose the counterparty and the outputs the covenant leaves free, so
+    /// nothing about those may keep the contract from being recorded.
     fn contract_of_fill_tx(
         &self,
         offer: &OnchainOffer,
@@ -813,22 +850,21 @@ impl App {
             bail!("the offer was not filled");
         };
         let txid = transaction.txid();
-        if let Some(known) = self.store.contract(contract_address) {
-            if known.status != ContractStatus::Voided {
-                let mut earlier = known.earlier_settlements.iter().flatten();
-                let is_new = known.status == ContractStatus::Settled
-                    && known.funding_tx_id.as_ref() != Some(&txid)
-                    && !earlier.any(|settlement| settlement.funding_tx_id == txid);
-                let known = (*known).clone();
-                return Ok(if is_new {
-                    moved_to_coin(known, txid, 0)
-                } else {
-                    known
-                });
-            }
+        if self.is_contract_paid_for(contract_address) {
+            let known = self.contract(contract_address)?;
+            let mut earlier = known.earlier_settlements.iter().flatten();
+            let is_new = known.status == ContractStatus::Settled
+                && known.funding_tx_id.as_ref() != Some(&txid)
+                && !earlier.any(|settlement| settlement.funding_tx_id == txid);
+            return Ok(if is_new {
+                moved_to_coin(known, txid, 0)
+            } else {
+                known
+            });
         }
         let terms = &offer.terms;
-        let oracle = self.oracle_of_offer(terms)?;
+        // Also when no new offers in this currency are listed any more.
+        let oracle = self.prices.oracle(&terms.shape.oracle_public_key)?;
         let shape = shape_of(parse_series_id(&offer.series_id)?.product());
         let message = parse_price_message(&start.message_hex)?;
         let owner = Party::from_public_key(&terms.owner_pubkey)?;
@@ -901,6 +937,13 @@ impl App {
         let look_until = self.now_seconds() - LOOK_FOR_DROPPED_SECONDS;
         for stored in self.store.offers() {
             let offer = &stored.offer;
+            let mut fills = offer.fills.iter();
+            if fills.any(|fill| self.store.contract(&fill.contract_address).is_none()) {
+                let _lock = self.locks.lock(BOOK).await;
+                if let Err(error) = self.record_missing_contracts(offer).await {
+                    eprintln!("A contract of offer {} is not recorded: {error}", offer.id);
+                }
+            }
             let dropped = offer.status == OnchainOfferStatus::Dropped;
             let watched = offer.status == OnchainOfferStatus::Open
                 || !stored.pending_spends.is_empty()
@@ -1273,7 +1316,7 @@ impl App {
                 Some(short.terms.fee_allowance(price, lots)),
             )?,
         })?;
-        if self.is_contract_in_use(&self.address_of_fill(&plan)?) {
+        if self.is_contract_paid_for(&self.address_of_fill(&plan)?) {
             return Ok(None);
         }
         Ok(Some(plan.unsigned.transaction))
