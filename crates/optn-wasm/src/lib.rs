@@ -1,0 +1,193 @@
+//! `optn-core` for the web page. The page writes a JSON request into memory it
+//! got from `optn_alloc`, `optn_call` answers it with JSON, and `optn_free`
+//! takes both back. `apps/web/src/core/core.ts` is the other end.
+
+use optn_core::address::{locking_bytecode_to_address, Network};
+use optn_core::draft::{Draft, Holding, WalletCoin};
+use optn_core::option::{
+    build_cancel, build_exercise, build_offers, build_reclaim, build_take, OptionTerms,
+};
+use optn_core::tokens::{build_claim, dollar_tokens, faucet_locking_bytecode};
+use optn_core::tx::Assets;
+use optn_core::{bail, Error, Result};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "method",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum Request {
+    DollarTokens {
+        network: Network,
+    },
+    FaucetAddress {
+        network: Network,
+    },
+    ClaimTestDollars {
+        coin: Holding,
+        wallet: Vec<WalletCoin>,
+        prompt: String,
+    },
+    OfferOption {
+        terms: OptionTerms,
+        collateral: Assets,
+        lots: usize,
+        wallet: Vec<WalletCoin>,
+        prompt: String,
+    },
+    TakeOption {
+        terms: OptionTerms,
+        coin: Holding,
+        wallet: Vec<WalletCoin>,
+        prompt: String,
+    },
+    ExerciseOption {
+        terms: OptionTerms,
+        holder: String,
+        coin: Holding,
+        wallet: Vec<WalletCoin>,
+        prompt: String,
+    },
+    CancelOption {
+        terms: OptionTerms,
+        coin: Holding,
+        prompt: String,
+    },
+    ReclaimOption {
+        terms: OptionTerms,
+        holder: Option<String>,
+        coin: Holding,
+    },
+}
+
+impl Request {
+    fn answer(self) -> Result<Value> {
+        let (draft, prompt) = match self {
+            Request::DollarTokens { network } => return Ok(json!(dollar_tokens(network))),
+            Request::FaucetAddress { network } => {
+                if network == Network::Mainnet {
+                    bail!("There are no test dollars on mainnet.");
+                }
+                let faucet = faucet_locking_bytecode();
+                return Ok(json!(locking_bytecode_to_address(
+                    network.prefix(),
+                    &faucet
+                )?));
+            }
+            Request::ClaimTestDollars {
+                coin,
+                wallet,
+                prompt,
+            } => (build_claim(&coin, &wallet)?, prompt),
+            Request::OfferOption {
+                terms,
+                collateral,
+                lots,
+                wallet,
+                prompt,
+            } => (build_offers(&terms, &collateral, lots, &wallet)?, prompt),
+            Request::TakeOption {
+                terms,
+                coin,
+                wallet,
+                prompt,
+            } => (build_take(&terms, &coin, &wallet)?, prompt),
+            Request::ExerciseOption {
+                terms,
+                holder,
+                coin,
+                wallet,
+                prompt,
+            } => (build_exercise(&terms, &holder, &coin, &wallet)?, prompt),
+            Request::CancelOption {
+                terms,
+                coin,
+                prompt,
+            } => (build_cancel(&terms, &coin)?, prompt),
+            Request::ReclaimOption {
+                terms,
+                holder,
+                coin,
+            } => (
+                build_reclaim(&terms, holder.as_deref(), &coin)?,
+                String::new(),
+            ),
+        };
+        to_sign(&draft, &prompt)
+    }
+}
+
+/// What the page hands to the wallet, and which key signs which input.
+fn to_sign(draft: &Draft, prompt: &str) -> Result<Value> {
+    Ok(json!({
+        "request": draft.request(prompt)?,
+        "signers": draft.signers,
+        "minerFee": draft.unsigned.miner_fee().to_string(),
+    }))
+}
+
+fn answer(request: &[u8]) -> Value {
+    let answer = serde_json::from_slice::<Request>(request)
+        .map_err(|error| Error::new(format!("Invalid request: {error}")))
+        .and_then(Request::answer);
+    match answer {
+        Ok(value) => json!({ "ok": value }),
+        Err(error) => json!({ "error": error.to_string() }),
+    }
+}
+
+/// Memory for a request of `length` bytes.
+#[no_mangle]
+pub extern "C" fn optn_alloc(length: usize) -> *mut u8 {
+    Box::into_raw(vec![0u8; length].into_boxed_slice()).cast()
+}
+
+/// Takes back memory of `optn_alloc`, or an answer of `optn_call`.
+///
+/// # Safety
+/// `pointer` and `length` come from one of the two, and are given back once.
+#[no_mangle]
+pub unsafe extern "C" fn optn_free(pointer: *mut u8, length: usize) {
+    drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(
+        pointer, length,
+    )));
+}
+
+/// Answers a request with the address of the answer in the upper 32 bits and
+/// its length in the lower ones.
+///
+/// # Safety
+/// `pointer` points to `length` bytes that hold the request.
+#[no_mangle]
+pub unsafe extern "C" fn optn_call(pointer: *const u8, length: usize) -> u64 {
+    let answer = answer(std::slice::from_raw_parts(pointer, length)).to_string();
+    let answer = answer.into_bytes().into_boxed_slice();
+    let length = answer.len() as u64;
+    (Box::into_raw(answer).cast::<u8>() as u64) << 32 | length
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bad_request_is_answered_with_the_reason() {
+        let ask = |request: &str| answer(request.as_bytes());
+        let tokens = ask(r#"{"method":"dollarTokens","network":"chipnet"}"#);
+        assert_eq!(tokens["ok"][0]["symbol"], "tUSD");
+        let none = ask(r#"{"method":"dollarTokens","network":"mainnet"}"#);
+        assert_eq!(none, json!({ "ok": [] }));
+        let faucet = ask(r#"{"method":"faucetAddress","network":"mainnet"}"#);
+        assert_eq!(
+            faucet,
+            json!({ "error": "There are no test dollars on mainnet." })
+        );
+        for bad in ["", "{}", r#"{"method":"other"}"#] {
+            let error = ask(bad)["error"].to_string();
+            assert!(error.contains("Invalid request"), "{error}");
+        }
+    }
+}
