@@ -1,11 +1,9 @@
 import { ArrowRight, FileCheck2, Lock, Scale, Shield } from 'lucide-react';
-import type { OracleRelayStatusDto } from '@optn-hedge/shared';
 import type { OracleWithTick } from '../api';
 import type { PageTab } from '../components/Navbar';
 
 interface LandingPageProps {
   oracles: OracleWithTick[];
-  oracleStatus: OracleRelayStatusDto | null;
   openOffersCount: number;
   contractsCount: number;
   onNavigate: (tab: PageTab) => void;
@@ -13,17 +11,11 @@ interface LandingPageProps {
 
 export function LandingPage({
   oracles,
-  oracleStatus,
   openOffersCount,
   contractsCount,
   onNavigate,
 }: LandingPageProps) {
-  const oracleSourceBadge =
-    oracleStatus?.activeSource === 'primary'
-      ? 'Primary (OPTN Oracle)'
-      : oracleStatus?.activeSource === 'fallback'
-        ? 'Fallback Relay'
-        : 'Syncing';
+  const openFeeds = oracles.filter((oracle) => oracle.openForNewContracts);
 
   return (
     <div>
@@ -38,8 +30,8 @@ export function LandingPage({
           <p>
             <strong>OPTN Hedge</strong> brings Layer-1 AnyHedge v0.12 contracts
             to Bitcoin Cash with a pure peer-to-peer orderbook, zero
-            liquidity-provider counterparty liability, redundant price oracle
-            infrastructure, and a self-hosted settlement watcher.
+            liquidity-provider counterparty liability, and automatic
+            settlement on the price of an outside oracle.
           </p>
           <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
             <button
@@ -92,21 +84,41 @@ export function LandingPage({
       </section>
 
       <section style={{ marginTop: 10 }}>
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: 12,
-            flexWrap: 'wrap',
-          }}
-        >
-          <h2 style={{ marginBottom: 4 }}>Live Bitcoin Cash Price Oracles</h2>
-          <span className="tag tag-green mono">Source: {oracleSourceBadge}</span>
+        <h2>Two contracts: with an oracle, and without one</h2>
+        <div className="grid-2">
+          <div className="card">
+            <span className="tag tag-green">Works on chipnet</span>
+            <h3>1. Hedge contract, settled by an oracle</h3>
+            <p style={{ color: 'var(--text-muted)', fontSize: '0.92rem' }}>
+              Both sides lock BCH. The price that an outside oracle signs
+              decides the payout, and a price beyond a limit closes the
+              contract early. OPTN does not run that oracle.
+            </p>
+            <button type="button" className="btn btn-sm btn-primary" onClick={() => onNavigate('auction')}>
+              Try it
+            </button>
+          </div>
+          <div className="card">
+            <span className="tag tag-amber">Designed, not built yet</span>
+            <h3>2. Option contract, no oracle</h3>
+            <p style={{ color: 'var(--text-muted)', fontSize: '0.92rem' }}>
+              The holder pays a premium for the right to swap BCH and
+              stablecoins at a price fixed on the first day. No price enters
+              the contract, so nothing can be liquidated.
+            </p>
+            <button type="button" className="btn btn-sm" onClick={() => onNavigate('docs')}>
+              Compare the two
+            </button>
+          </div>
         </div>
+      </section>
+
+      <section style={{ marginTop: 34 }}>
+        <h2 style={{ marginBottom: 4 }}>Oracle prices</h2>
         <p style={{ color: 'var(--text-muted)', marginTop: 4 }}>
-          9 active feeds attested every 60 seconds with automatic Primary →
-          Fallback oracle redundancy.
+          A hedge contract settles on the price one of these outside oracles
+          signs about once a minute. OPTN does not run them and cannot correct
+          a price. {openFeeds.length} of {oracles.length} accept new contracts.
         </p>
         <div className="ticker-grid">
           {oracles.map((oracle) => (

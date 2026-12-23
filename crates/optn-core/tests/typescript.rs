@@ -1,12 +1,18 @@
 //! Holds the core to what the TypeScript code and the vendored AnyHedge library
-//! compute for the same inputs. `vectors/generate.mts` writes `vectors/typescript.json`.
+//! compute for the same inputs.
+//!
+//! `vectors/typescript.json` comes from the TypeScript server that this core replaced,
+//! `vectors/anyhedge.json` from the library itself. Both were written by scripts next to
+//! that server and stay as they are: neither the library nor the contract changes. The
+//! page still computes some of it in TypeScript; `packages/shared` tests that against
+//! the same two files.
 
 use optn_core::address::{address_to_locking_bytecode, locking_bytecode_to_address, Network};
 use optn_core::anyhedge::{
     build_settlement, create_contract, evaluate_settlement, scan_for_settlement, NewContract,
 };
 use optn_core::checks::{take_cost_limit, MAX_FEE_BPS};
-use optn_core::crypto::{hash160, parse_public_key, Key};
+use optn_core::crypto::{hash160, parse_public_key, sha256, Key};
 use optn_core::economy::{
     economy_from_collateral, long_leverage_to_low_multiplier, payout_curve,
     protection_to_low_multiplier, short_leverage_to_high_multiplier, EconomyRequest, PayoutTerms,
@@ -16,7 +22,8 @@ use optn_core::funding::{plan_funding, wallet_request};
 use optn_core::mutual_close::plan_mutual_close;
 use optn_core::offer::{
     build_fill, build_offer_cancel, build_offer_funding, build_offer_refund, decode_announcement,
-    legs_for_take, Coin, FillLeg, FillRequest, OfferCoin, OfferTerms, Party,
+    hedge_amounts, hedge_redeem_script, legs_for_take, Coin, FillLeg, FillRequest, OfferCoin,
+    OfferShape, OfferTerms, Party,
 };
 use optn_core::offer_series::{
     build_offer_terms, max_offer_window_seconds, offer_fee_bps, offer_shape_for_series,
@@ -24,7 +31,7 @@ use optn_core::offer_series::{
 };
 use optn_core::oracle::{parse_price_message, public_oracles, Oracle, SignedPrice};
 use optn_core::proof::build_proof;
-use optn_core::script::p2pkh_locking_bytecode;
+use optn_core::script::{p2pkh_locking_bytecode, p2sh32_locking_bytecode};
 use optn_core::series::{funding_inputs_signing_digest, list_series_ids, parse_series_id, Side};
 use optn_core::tx::TxOutput;
 use optn_core::types::{
@@ -76,6 +83,15 @@ fn address(byte: u8) -> String {
     locking_bytecode_to_address("bitcoincash", &locking(byte)).unwrap()
 }
 
+fn signed_price(oracle: u8, timestamp: i64, price: i64) -> SignedPrice {
+    let numbers = [timestamp, 100, 100, price];
+    let message = numbers.map(|number| (number as i32).to_le_bytes()).concat();
+    SignedPrice {
+        signature_hex: hex::encode(key(oracle).sign_schnorr(&sha256(&message))),
+        message_hex: hex::encode(message),
+    }
+}
+
 /// JSON text inside JSON is compared by content: the order of keys carries no meaning.
 fn parsed(value: &Value) -> Value {
     serde_json::from_str(text(value)).unwrap()
@@ -106,6 +122,7 @@ fn funding_side(coins: &Value, owner: u8) -> FundingSide {
         inputs: list(coins).iter().map(read::<FundingInput>).collect(),
         change_address: address(owner),
         submitted_at_ms: 0,
+        signed: false,
         signed_transaction_hex: None,
     }
 }
@@ -154,6 +171,83 @@ fn contracts_and_their_records_are_the_same() {
         // What the TypeScript server stored reads back without a loss.
         let stored: Contract = read(&vector["contract"]);
         assert_eq!(serde_json::to_value(&stored).unwrap(), vector["contract"]);
+    }
+}
+
+/// 300 contracts across the shapes of the series, both ways the core makes one: from the
+/// terms of a trade, and as the covenant of an offer demands it.
+#[test]
+fn random_contracts_are_those_of_the_library() {
+    let vectors: Value = serde_json::from_str(include_str!("vectors/anyhedge.json")).unwrap();
+    let public_key = |name: &str| text(&vectors["keys"][name]).to_string();
+    let oracle_public_key = public_key("oraclePublicKey");
+    let (short, long) = (public_key("shortPublicKey"), public_key("longPublicKey"));
+    let contracts = list(&vectors["contracts"]);
+    assert_eq!(contracts.len(), 300);
+    for vector in contracts {
+        let field = |name: &str| int(&vector[name]);
+        let shape = OfferShape {
+            oracle_public_key: oracle_public_key.clone(),
+            nominal_units_per_lot: 1_000,
+            low_liquidation_bps: field("lowLiquidationBps"),
+            high_liquidation_bps: field("highLiquidationBps"),
+            is_simple_hedge: vector["isSimpleHedge"].as_bool().unwrap(),
+            duration_in_seconds: field("durationInSeconds"),
+        };
+        let (start_price, lots) = (field("startPrice"), field("lots"));
+        let start_timestamp = field("startTimestamp");
+        let amounts = hedge_amounts(&shape, start_price, lots);
+        let party = |public_key: &str| Party::from_public_key(public_key).unwrap();
+        let (short_party, long_party) = (party(&short), party(&long));
+        let script =
+            hedge_redeem_script(&shape, &amounts, start_timestamp, &short_party, &long_party);
+        let locking = p2sh32_locking_bytecode(&script.unwrap());
+        let address_of_offer = locking_bytecode_to_address("bitcoincash", &locking).unwrap();
+        assert_eq!(address_of_offer, text(&vector["address"]), "{vector}");
+        let expected = ["shortInput", "longInput", "payoutSats"].map(|name| field(name).into());
+        let ours = [amounts.short_input, amounts.long_input, amounts.payout_sats];
+        assert_eq!(ours, expected, "{vector}");
+
+        let terms = NewContract {
+            offer_id: "random".into(),
+            unit_code: "USD".into(),
+            oracle_public_key: oracle_public_key.clone(),
+            attestation_scaling: 100,
+            mode: if shape.is_simple_hedge {
+                Mode::Hedge
+            } else {
+                Mode::Long
+            },
+            maker_side: Side::Long,
+            short_payout_address: address(4),
+            long_payout_address: address(5),
+            short_public_key: short.clone(),
+            long_public_key: long.clone(),
+            enable_mutual_redemption: true,
+            nominal_units: (lots * 1_000) as f64,
+            start: signed_price(3, start_timestamp, start_price),
+            maturity_timestamp: start_timestamp + shape.duration_in_seconds,
+            low_multiplier: shape.low_liquidation_bps as f64 / 10_000.0,
+            high_multiplier: shape.high_liquidation_bps as f64 / 10_000.0,
+            maker_premium_bps: 0,
+            premium_satoshis: None,
+            bch_usd_price: None,
+        };
+        let contract = create_contract(&terms, &fee_config("none"), Network::Mainnet, NOW_MS);
+        let contract = contract.unwrap();
+        assert_eq!(
+            contract.contract_address,
+            text(&vector["address"]),
+            "{vector}"
+        );
+        let ours = [
+            contract.short_input_satoshis,
+            contract.long_input_satoshis,
+            contract.payout_sats,
+            contract.miner_cost_in_satoshis,
+        ];
+        let expected = ["shortInput", "longInput", "payoutSats", "minerCost"].map(field);
+        assert_eq!(ours, expected, "{vector}");
     }
 }
 

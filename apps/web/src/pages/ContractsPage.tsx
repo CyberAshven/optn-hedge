@@ -90,7 +90,7 @@ function WalletFunding({
         {new Date(session.inputsDeadlineMs).toLocaleTimeString()}.
       </div>
     );
-  } else if (!session[side]?.signedTransactionHex) {
+  } else if (!session[side]?.signed) {
     step = (
       <button
         type="button"
@@ -102,10 +102,12 @@ function WalletFunding({
       </button>
     );
   } else {
+    const deadline = session.signingDeadlineMs ? new Date(session.signingDeadlineMs).toLocaleTimeString() : '—';
     step = (
       <div className="alert alert-info">
-        Signed. Waiting for the {other} side to sign until{' '}
-        {session.signingDeadlineMs ? new Date(session.signingDeadlineMs).toLocaleTimeString() : '—'}.
+        {session[other]?.signed
+          ? `Both sides signed, but the network has not taken the transaction yet. It is sent again until ${deadline}.`
+          : `Signed. Waiting for the ${other} side to sign until ${deadline}.`}
       </div>
     );
   }

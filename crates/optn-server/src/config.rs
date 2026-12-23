@@ -1,0 +1,338 @@
+//! Settings, all read from environment variables.
+
+use crate::chain::ServerAddress;
+use crate::limits::{Limits, TrustProxy};
+use optn_core::address::{address_to_locking_bytecode, Network};
+use optn_core::fees::{FeeConfig, ADDRESS_PLACEHOLDER};
+use optn_core::{bail, Result};
+use std::net::IpAddr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+const DEFAULT_RELAY_URL: &str = "https://oracles.generalprotocols.com";
+const DEFAULT_CHAINLINK_RPC_URLS: &str =
+    "https://bsc-dataseed.binance.org,https://bsc-rpc.publicnode.com";
+const DEFAULT_ELECTRUM_MAINNET: &str = "fulcrum.greyh.at:50002,bch.imaginary.cash:50002";
+const DEFAULT_ELECTRUM_CHIPNET: &str = "chipnet.bch.ninja:50002,chipnet.imaginary.cash:50002";
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub host: String,
+    pub port: u16,
+    pub data_dir: PathBuf,
+    pub docs_archive_dir: PathBuf,
+    /// Set when this server also serves the web page.
+    pub web_dist_dir: Option<PathBuf>,
+    pub network: Network,
+    /// Tried in this order: own relay, own backup relay, public relay.
+    pub primary_relay_url: Option<String>,
+    pub backup_relay_url: Option<String>,
+    pub fallback_relay_url: Option<String>,
+    /// Own BCH/USD oracle keys in priority order, and when they stop signing.
+    pub own_oracle_keys: Vec<String>,
+    pub own_oracle_ending: i64,
+    /// `None` switches chain access off (development only).
+    pub electrum_servers: Option<Vec<ServerAddress>>,
+    /// Currencies that get standard series.
+    pub series_units: Vec<String>,
+    /// Largest order or on-chain offer accepted, in lots.
+    pub max_order_lots: i64,
+    /// BNB Chain JSON-RPC URLs for the Chainlink start-price check; empty is off.
+    pub chainlink_rpc_urls: Vec<String>,
+    /// Oracle prices further than this from Chainlink start no contract.
+    pub guard_max_deviation_bps: f64,
+    pub fees: FeeConfig,
+    pub oracle_poll: Duration,
+    pub settlement_poll: Duration,
+    pub offer_poll: Duration,
+    pub settlement_auto_broadcast: bool,
+    /// How long an unfunded contract is still looked up on chain.
+    pub funding_watch_ms: i64,
+    pub funding_inputs_window_ms: i64,
+    pub funding_signing_window_ms: i64,
+    pub mutual_close_window_ms: i64,
+    /// A price move beyond this voids a contract that is not funded yet.
+    pub funding_max_price_move_bps: i64,
+    pub backup_dir: Option<PathBuf>,
+    pub backup_interval: Duration,
+    pub backups_kept: usize,
+    pub trust_proxy: TrustProxy,
+    pub limits: Limits,
+    /// Open WebSocket connections per client address; 0 is no limit.
+    pub ws_max_per_ip: usize,
+}
+
+struct Settings<F>(F);
+
+impl<F: Fn(&str) -> Option<String>> Settings<F> {
+    fn text(&self, name: &str) -> Option<String> {
+        let value = (self.0)(name)?.trim().to_string();
+        (!value.is_empty()).then_some(value)
+    }
+
+    fn list(&self, name: &str, default: &str) -> Vec<String> {
+        let text = self.text(name).unwrap_or_else(|| default.to_string());
+        text.split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn url(&self, name: &str) -> Option<String> {
+        let url = self.text(name)?.trim_end_matches('/').to_string();
+        (!url.is_empty()).then_some(url)
+    }
+
+    /// A whole number from `min`; unset gives the default.
+    fn number(&self, name: &str, min: u32, default: u32) -> Result<u32> {
+        let Some(text) = self.text(name) else {
+            return Ok(default);
+        };
+        match text.parse() {
+            Ok(value) if value >= min => Ok(value),
+            _ => bail!("{name} must be a whole number of at least {min}, got \"{text}\"."),
+        }
+    }
+
+    fn millis(&self, name: &str, default: u32) -> Result<Duration> {
+        Ok(Duration::from_millis(self.number(name, 1, default)?.into()))
+    }
+}
+
+impl Config {
+    pub fn from_env() -> Result<Config> {
+        Config::from_settings(|name| std::env::var(name).ok())
+    }
+
+    pub fn from_settings(setting: impl Fn(&str) -> Option<String>) -> Result<Config> {
+        let settings = Settings(setting);
+        let network = match settings.text("BCH_NETWORK").map(|n| n.to_lowercase()) {
+            None => Network::Mainnet,
+            Some(name) if name == "mainnet" => Network::Mainnet,
+            Some(name) if name == "chipnet" => Network::Chipnet,
+            Some(name) => bail!("BCH_NETWORK must be mainnet or chipnet, got \"{name}\"."),
+        };
+        let data_dir = PathBuf::from(settings.text("DATA_DIR").unwrap_or("./data".into()));
+        let own_oracle_keys = settings.list("OPTN_ORACLE_PUBLIC_KEYS", "");
+        let own_oracle_ending = settings.number("OPTN_ORACLE_ENDING_TIMESTAMP", 0, 0)?;
+        if !own_oracle_keys.is_empty() && own_oracle_ending == 0 {
+            bail!("OPTN_ORACLE_PUBLIC_KEYS requires OPTN_ORACLE_ENDING_TIMESTAMP.");
+        }
+        let fees = FeeConfig::from_settings(&settings.0);
+        for index in 1..=3 {
+            let name = format!("OPTN_HEDGE_FEE_RECIPIENT_{index}");
+            let set = settings.text(&name).filter(|a| a != ADDRESS_PLACEHOLDER);
+            if set.is_some_and(|address| address_to_locking_bytecode(&address).is_err()) {
+                bail!("{name} is not a CashAddress.");
+            }
+        }
+        let prefix = format!("{}:", network.prefix());
+        if let Some(wrong) = fees
+            .recipients
+            .iter()
+            .find(|recipient| !recipient.address.to_lowercase().starts_with(&prefix))
+        {
+            bail!(
+                "Fee {} is not a {prefix} address, which BCH_NETWORK asks for.",
+                wrong.id
+            );
+        }
+        Ok(Config {
+            host: settings.text("HOST").unwrap_or("0.0.0.0".into()),
+            port: match settings.number("PORT", 1, 8080)?.try_into() {
+                Ok(port) => port,
+                Err(_) => bail!("PORT must be at most 65535."),
+            },
+            docs_archive_dir: settings
+                .text("DOCS_ARCHIVE_DIR")
+                .unwrap_or("docs/archive".into())
+                .into(),
+            web_dist_dir: (settings.text("SERVE_WEB_DIST").as_deref() == Some("true")).then(|| {
+                let dir = settings.text("WEB_DIST_DIR");
+                dir.unwrap_or("apps/web/dist".into()).into()
+            }),
+            network,
+            primary_relay_url: settings.url("PRIMARY_ORACLE_RELAY_URL"),
+            backup_relay_url: settings.url("BACKUP_ORACLE_RELAY_URL"),
+            fallback_relay_url: settings
+                .url("FALLBACK_ORACLE_RELAY_URL")
+                .or_else(|| settings.url("ORACLE_RELAY_URL"))
+                .or(Some(DEFAULT_RELAY_URL.into())),
+            own_oracle_keys,
+            own_oracle_ending: own_oracle_ending.into(),
+            electrum_servers: electrum_servers(&settings, network)?,
+            series_units: settings
+                .list("SERIES_UNITS", "USD")
+                .iter()
+                .map(|unit| unit.to_uppercase())
+                .collect(),
+            max_order_lots: settings
+                .number("MAX_ORDER_LOTS", 1, optn_core::offer::MAX_LOTS as u32)?
+                .min(optn_core::offer::MAX_LOTS as u32)
+                .into(),
+            chainlink_rpc_urls: match settings.text("CHAINLINK_BSC_RPC_URLS") {
+                Some(text) if text.eq_ignore_ascii_case("off") => Vec::new(),
+                _ => settings.list("CHAINLINK_BSC_RPC_URLS", DEFAULT_CHAINLINK_RPC_URLS),
+            },
+            guard_max_deviation_bps: settings
+                .number("PRICE_GUARD_MAX_DEVIATION_BPS", 1, 200)?
+                .into(),
+            fees,
+            oracle_poll: settings.millis("ORACLE_POLL_MS", 30_000)?,
+            settlement_poll: settings.millis("SETTLEMENT_POLL_MS", 60_000)?,
+            offer_poll: settings.millis("ONCHAIN_OFFER_POLL_MS", 30_000)?,
+            settlement_auto_broadcast: settings.text("SETTLEMENT_AUTO_BROADCAST").as_deref()
+                != Some("false"),
+            funding_watch_ms: settings.number("FUNDING_WATCH_MS", 1, 86_400_000)?.into(),
+            funding_inputs_window_ms: settings
+                .number("FUNDING_INPUTS_WINDOW_MS", 1, 600_000)?
+                .into(),
+            funding_signing_window_ms: settings
+                .number("FUNDING_SIGNING_WINDOW_MS", 1, 120_000)?
+                .into(),
+            mutual_close_window_ms: settings
+                .number("MUTUAL_CLOSE_WINDOW_MS", 1, 1_800_000)?
+                .into(),
+            funding_max_price_move_bps: settings
+                .number("FUNDING_MAX_PRICE_MOVE_BPS", 1, 100)?
+                .into(),
+            backup_dir: match settings.text("BACKUP_DIR") {
+                Some(text) if text.eq_ignore_ascii_case("off") => None,
+                Some(dir) => Some(dir.into()),
+                None => Some(data_dir.join("backups")),
+            },
+            data_dir,
+            backup_interval: settings.millis("BACKUP_INTERVAL_MS", 6 * 3_600_000)?,
+            backups_kept: settings.number("BACKUP_KEEP", 1, 28)? as usize,
+            trust_proxy: TrustProxy::parse(settings.text("TRUST_PROXY").as_deref())?,
+            limits: Limits {
+                read_per_minute: settings.number("RATE_LIMIT_READ_PER_MIN", 0, 600)?,
+                write_per_minute: settings.number("RATE_LIMIT_WRITE_PER_MIN", 0, 60)?,
+                heavy_per_minute: settings.number("RATE_LIMIT_HEAVY_PER_MIN", 0, 30)?,
+                exempt: exempt_addresses(&settings.list("RATE_LIMIT_EXEMPT_IPS", ""))?,
+            },
+            ws_max_per_ip: settings.number("WS_MAX_PER_IP", 0, 20)? as usize,
+        })
+    }
+}
+
+/// `none` is no chain access; unset or empty is the public servers of the network.
+fn electrum_servers<F: Fn(&str) -> Option<String>>(
+    settings: &Settings<F>,
+    network: Network,
+) -> Result<Option<Vec<ServerAddress>>> {
+    if settings.text("ELECTRUM_SERVERS").as_deref() == Some("none") {
+        return Ok(None);
+    }
+    let default = match network {
+        Network::Mainnet => DEFAULT_ELECTRUM_MAINNET,
+        Network::Chipnet => DEFAULT_ELECTRUM_CHIPNET,
+    };
+    let servers = settings.list("ELECTRUM_SERVERS", default);
+    let servers: Result<Vec<_>> = servers.iter().map(|s| ServerAddress::parse(s)).collect();
+    servers.map(Some)
+}
+
+fn exempt_addresses(list: &[String]) -> Result<Vec<IpAddr>> {
+    let mut out = Vec::new();
+    for text in list {
+        match text.parse::<IpAddr>() {
+            Ok(ip) => out.push(ip.to_canonical()),
+            Err(_) => bail!("RATE_LIMIT_EXEMPT_IPS: \"{text}\" is not an IP address."),
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use optn_core::address::p2pkh_address;
+
+    fn config(settings: &[(&str, &str)]) -> Result<Config> {
+        Config::from_settings(|name| {
+            let found = settings.iter().find(|(key, _)| *key == name);
+            found.map(|(_, value)| value.to_string())
+        })
+    }
+
+    #[test]
+    fn defaults_run_on_mainnet_with_every_check_on() {
+        let config = config(&[]).unwrap();
+        assert_eq!((config.port, config.network), (8080, Network::Mainnet));
+        assert_eq!(config.electrum_servers.unwrap().len(), 2);
+        assert_eq!(config.chainlink_rpc_urls.len(), 2);
+        assert_eq!(config.backup_dir, Some("./data/backups".into()));
+        assert_eq!(config.max_order_lots, 100_000);
+        assert!(config.settlement_auto_broadcast);
+        assert!(config.web_dist_dir.is_none());
+        assert!(config.fees.recipients.is_empty());
+    }
+
+    #[test]
+    fn a_setting_that_is_not_understood_stops_the_start() {
+        for wrong in [
+            ("PORT", "0"),
+            ("PORT", "65536"),
+            ("BCH_NETWORK", "testnet"),
+            ("ORACLE_POLL_MS", "30s"),
+            ("ELECTRUM_SERVERS", "host"),
+            ("MAX_ORDER_LOTS", "0"),
+            ("OPTN_ORACLE_PUBLIC_KEYS", "02aa"),
+            ("RATE_LIMIT_EXEMPT_IPS", "bot"),
+            ("TRUST_PROXY", "10.0.0.0/33"),
+            ("TRUST_PROXY", "10.0.0.1/255"),
+            ("OPTN_HEDGE_FEE_RECIPIENT_2", "bitcoincash:qtypo"),
+        ] {
+            assert!(config(&[wrong]).is_err(), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn fee_addresses_must_be_of_the_network() {
+        let recipient = |network, address: &str| {
+            config(&[
+                ("BCH_NETWORK", network),
+                ("OPTN_HEDGE_FEE_RECIPIENT_1", address),
+            ])
+        };
+        let address = |network: Network| p2pkh_address(network.prefix(), &[7; 20]);
+        let (mainnet, chipnet) = (address(Network::Mainnet), address(Network::Chipnet));
+        let fees = |network, address| recipient(network, address).unwrap().fees.recipients;
+        assert_eq!(fees("mainnet", &mainnet).len(), 1);
+        assert_eq!(fees("chipnet", &chipnet).len(), 1);
+        assert_eq!(fees("mainnet", ADDRESS_PLACEHOLDER).len(), 0);
+        assert!(recipient("mainnet", &chipnet).is_err());
+        assert!(recipient("chipnet", &mainnet).is_err());
+    }
+
+    #[test]
+    fn off_and_none_switch_features_off() {
+        let config = config(&[
+            ("ELECTRUM_SERVERS", "none"),
+            ("CHAINLINK_BSC_RPC_URLS", "off"),
+            ("BACKUP_DIR", "off"),
+            ("SETTLEMENT_AUTO_BROADCAST", "false"),
+            ("RATE_LIMIT_READ_PER_MIN", "0"),
+        ])
+        .unwrap();
+        assert!(config.electrum_servers.is_none());
+        assert!(config.chainlink_rpc_urls.is_empty());
+        assert!(config.backup_dir.is_none());
+        assert!(!config.settlement_auto_broadcast);
+        assert_eq!(config.limits.read_per_minute, 0);
+    }
+
+    #[test]
+    fn an_empty_server_list_means_the_public_servers() {
+        let servers = |network| {
+            config(&[("BCH_NETWORK", network), ("ELECTRUM_SERVERS", "")])
+                .unwrap()
+                .electrum_servers
+                .unwrap()
+        };
+        assert_eq!(servers("chipnet")[0].host, "chipnet.bch.ninja");
+        assert_eq!(servers("mainnet")[0].host, "fulcrum.greyh.at");
+    }
+}

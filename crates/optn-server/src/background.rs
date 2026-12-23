@@ -1,0 +1,218 @@
+//! What the server does by itself while it answers requests. Every job is a
+//! loop of its own, so a slow one does not hold up the others, and no job ever
+//! runs twice at the same time.
+
+use crate::app::App;
+use crate::backup;
+use serde_json::json;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::watch;
+use tokio::task::JoinSet;
+use tokio::time::{Interval, MissedTickBehavior};
+
+const FUNDING_POLL: Duration = Duration::from_secs(15);
+const LIMITER_CLEANUP: Duration = Duration::from_secs(60);
+
+/// Becomes `true` when the server stops.
+pub type Stop = watch::Receiver<bool>;
+
+/// Rounds of one job. A round that takes longer than the period delays the next.
+struct Rounds {
+    timer: Interval,
+    stop: Stop,
+}
+
+impl Rounds {
+    /// Waits for the next round; `false` when the server stops.
+    async fn next(&mut self) -> bool {
+        tokio::select! {
+            _ = self.stop.wait_for(|stop| *stop) => false,
+            _ = self.timer.tick() => true,
+        }
+    }
+}
+
+/// Starts every job. They end after `stop` turns true, each at the end of its round.
+pub fn start(app: &Arc<App>, stop: &Stop) -> JoinSet<()> {
+    let mut jobs = JoinSet::new();
+    let every = |period: Duration| {
+        let mut timer = tokio::time::interval(period);
+        timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let stop = stop.clone();
+        (app.clone(), Rounds { timer, stop })
+    };
+
+    let (priced, new_prices) = watch::channel(());
+    let (this, mut rounds) = every(app.config.oracle_poll);
+    jobs.spawn(async move {
+        while rounds.next().await {
+            tokio::join!(this.guard.refresh(), this.prices.refresh_all());
+            this.publish(json!({
+                "type": "prices",
+                "ticks": this.prices.ticks(),
+                "oracleStatus": this.prices.status(),
+            }));
+            priced.send_replace(());
+        }
+    });
+
+    let (this, mut rounds) = every(app.config.settlement_poll);
+    jobs.spawn(async move {
+        while rounds.next().await {
+            this.check_contracts().await;
+        }
+    });
+
+    if app.chain.is_some() {
+        let (this, mut prices) = (app.clone(), new_prices.clone());
+        jobs.spawn(async move {
+            // Ends with the job above, which holds the other end.
+            while prices.changed().await.is_ok() {
+                this.run_due_batches().await;
+            }
+        });
+        let (this, mut prices) = (app.clone(), new_prices);
+        jobs.spawn(async move {
+            while prices.changed().await.is_ok() {
+                this.match_offers().await;
+            }
+        });
+
+        let (this, mut rounds) = every(FUNDING_POLL);
+        jobs.spawn(async move {
+            while rounds.next().await {
+                this.expire_funding().await;
+            }
+        });
+
+        let (this, mut rounds) = every(app.config.offer_poll);
+        jobs.spawn(async move {
+            while rounds.next().await {
+                this.refresh_offers().await;
+                if let Err(error) = this.refund_expired_offers().await {
+                    eprintln!("Expired offers not refunded: {error}");
+                }
+            }
+        });
+    }
+
+    if app.config.backup_dir.is_some() {
+        let (this, mut rounds) = every(app.config.backup_interval);
+        jobs.spawn(async move {
+            while rounds.next().await {
+                let app = this.clone();
+                let copy = tokio::task::spawn_blocking(move || back_up(&app));
+                copy.await.expect("the backup does not panic");
+            }
+        });
+    }
+
+    let (this, mut rounds) = every(LIMITER_CLEANUP);
+    jobs.spawn(async move {
+        while rounds.next().await {
+            this.limiter.forget_idle(this.now_ms());
+        }
+    });
+    jobs
+}
+
+fn back_up(app: &App) {
+    let Some(dir) = &app.config.backup_dir else {
+        return;
+    };
+    match backup::run(&app.store, dir, app.config.backups_kept, app.now_ms()) {
+        Ok(copy) => println!("Database backup written: {}", copy.display()),
+        Err(error) => eprintln!("Database backup failed: {error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{TempDir, World, SERIES, WEEK};
+    use optn_core::offer_series::OnchainOfferStatus;
+    use optn_core::types::{ContractStatus, Side};
+    use tokio::time::timeout;
+
+    const PATIENCE: Duration = Duration::from_secs(20);
+
+    /// With nobody asking for anything, the server clears the auction, matches
+    /// offers, settles, sends expired offers home and writes backups.
+    #[tokio::test]
+    async fn the_server_works_by_itself_until_it_is_stopped() {
+        let dir = TempDir::new();
+        let store = crate::store::Store::open(&dir.path().join("data")).unwrap();
+        let backups = dir.path().join("backups");
+        let world = World::with_store(
+            store,
+            &[
+                ("ORACLE_POLL_MS", "20"),
+                ("SETTLEMENT_POLL_MS", "20"),
+                ("ONCHAIN_OFFER_POLL_MS", "20"),
+                ("BACKUP_DIR", backups.to_str().unwrap()),
+            ],
+        );
+        let app = &world.app;
+        let contract = world.funded_contract(WEEK).await;
+        for side in [Side::Short, Side::Long] {
+            world.place(side, 10, 20).await;
+        }
+        let post = async |side, lots, limit, seconds| {
+            let trader = world.trader(side);
+            let mut request = world.offer_request(trader, side, lots, limit);
+            request.price_range_bps = Some(5_000);
+            request.valid_for_seconds = Some(seconds);
+            world.post_offer(trader, request).await
+        };
+        let crossing = [
+            post(Side::Short, 9, 20, 7_200).await,
+            post(Side::Long, 9, 20, 7_200).await,
+        ];
+        let expiring = post(Side::Short, 5, -50, 600).await;
+
+        let (stop, stopping) = watch::channel(false);
+        let mut jobs = start(app, &stopping);
+        let mut events = app.events.subscribe();
+        let wait_for = async |done: &dyn Fn() -> bool| {
+            let done = timeout(PATIENCE, async {
+                while !done() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            });
+            done.await.expect("a job did not do its work");
+        };
+        // Below the lower bound of the contract that is funded.
+        world.next_price(29_000);
+        let status = |id: &str| app.offer(id).unwrap().status;
+        wait_for(&|| !app.store.latest_batches(Some(SERIES), 1).is_empty()).await;
+        wait_for(&|| {
+            crossing
+                .iter()
+                .all(|o| status(&o.id) == OnchainOfferStatus::Filled)
+        })
+        .await;
+        let address = &contract.contract_address;
+        wait_for(&|| world.contract(address).status == ContractStatus::Settled).await;
+        let end = expiring.terms.refund_time + 1;
+        world.chain.ledger().tip.median_time_past = end;
+        world.set_clock(end * 1_000);
+        wait_for(&|| status(&expiring.id) == OnchainOfferStatus::Refunded).await;
+        wait_for(&|| std::fs::read_dir(&backups).is_ok_and(|mut files| files.next().is_some()))
+            .await;
+        let mut kinds = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            let event: serde_json::Value = serde_json::from_str(&event).unwrap();
+            kinds.push(event["type"].as_str().unwrap().to_string());
+        }
+        assert!(kinds.contains(&"prices".to_string()), "{kinds:?}");
+
+        stop.send_replace(true);
+        let ended = timeout(PATIENCE, async {
+            while let Some(job) = jobs.join_next().await {
+                job.unwrap();
+            }
+        });
+        ended.await.expect("every job ends");
+    }
+}

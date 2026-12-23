@@ -1,0 +1,712 @@
+//! Follows contracts on chain: finds their funding, waits for the oracle
+//! message that settles them, and sends the payout. The contract itself fixes
+//! both payouts, so anybody may send it and no key is involved.
+
+use crate::app::App;
+use crate::chain::{Chain, Utxo};
+use optn_core::address::address_to_locking_bytecode;
+use optn_core::anyhedge::{
+    build_settlement, evaluate_settlement, scan_for_settlement, ContractCoin, Scan,
+};
+use optn_core::funding::check_funding;
+use optn_core::oracle::{parse_price_message, SignedPrice};
+use optn_core::types::{
+    Contract, ContractSettlement, ContractStatus, SettlementReason, SettlementType,
+};
+use optn_core::{bail, Result};
+
+/// Prices read from a relay at once, and how often per check.
+const PAGE: usize = 500;
+const PAGES_PER_CHECK: usize = 2;
+/// How long a settled contract is still looked at: for a second coin, and in
+/// case the transaction that settled it is replaced.
+const SETTLED_WATCH_MS: i64 = 24 * 3_600_000;
+
+/// The record after its coin was paid out.
+pub fn settled(
+    contract: Contract,
+    txid: String,
+    settlement_type: SettlementType,
+    now_ms: i64,
+) -> Contract {
+    Contract {
+        status: ContractStatus::Settled,
+        settlement_tx_id: Some(txid),
+        settlement_type: Some(settlement_type),
+        settled_at_ms: Some(now_ms),
+        settlement_error: None,
+        ..contract
+    }
+}
+
+/// The record moved on to another coin that holds the same contract. Two sides
+/// that fill the same size twice at one price share one address.
+pub fn moved_to_coin(contract: Contract, txid: String, vout: u32) -> Contract {
+    let mut earlier = contract.earlier_settlements.unwrap_or_default();
+    if let (Some(funding_tx_id), Some(settlement_tx_id), Some(settlement_type)) = (
+        contract.funding_tx_id,
+        contract.settlement_tx_id,
+        contract.settlement_type,
+    ) {
+        earlier.push(ContractSettlement {
+            funding_tx_id,
+            settlement_tx_id,
+            settlement_type,
+            settled_at_ms: contract.settled_at_ms.unwrap_or_default(),
+        });
+    }
+    Contract {
+        status: ContractStatus::Funded,
+        funding_tx_id: Some(txid),
+        funding_output_index: Some(vout),
+        funding_height: Some(0),
+        earlier_settlements: Some(earlier),
+        mutual_close: None,
+        settlement_evaluation: None,
+        settlement_tx_id: None,
+        settlement_type: None,
+        settlement_error: None,
+        settled_at_ms: None,
+        ..contract
+    }
+}
+
+/// The record after the transaction that settled it was lost. A spend in no
+/// block yet can be replaced, and then the contract is still to be paid out.
+fn reopened(contract: Contract) -> Contract {
+    Contract {
+        status: ContractStatus::Funded,
+        settlement_tx_id: None,
+        settlement_type: None,
+        settlement_error: None,
+        settled_at_ms: None,
+        ..contract
+    }
+}
+
+/// The transaction that spent a coin of `locking`, if the chain shows one among
+/// the `newest` transactions of the script.
+pub async fn spender_of(
+    chain: &Chain,
+    locking: &[u8],
+    outpoint: &str,
+    newest: usize,
+) -> Result<Option<String>> {
+    let unspent = chain.utxos(locking).await?;
+    if unspent.iter().any(|coin| coin.outpoint() == outpoint) {
+        return Ok(None);
+    }
+    let history = chain.history(locking).await?;
+    for item in history.into_iter().rev().take(newest) {
+        if outpoint.starts_with(&item.txid) {
+            continue;
+        }
+        let transaction = chain.transaction(&item.txid).await?;
+        if transaction.inputs.iter().any(|i| i.outpoint() == outpoint) {
+            return Ok(Some(item.txid));
+        }
+    }
+    Ok(None)
+}
+
+/// The transaction that spent the contract's coin, if there is one.
+async fn settled_by(chain: &Chain, contract: &Contract) -> Result<Option<String>> {
+    let coin = ContractCoin::of(contract)?;
+    let locking = address_to_locking_bytecode(&contract.contract_address)?;
+    let outpoint = format!("{}:{}", coin.txid, coin.vout);
+    spender_of(chain, &locking, &outpoint, usize::MAX).await
+}
+
+/// Another unspent coin of the same contract.
+pub async fn other_coin(chain: &Chain, contract: &Contract) -> Result<Option<(String, u32)>> {
+    let locking = address_to_locking_bytecode(&contract.contract_address)?;
+    let coins = chain.utxos(&locking).await?;
+    Ok(other_coin_of(contract, coins))
+}
+
+fn other_coin_of(contract: &Contract, coins: Vec<Utxo>) -> Option<(String, u32)> {
+    let earlier = contract.earlier_settlements.iter().flatten();
+    let known: Vec<&String> = earlier
+        .map(|settlement| &settlement.funding_tx_id)
+        .chain(&contract.funding_tx_id)
+        .collect();
+    let is_other = |coin: &Utxo| {
+        !known.contains(&&coin.txid)
+            && !coin.has_token
+            && Some(coin.satoshis) == contract.funding_satoshis
+    };
+    let other = coins.into_iter().find(is_other)?;
+    Some((other.txid, other.vout))
+}
+
+impl App {
+    /// Marks the contract funded when a transaction pays its exact amount and
+    /// every fee output. With `txid` only that transaction counts.
+    pub async fn verify_funding(&self, address: &str, txid: Option<&str>) -> Result<Contract> {
+        let _lock = self.locks.lock(address.trim()).await;
+        self.look_for_funding(self.contract(address)?, txid).await
+    }
+
+    /// The caller holds the contract's lock.
+    pub async fn look_for_funding(
+        &self,
+        contract: Contract,
+        txid: Option<&str>,
+    ) -> Result<Contract> {
+        let chain = self.chain()?;
+        // A contract that was given up may still be paid for: its coins are as
+        // real as any, and somebody has to settle it.
+        if !matches!(
+            contract.status,
+            ContractStatus::AwaitingFunding | ContractStatus::Voided
+        ) {
+            return Ok(contract);
+        }
+        let txid = txid.map(|txid| txid.trim().to_lowercase());
+        let locking = address_to_locking_bytecode(&contract.contract_address)?;
+        let expected = contract.output_satoshis();
+        let mut issue = None;
+        for coin in chain.utxos(&locking).await? {
+            if txid.as_ref().is_some_and(|wanted| *wanted != coin.txid) {
+                continue;
+            }
+            if i128::from(coin.satoshis) != expected {
+                issue = Some(format!(
+                    "Coin {}:{} holds {} sats; expected exactly {expected}.",
+                    coin.txid, coin.vout, coin.satoshis
+                ));
+                continue;
+            }
+            let transaction = chain.transaction(&coin.txid).await?;
+            match check_funding(&transaction, &contract) {
+                Err(reason) => {
+                    issue = Some(format!("Funding tx {} rejected: {reason}", coin.txid));
+                }
+                Ok(vout) => {
+                    return self.update_contract(Contract {
+                        status: ContractStatus::Funded,
+                        funding_tx_id: Some(coin.txid),
+                        funding_output_index: Some(vout),
+                        funding_satoshis: Some(coin.satoshis),
+                        funding_height: Some(coin.height.max(0)),
+                        funding_verified_at_ms: Some(self.now_ms()),
+                        funding_issue: None,
+                        ..contract
+                    });
+                }
+            }
+        }
+        if issue.is_some() && issue != contract.funding_issue {
+            return self.update_contract(Contract {
+                funding_issue: issue,
+                ..contract
+            });
+        }
+        Ok(contract)
+    }
+
+    async fn scan(&self, contract: &Contract) -> Result<Scan> {
+        let mut cursor = match contract.settlement_scan_sequence {
+            Some(sequence) => sequence,
+            None => parse_price_message(&contract.starting_oracle_message)?.price_sequence,
+        };
+        for _ in 0..PAGES_PER_CHECK {
+            let prices = self
+                .prices
+                .prices_from(&contract.oracle_public_key, cursor, PAGE)
+                .await;
+            let messages: Vec<SignedPrice> = prices.into_iter().map(|p| p.signed).collect();
+            let scan = scan_for_settlement(contract, &messages, cursor);
+            let Scan::NothingUpTo(reached) = scan else {
+                return Ok(scan);
+            };
+            if reached == cursor || messages.len() < PAGE {
+                cursor = reached;
+                break;
+            }
+            cursor = reached;
+        }
+        Ok(Scan::NothingUpTo(cursor))
+    }
+
+    /// One step for a contract: look for its funding, or for the message that
+    /// settles it, and pay out.
+    pub async fn check_contract(&self, address: &str) -> Result<Contract> {
+        let _lock = self.locks.lock(address.trim()).await;
+        let mut contract = self.contract(address)?;
+        if let Some(chain) = &self.chain {
+            contract = self.look_for_funding(contract, None).await?;
+            if contract.status == ContractStatus::Settled {
+                let locking = address_to_locking_bytecode(&contract.contract_address)?;
+                let coins = chain.utxos(&locking).await?;
+                let own = ContractCoin::of(&contract)?;
+                let is_own = |coin: &Utxo| coin.txid == own.txid && coin.vout == own.vout;
+                if coins.iter().any(is_own) {
+                    contract = self.update_contract(reopened(contract))?;
+                } else if let Some((txid, vout)) = other_coin_of(&contract, coins) {
+                    contract = self.update_contract(moved_to_coin(contract, txid, vout))?;
+                }
+            }
+        }
+        if !matches!(
+            contract.status,
+            ContractStatus::Funded | ContractStatus::SettlementReady
+        ) {
+            return Ok(contract);
+        }
+        if let Some(chain) = &self.chain {
+            if let Some(txid) = settled_by(chain, &contract).await? {
+                return self.settled_by_others(contract, txid);
+            }
+        }
+
+        let scan = self.scan(&contract).await?;
+        let evaluation = evaluate_settlement(&contract, &scan, self.now_ms())?;
+        let reached = match &scan {
+            Scan::NothingUpTo(sequence) => *sequence,
+            Scan::Settles { previous, .. } => {
+                parse_price_message(&previous.message_hex)?.price_sequence
+            }
+        };
+        let ready = evaluation.ready;
+        let contract = self.update_contract(Contract {
+            status: if ready {
+                ContractStatus::SettlementReady
+            } else {
+                contract.status
+            },
+            settlement_scan_sequence: Some(reached),
+            settlement_evaluation: Some(evaluation),
+            ..contract
+        })?;
+        if ready && self.config.settlement_auto_broadcast && self.chain.is_some() {
+            return self.pay_out(contract).await;
+        }
+        Ok(contract)
+    }
+
+    /// Repeats [`App::check_contract`] until every coin of the contract settled
+    /// or every price the relays have was read. One check reads less than a day.
+    pub async fn check_until_caught_up(
+        &self,
+        address: &str,
+        progress: impl Fn(&Contract),
+    ) -> Result<Contract> {
+        let mut contract = self.check_contract(address).await?;
+        while matches!(
+            contract.status,
+            ContractStatus::Funded | ContractStatus::Settled
+        ) {
+            if contract.status == ContractStatus::Funded {
+                progress(&contract);
+            }
+            let next = self.check_contract(address).await?;
+            let position = |c: &Contract| {
+                let coin = c.funding_tx_id.clone();
+                (c.status, c.settlement_scan_sequence, coin)
+            };
+            let stuck = position(&next) == position(&contract);
+            contract = next;
+            if stuck {
+                break;
+            }
+        }
+        Ok(contract)
+    }
+
+    /// Pays out a contract that is ready, on request.
+    pub async fn settle(&self, address: &str) -> Result<Contract> {
+        let _lock = self.locks.lock(address.trim()).await;
+        let contract = self.contract(address)?;
+        if contract.status != ContractStatus::SettlementReady {
+            bail!(
+                "Contract is {}, not settlement_ready.",
+                contract.status.as_str()
+            );
+        }
+        self.pay_out(contract).await
+    }
+
+    fn settled_by_others(&self, contract: Contract, txid: String) -> Result<Contract> {
+        let close = contract.mutual_close.as_ref();
+        let mutual = close.is_some_and(|close| close.tx_id.as_ref() == Some(&txid));
+        let settlement_type = if mutual {
+            SettlementType::Mutual
+        } else {
+            SettlementType::External
+        };
+        self.update_contract(settled(contract, txid, settlement_type, self.now_ms()))
+    }
+
+    /// The caller holds the contract's lock. A failed broadcast is noted in the
+    /// record and tried again at the next check.
+    async fn pay_out(&self, contract: Contract) -> Result<Contract> {
+        match self.send_payout(&contract).await {
+            Ok((txid, None)) => self.settled_by_others(contract, txid),
+            Ok((txid, Some(settlement_type))) => {
+                self.update_contract(settled(contract, txid, settlement_type, self.now_ms()))
+            }
+            Err(error) => self.update_contract(Contract {
+                settlement_error: Some(error.to_string()),
+                ..contract
+            }),
+        }
+    }
+
+    /// The payout's id and kind; no kind when somebody else already spent the coin.
+    async fn send_payout(&self, contract: &Contract) -> Result<(String, Option<SettlementType>)> {
+        let chain = self.chain()?;
+        let Some(evaluation) = &contract.settlement_evaluation else {
+            bail!("Contract has no settlement evaluation.");
+        };
+        let settlement_type = match evaluation.reason {
+            SettlementReason::Liquidation => SettlementType::Liquidation,
+            SettlementReason::Maturation => SettlementType::Maturation,
+            SettlementReason::Pending => bail!("Contract has no ready settlement evaluation."),
+        };
+        if let Some(txid) = settled_by(chain, contract).await? {
+            return Ok((txid, None));
+        }
+        let payout = build_settlement(contract, evaluation)?;
+        let txid = chain.broadcast(&payout).await?;
+        Ok((txid, Some(settlement_type)))
+    }
+
+    fn is_watched(&self, contract: &Contract) -> bool {
+        let age_of = |time_ms: i64| self.now_ms() - time_ms;
+        match contract.status {
+            ContractStatus::Funded | ContractStatus::SettlementReady => true,
+            ContractStatus::Settled => {
+                self.chain.is_some()
+                    && age_of(contract.settled_at_ms.unwrap_or_default()) < SETTLED_WATCH_MS
+            }
+            ContractStatus::AwaitingFunding | ContractStatus::Voided => {
+                self.chain.is_some() && age_of(contract.created_at) < self.config.funding_watch_ms
+            }
+        }
+    }
+
+    pub async fn check_contracts(&self) {
+        for contract in self.store.contracts() {
+            if !self.is_watched(&contract) {
+                continue;
+            }
+            let address = &contract.contract_address;
+            if let Err(error) = self.check_contract(address).await {
+                eprintln!("Settlement watcher skipped {address}: {error}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{funding_of, payment, script_of, spending, World, DAY, START, WEEK};
+
+    const FUNDING_WATCH_MS: i64 = 86_400_000;
+
+    async fn check(world: &World, contract: &Contract) -> Contract {
+        let checked = world.app.check_contract(&contract.contract_address).await;
+        checked.unwrap()
+    }
+
+    /// What the chain paid to the short and the long side.
+    fn paid(world: &World) -> (i64, i64) {
+        let balance = |trader: &crate::testing::Trader| world.chain.balance(&trader.address());
+        (balance(&world.short), balance(&world.long))
+    }
+
+    fn payouts(contract: &Contract) -> (i64, i64) {
+        let evaluation = contract.settlement_evaluation.as_ref().unwrap();
+        (
+            evaluation.short_payout_satoshis.unwrap(),
+            evaluation.long_payout_satoshis.unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_price_at_the_bound_pays_out_at_once() {
+        let world = World::new(&[]);
+        let contract = world.funded_contract(WEEK).await;
+        assert_eq!(contract.status, ContractStatus::Funded);
+        world.next_price(30_001);
+        let open = check(&world, &contract).await;
+        assert_eq!(open.status, ContractStatus::Funded);
+        assert_eq!(open.settlement_scan_sequence, Some(101));
+        assert!(world.chain.ledger().sent.is_empty());
+
+        world.next_price(30_000);
+        let settled = check(&world, &contract).await;
+        assert_eq!(settled.status, ContractStatus::Settled);
+        assert_eq!(settled.settlement_type, Some(SettlementType::Liquidation));
+        assert_eq!(settled.settled_at_ms, Some(world.now()));
+        assert_eq!(paid(&world), payouts(&settled));
+        let sent = world.chain.ledger().sent[0].txid();
+        assert_eq!(settled.settlement_tx_id, Some(sent));
+        assert_eq!(world.chain.balance(&contract.contract_address), 0);
+        // Nothing is left to do.
+        assert_eq!(check(&world, &contract).await, settled);
+    }
+
+    #[tokio::test]
+    async fn the_first_price_after_maturity_pays_out() {
+        let world = World::new(&[]);
+        let contract = world.funded_contract(WEEK).await;
+        world.price_at(contract.maturity_timestamp - 1, 41_000);
+        let open = check(&world, &contract).await;
+        assert_eq!(open.status, ContractStatus::Funded);
+        world.price_at(contract.maturity_timestamp, 42_000);
+        let settled = check(&world, &contract).await;
+        assert_eq!(settled.settlement_type, Some(SettlementType::Maturation));
+        let evaluation = settled.settlement_evaluation.as_ref().unwrap();
+        assert_eq!(evaluation.oracle_price_value, Some(42_000));
+        assert_eq!(paid(&world), payouts(&settled));
+        // The hedge keeps its value in dollars: 1 BCH at 400 is 0.95238 BCH at 420.
+        assert!((95_238_000..95_240_000).contains(&payouts(&settled).0));
+    }
+
+    /// A day has 1,440 prices, and one check reads 1,000.
+    #[tokio::test]
+    async fn a_long_wait_is_caught_up_in_several_checks() {
+        let world = World::new(&[]);
+        let contract = world.funded_contract(DAY).await;
+        for _ in 0..1_439 {
+            world.next_price(40_000);
+        }
+        let address = &contract.contract_address;
+        let caught_up = world.app.check_until_caught_up(address, |_| ()).await;
+        let open = caught_up.unwrap();
+        assert_eq!(open.status, ContractStatus::Funded);
+        assert_eq!(open.settlement_scan_sequence, Some(100 + 1_439));
+
+        let start = Contract {
+            settlement_scan_sequence: None,
+            ..open
+        };
+        world.app.store.save_contract(start).unwrap();
+        world.next_price(41_000);
+        let one_check = check(&world, &contract).await;
+        assert_eq!(one_check.status, ContractStatus::Funded);
+        assert_eq!(one_check.settlement_scan_sequence, Some(100 + 998));
+        let settled = check(&world, &contract).await;
+        assert_eq!(settled.settlement_type, Some(SettlementType::Maturation));
+    }
+
+    #[tokio::test]
+    async fn the_payout_waits_for_a_request_when_that_is_set() {
+        let world = World::new(&[("SETTLEMENT_AUTO_BROADCAST", "false")]);
+        let contract = world.funded_contract(WEEK).await;
+        let address = &contract.contract_address;
+        let refused = world.app.settle(address).await.unwrap_err().to_string();
+        assert!(refused.contains("Contract is funded"), "{refused}");
+        world.next_price(29_000);
+        let ready = check(&world, &contract).await;
+        assert_eq!(ready.status, ContractStatus::SettlementReady);
+        assert!(world.chain.ledger().sent.is_empty());
+        world.next_price(41_000);
+        assert_eq!(payouts(&check(&world, &contract).await), payouts(&ready));
+        let settled = world.app.settle(address).await.unwrap();
+        assert_eq!(settled.status, ContractStatus::Settled);
+        assert_eq!(paid(&world), payouts(&ready));
+    }
+
+    #[tokio::test]
+    async fn only_the_exact_amount_with_every_fee_funds_a_contract() {
+        let world = World::new(&[]);
+        let contract = world.new_contract(WEEK).await;
+        let (app, address) = (&world.app, &contract.contract_address);
+        let issue = |contract: Contract| {
+            assert_eq!(contract.status, ContractStatus::AwaitingFunding);
+            contract.funding_issue.unwrap()
+        };
+
+        let mut short = funding_of(&contract);
+        short.outputs[0].value -= 1;
+        world.chain.add(short);
+        let found = issue(check(&world, &contract).await);
+        let expected = format!("expected exactly {}", contract.output_satoshis());
+        assert!(found.contains(&expected), "{found}");
+
+        let mut no_fees = funding_of(&contract);
+        no_fees.outputs.truncate(1);
+        let no_fees = world.chain.add(no_fees);
+        let found = issue(app.verify_funding(address, Some(&no_fees)).await.unwrap());
+        assert!(found.contains("Missing settlement fee output"), "{found}");
+
+        let unknown = "ab".repeat(32);
+        let good = world.chain.add(funding_of(&contract));
+        let not_that_one = app.verify_funding(address, Some(&unknown)).await.unwrap();
+        assert_eq!(not_that_one.status, ContractStatus::AwaitingFunding);
+        world.chain.confirm(&good);
+        let named = format!(" {} ", good.to_uppercase());
+        let funded = app.verify_funding(address, Some(&named)).await.unwrap();
+        assert_eq!(funded.status, ContractStatus::Funded);
+        assert_eq!(funded.funding_tx_id, Some(good));
+        assert_eq!(funded.funding_output_index, Some(0));
+        assert_eq!(funded.funding_height, Some(900_000));
+        assert_eq!(funded.funding_issue, None);
+    }
+
+    #[tokio::test]
+    async fn a_coin_spent_by_somebody_else_settles_the_contract() {
+        let world = World::new(&[]);
+        let contract = world.funded_contract(WEEK).await;
+        let funding = contract.funding_tx_id.clone().unwrap();
+        // Others may pay the address and spend that again.
+        let own = script_of(&contract.contract_address);
+        let other = world.chain.add(payment(&[(own, 700)]));
+        world.chain.add(spending(&other, 0));
+        let open = check(&world, &contract).await;
+        assert_eq!(open.status, ContractStatus::Funded);
+
+        let spender = world.chain.add(spending(&funding, 0));
+        let settled = check(&world, &contract).await;
+        assert_eq!(settled.settlement_type, Some(SettlementType::External));
+        assert_eq!(settled.settlement_tx_id, Some(spender));
+    }
+
+    #[tokio::test]
+    async fn a_contract_that_was_paid_twice_settles_twice() {
+        let world = World::new(&[]);
+        let contract = world.funded_contract(WEEK).await;
+        let first = contract.funding_tx_id.clone();
+        let mut one_short = funding_of(&contract);
+        one_short.outputs[0].value -= 1;
+        world.chain.add(one_short);
+        let mut token = funding_of(&contract);
+        let script = &mut token.outputs[0].locking_field;
+        *script = [&[0xef], &[1; 32][..], &[0x10, 1], script].concat();
+        world.chain.add(token);
+        world.next_price(30_000);
+        let settled = check(&world, &contract).await;
+        assert_eq!(settled.status, ContractStatus::Settled);
+        assert_eq!(check(&world, &contract).await, settled);
+
+        let second = world.chain.add(funding_of(&contract));
+        let again = check(&world, &contract).await;
+        assert_eq!(again.status, ContractStatus::Settled);
+        assert_eq!(again.funding_tx_id, Some(second));
+        let earlier = again.earlier_settlements.clone().unwrap();
+        assert_eq!(earlier.len(), 1);
+        assert_eq!(Some(&earlier[0].funding_tx_id), first.as_ref());
+        assert_eq!(
+            Some(&earlier[0].settlement_tx_id),
+            settled.settlement_tx_id.as_ref()
+        );
+        assert_eq!(world.chain.ledger().sent.len(), 2);
+        let (short, long) = payouts(&again);
+        assert_eq!(paid(&world), (2 * short, 2 * long));
+        assert_eq!(check(&world, &contract).await, again);
+    }
+
+    /// A payout in no block yet can be replaced, for example by one that never confirms either.
+    #[tokio::test]
+    async fn a_payout_that_vanished_is_sent_again() {
+        let world = World::new(&[]);
+        let contract = world.funded_contract(WEEK).await;
+        world.next_price(30_000);
+        let settled = check(&world, &contract).await;
+        let payout = settled.settlement_tx_id.clone().unwrap();
+        world.chain.forget(&payout);
+        world.advance(SETTLED_WATCH_MS - 1);
+        world.app.check_contracts().await;
+        let again = world.contract(&contract.contract_address);
+        assert_eq!(again.status, ContractStatus::Settled);
+        assert_eq!(again.settlement_tx_id, Some(payout.clone()));
+        assert_eq!(again.earlier_settlements, None);
+        assert_eq!(world.chain.ledger().sent.len(), 2);
+        assert_eq!(paid(&world), payouts(&settled));
+
+        // Somebody else can also settle it instead.
+        world.chain.forget(&payout);
+        let funding = contract.funding_tx_id.as_deref().unwrap();
+        world.chain.ledger().refusal = Some("mempool full".into());
+        let open = check(&world, &contract).await;
+        assert_eq!(open.status, ContractStatus::SettlementReady);
+        assert_eq!((open.settlement_tx_id, open.settled_at_ms), (None, None));
+        let other = world.chain.add(spending(funding, 0));
+        let settled = check(&world, &contract).await;
+        assert_eq!(settled.settlement_tx_id, Some(other));
+    }
+
+    /// The funding of a contract that was given up can still reach the chain.
+    #[tokio::test]
+    async fn a_voided_contract_that_is_paid_for_is_settled() {
+        let world = World::new(&[]);
+        let contract = world.new_contract(WEEK).await;
+        world.advance(600_001);
+        world.app.expire_funding().await;
+        let voided = check(&world, &contract).await;
+        assert_eq!(voided.status, ContractStatus::Voided);
+        assert!(world.app.is_watched(&voided));
+        world.chain.add(funding_of(&contract));
+        world.next_price(30_000);
+        world.app.check_contracts().await;
+        let settled = world.contract(&contract.contract_address);
+        assert_eq!(settled.status, ContractStatus::Settled);
+        assert_eq!(paid(&world), payouts(&settled));
+
+        world.set_clock(voided.created_at + FUNDING_WATCH_MS);
+        assert!(!world.app.is_watched(&voided));
+    }
+
+    #[tokio::test]
+    async fn a_payout_that_was_refused_is_tried_again() {
+        let world = World::new(&[]);
+        let contract = world.funded_contract(WEEK).await;
+        world.next_price(30_000);
+        world.chain.ledger().refusal = Some("mempool full".into());
+        let waiting = check(&world, &contract).await;
+        assert_eq!(waiting.status, ContractStatus::SettlementReady);
+        assert_eq!(waiting.settlement_error.as_deref(), Some("mempool full"));
+        world.chain.ledger().refusal = None;
+        // This time the payout arrives, but the answer gets lost.
+        world.chain.ledger().loses_answers = true;
+        let settled = check(&world, &contract).await;
+        assert_eq!(settled.settlement_type, Some(SettlementType::Liquidation));
+        assert_eq!(settled.settlement_error, None);
+        assert_eq!(paid(&world), payouts(&settled));
+    }
+
+    #[tokio::test]
+    async fn without_the_chain_nothing_changes() {
+        let world = World::new(&[]);
+        let contract = world.funded_contract(WEEK).await;
+        world.next_price(30_000);
+        world.chain.ledger().offline = true;
+        let address = &contract.contract_address;
+        assert!(world.app.check_contract(address).await.is_err());
+        assert_eq!(world.contract(address), contract);
+    }
+
+    #[tokio::test]
+    async fn contracts_are_watched_for_a_day_before_and_after() {
+        let world = World::new(&[]);
+        let contract = world.new_contract(WEEK).await;
+        let address = contract.contract_address.as_str();
+        world.set_clock(contract.created_at + FUNDING_WATCH_MS);
+        world.chain.add(funding_of(&contract));
+        world.app.check_contracts().await;
+        assert_eq!(
+            world.contract(address).status,
+            ContractStatus::AwaitingFunding
+        );
+        world.set_clock(contract.created_at + FUNDING_WATCH_MS - 1);
+        world.app.check_contracts().await;
+        assert_eq!(world.contract(address).status, ContractStatus::Funded);
+
+        world.price_at(START + 2 * DAY, 30_000);
+        world.app.check_contracts().await;
+        let settled = world.contract(address);
+        assert_eq!(settled.status, ContractStatus::Settled);
+        world.chain.add(funding_of(&contract));
+        world.set_clock(settled.settled_at_ms.unwrap() + SETTLED_WATCH_MS);
+        world.app.check_contracts().await;
+        assert_eq!(world.contract(address), settled);
+        world.advance(-1);
+        world.app.check_contracts().await;
+        let earlier = world.contract(address).earlier_settlements;
+        assert_eq!(earlier.unwrap().len(), 1);
+    }
+}

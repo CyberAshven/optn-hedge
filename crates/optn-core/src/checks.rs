@@ -602,6 +602,7 @@ mod tests {
             }],
             change_address: own_address(owner),
             submitted_at_ms: 0,
+            signed: false,
             signed_transaction_hex: None,
         }
     }

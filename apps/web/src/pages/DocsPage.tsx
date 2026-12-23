@@ -6,6 +6,31 @@ interface DocsPageProps {
   oracleStatus: OracleRelayStatusDto | null;
 }
 
+/** Question, hedge contract, option contract. The long version is docs/contracts.md. */
+const CONTRACTS = [
+  ['Status', 'Works on chipnet', 'Designed, not built yet'],
+  ['Oracle', 'Yes. One signed price decides the payout', 'None. The contract never sees a price'],
+  [
+    'Made for',
+    'Keeping the dollar value of BCH, or trading it with leverage',
+    'The right to sell or buy BCH at a fixed price, or a premium for giving that right',
+  ],
+  [
+    'Who locks coins',
+    'Both sides lock BCH',
+    'Only the writer: BCH, or a stablecoin token. The holder pays a premium once',
+  ],
+  ['Liquidation', 'Yes, when the price crosses a limit', 'None'],
+  [
+    'The most you can lose',
+    'Everything you locked',
+    'Holder: the premium. Writer: what the swap costs compared with the market',
+  ],
+  ['Oracle signs a wrong price', 'The payout is wrong and nobody can correct it', 'Nothing changes'],
+  ['Oracle goes silent', 'Coins stay locked until both sides sign an early close', 'Nothing changes'],
+  ['What you rely on', 'The oracle', 'The issuer of the stablecoin token'],
+];
+
 export function DocsPage({ oracles, oracleStatus }: DocsPageProps) {
   return (
     <div style={{ display: 'grid', gap: 20 }}>
@@ -43,7 +68,38 @@ export function DocsPage({ oracles, oracleStatus }: DocsPageProps) {
       </div>
 
       <div className="card">
-        <h3 style={{ marginTop: 0 }}>Two ways to trade</h3>
+        <h3 style={{ marginTop: 0 }}>Two contracts: with an oracle, and without one</h3>
+        <p style={{ color: 'var(--text-muted)', lineHeight: 1.6 }}>
+          A dollar payout needs somebody to say what BCH is worth. The hedge contract trusts an outside oracle
+          for that. The option contract avoids the question: the two sides swap the coins themselves. The order
+          book only brings traders together. It never decides a payout and never starts a liquidation.
+        </p>
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th />
+                <th>1. Hedge contract</th>
+                <th>2. Option contract</th>
+              </tr>
+            </thead>
+            <tbody>
+              {CONTRACTS.map(([question, hedge, option]) => (
+                <tr key={question}>
+                  <td>
+                    <strong>{question}</strong>
+                  </td>
+                  <td>{hedge}</td>
+                  <td>{option}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div className="card">
+        <h3 style={{ marginTop: 0 }}>Two ways to open a hedge contract</h3>
         <ul style={{ margin: 0, paddingLeft: 20, lineHeight: 1.6 }}>
           <li>
             <strong>Batch auction:</strong> placing an order costs nothing. After a match both traders
@@ -61,8 +117,8 @@ export function DocsPage({ oracles, oracleStatus }: DocsPageProps) {
         <ul style={{ margin: 0, paddingLeft: 20, lineHeight: 1.6 }}>
           <li>Leveraged positions can lose all of their collateral when a liquidation price is reached.</li>
           <li>
-            Contracts settle on the price signed by the oracle shown below. OPTN does not run that oracle
-            and cannot correct or refund a wrong price.
+            Hedge contracts settle on the price signed by the oracle shown below. OPTN does not run that
+            oracle and cannot correct or refund a wrong price.
           </li>
           <li>
             An on-chain offer is a limit order. It can be filled at any oracle price signed inside its time
@@ -90,12 +146,12 @@ export function DocsPage({ oracles, oracleStatus }: DocsPageProps) {
           <h3 style={{ margin: 0 }}>Active Price Oracles</h3>
           {oracleStatus && (
             <span className="tag tag-green mono">
-              Active Relay:{' '}
+              Prices read from:{' '}
               {oracleStatus.activeSource === 'primary'
-                ? 'Primary (Self-Hosted OPTN Oracle)'
+                ? 'first relay'
                 : oracleStatus.activeSource === 'fallback'
-                  ? 'Fallback Relay'
-                  : 'Connecting'}
+                  ? 'fallback relay'
+                  : 'connecting'}
             </span>
           )}
         </div>

@@ -13,41 +13,40 @@ This document tracks everything required to take **OPTN Hedge** from its current
 | Component | Status | Notes |
 | --- | --- | --- |
 | Vendored AnyHedge v0.12 & PriceOracle assets (`vendor/`, `docs/archive/`) | Complete | 100% self-contained, zero external Git dependencies (`npm run check:vendor`) |
-| Local duration-based settlement fee schedule (`packages/shared`) | Complete | Deterministic local math, zero external fee API calls, env-driven recipients |
-| Matching engine (`crates/optn-match`) + order API (`apps/server`) | Done | Rust batch auction per oracle tick, signed orders, proof of funds, published batch transcripts; stored in SQLite with per-IP rate limits since 2026-12-12 |
-| Price Oracle Primary → Fallback failover (`apps/server`, `apps/oracle`) | MVP | Automatic failover and recovery tested; ready to port to Rust binary |
+| Local duration-based settlement fee schedule (`crates/optn-core`) | Complete | Deterministic local math, zero external fee API calls, env-driven recipients |
+| Matching engine (`crates/optn-match`) + order API (`crates/optn-server`) | Done | Rust batch auction per oracle tick, signed orders, proof of funds, published batch transcripts; stored in SQLite with per-IP rate limits since 2026-12-12 |
+| Price oracle relays with failover (`crates/optn-server`, `apps/oracle`) | Done | The server tries each relay in turn, checks every signature and goes back to the first. The relay and signer in `apps/oracle` are still TypeScript |
 | Web dApp (`apps/web`) | MVP | Live simulator, 9-oracle tickers, orderbook, contracts view, docs/audit PDFs |
 | Atomic Collaborative P2P Funding + WizardConnect | Done | Both traders fund one transaction from their wallets; signing window, price-move guard, default handling; verified on chipnet. Real Paytaca/Selene run still to do |
-| Electrum/Fulcrum UTXO Verification & Auto-Broadcast Settlement | Done (TypeScript) | Funding checked on chain; liquidation/maturation payouts broadcast automatically; verified on chipnet (maturation payout tx `d1059588…1475`) |
+| Electrum/Fulcrum UTXO Verification & Auto-Broadcast Settlement | Done | Funding checked on chain; liquidation/maturation payouts broadcast automatically; verified on chipnet (maturation payout tx `d1059588…1475`) |
 | On-chain offers (offer covenant, indexer, matcher, web page, bot takes) | Built, not audited | CashScript covenant in `contracts/`; every spending path tested in the BCH 2026 VM and against the vendored library; fills, takes, cancel, refund and settlement run on chipnet 2026-12-22. Needs an outside audit before the size cap is lifted |
-| Start-price check against Chainlink | Done (TypeScript) | No new contracts while the settlement oracle and Chainlink's BCH/USD differ by more than 2% |
-| Deployment check (`npm --workspace @optn-hedge/server run preflight`) | Done | Payout addresses, Electrum servers, oracle age and end date, price check, engine, backups, size cap |
-| CI (`.github/workflows/ci.yml`) | Done | Rust, web and server, contract rebuild, and Docker images on every pull request |
-| Mutual Early Redemption (Cooperative Close) | Done (TypeScript) | Server + wallet panel; verified on chipnet; real-wallet contract-input signing still to test |
-| Production Hardening (SQLite, rate limits, HTTPS, backups) | Done (TypeScript) | SQLite store with transactions, one-time JSON import and scheduled online backups done 2026-12-12 (TypeScript, built-in `node:sqlite`, plain SQL schema portable to `crates/optn-store`). Per-IP rate limits, WebSocket caps, security headers and a Caddy HTTPS edge (automatic certificates) done 2026-12-12. Chipnet end-to-end runs done |
+| Start-price check against Chainlink | Done | No new contracts while the settlement oracle and Chainlink's BCH/USD differ by more than 2%, or while Chainlink cannot be read |
+| Deployment check (`optn-server preflight`) | Done | Payout addresses, Electrum servers, oracle age and end date, price check, database, backups, size cap |
+| CI (`.github/workflows/ci.yml`) | Done | Rust, web and oracle relay, contract rebuild, and Docker images on every pull request |
+| Mutual Early Redemption (Cooperative Close) | Done | Server + wallet panel; verified on chipnet; real-wallet contract-input signing still to test |
+| Production Hardening (SQLite, rate limits, HTTPS, backups) | Done | One SQLite database written in transactions, with scheduled online backups. Per-IP rate limits, WebSocket caps, security headers and a Caddy HTTPS edge (automatic certificates). Chipnet end-to-end runs done |
+| Server in Rust (`crates/optn-server`) | Done 2026-12-23 | One binary with the API, the books, funding and settlement. It replaced the TypeScript server, opens its database as it is and keeps its API |
+| Option contract without an oracle ([docs/contracts.md](docs/contracts.md)) | Designed | Next: a chipnet prototype with a test token. Needs an outside audit before mainnet |
 
 ---
 
-## Target Rust Workspace Layout
-
-All new production backend code will live under a root Cargo workspace (`Cargo.toml` + `crates/`):
+## Rust Workspace Layout
 
 ```text
 optn-hedge/
-├── Cargo.toml                        # Rust workspace root (edition 2024, MSRV pinned)
+├── Cargo.toml                        # Rust workspace root
 ├── crates/
-│   ├── optn-bch/                     # BCH primitives: CashAddr, P2SH32, CashScript/BCHVM sighash (FORKID), Schnorr, tx serialization
-│   ├── optn-anyhedge/                # Pure-Rust AnyHedge v0.12 contract math, parameter derivation, redeem-script & payout verification
-│   ├── optn-electrum/                # Async Fulcrum/Electrum TLS client pool with failover, UTXO verification & tx broadcast
-│   ├── optn-funding/                 # Atomic collaborative P2P funding coordinator & mutual early-redemption tx builder
-│   ├── optn-settlement/              # Automated settlement watcher: funding verification, oracle trigger tracking & tx broadcast
-│   ├── optn-store/                   # SQLite (WAL mode) persistence with migrations, crash recovery & audit log
-│   ├── optn-oracle/                  # Hardened Rust PriceOracle service (relay mirror + independent multi-exchange Schnorr signer)
-│   └── optn-server/                  # Axum HTTP/WebSocket API server, P2P orderbook, signed-offer verification & rate limiting
-├── apps/web/                         # React/Vite frontend + WalletConnect v2 BCH signing
+│   ├── optn-core/                    # Contract math, AnyHedge v0.12 and offer scripts, transactions, signatures, checks
+│   ├── optn-match/                   # Batch auction engine and its CLI
+│   ├── optn-mm/                      # Reference market maker
+│   └── optn-server/                  # API, order books, Electrum client, funding, settlement, database
+├── apps/oracle/                      # Oracle relay and signer (TypeScript, to be ported)
+├── apps/web/                         # React/Vite frontend (its contract math moves to optn-core as WebAssembly)
 ├── vendor/                           # Vendored AnyHedge v0.12 & PriceOracle references/test vectors
 └── docs/archive/                     # Whitepaper PDF, Numerical Analysis Audit PDF
 ```
+
+The phases below were written before the code. Where they name other crates (`optn-bch`, `optn-anyhedge`, `optn-electrum`, `optn-funding`, `optn-settlement`, `optn-store`), the work is now in `optn-core` and `optn-server`.
 
 ---
 
@@ -136,7 +135,7 @@ optn-hedge/
 
 ### Deliverables
 1. **`crates/optn-store` (SQLite WAL Database)**
-   - Replace flat JSON persistence (`apps/server/src/store.ts`) with SQLite (`sqlx`, WAL mode, foreign keys, atomic transactions, schema migrations).
+   - Replace flat JSON persistence with SQLite (WAL mode, atomic transactions, schema migrations). Done, in `crates/optn-server/src/store.rs`.
    - Tables: `offers`, `contracts`, `funding_sessions`, `settlement_attempts`, `oracle_messages`, `audit_events`.
    - Automated scheduled snapshots/backups to durable volume storage.
 

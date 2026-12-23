@@ -68,15 +68,12 @@ fn contract(session: Value) -> Contract {
 }
 
 fn side(signed: bool) -> Value {
-    let mut side = json!({
+    json!({
         "inputs": [{ "txid": "ab", "vout": 0, "satoshis": "1", "lockingBytecodeHex": "" }],
         "changeAddress": "",
         "submittedAtMs": 1,
-    });
-    if signed {
-        side["signedTransactionHex"] = json!("00");
-    }
-    side
+        "signed": signed,
+    })
 }
 
 #[test]

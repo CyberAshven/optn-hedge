@@ -12,6 +12,13 @@ pub enum Network {
 }
 
 impl Network {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Network::Mainnet => "mainnet",
+            Network::Chipnet => "chipnet",
+        }
+    }
+
     pub fn prefix(self) -> &'static str {
         match self {
             Network::Mainnet => "bitcoincash",

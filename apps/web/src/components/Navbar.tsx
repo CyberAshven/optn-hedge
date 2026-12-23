@@ -33,10 +33,10 @@ export function Navbar({
   const usdPrice = usdOracle?.latestTick?.humanPrice;
   const sourceLabel =
     oracleStatus?.activeSource === 'primary'
-      ? 'OPTN Oracle (Primary)'
+      ? 'Oracle price, from the first relay'
       : oracleStatus?.activeSource === 'fallback'
-        ? 'Oracle Relay (Fallback)'
-        : 'Live BCH/USD Price Oracle';
+        ? 'Oracle price, from the fallback relay'
+        : 'Oracle price';
 
   const tabs: Array<{ id: PageTab; label: string }> = [
     { id: 'home', label: 'Home' },

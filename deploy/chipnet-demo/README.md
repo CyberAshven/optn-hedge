@@ -6,7 +6,7 @@ A public test deployment on BCH chipnet (test coins, no real value): the server,
 
    ```bash
    DEMO_FEE_ADDRESS=bchtest:...        # chipnet address that receives the settlement fee
-   DEMO_DATA_DIR=/abs/path/demo-data   # owned by uid 1000 (the server runs as `node`)
+   DEMO_DATA_DIR=/abs/path/demo-data   # owned by uid 1000, which the server runs as
    MM_WALLET_FILE=/abs/path/mm-wallet.json   # bot key: bare WIF or JSON with "wif"; mode 600
    ```
 

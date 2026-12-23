@@ -240,7 +240,6 @@ export function App() {
         {activeTab === 'home' && (
           <LandingPage
             oracles={oracles}
-            oracleStatus={oracleStatus}
             openOffersCount={offers.length}
             contractsCount={contracts.length}
             onNavigate={setActiveTab}
