@@ -133,6 +133,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/contracts/{address}/mutual-close", post(mutual_close))
         .route("/chain/utxos", post(utxos))
         .route("/chain/tip", get(tip))
+        .route("/market", get(market))
         .route("/series", get(series))
         .route("/series/{id}/required-funds", get(funds_required))
         .route("/orders", get(orders).post(submit_order))
@@ -510,6 +511,10 @@ async fn utxos(State(app): Server, Body(request): Body<UtxosRequest>) -> Reply {
 }
 
 // -- batch auction ------------------------------------------------------------
+
+async fn market(State(app): Server) -> Reply {
+    ok(json!(app.market()))
+}
 
 async fn series(State(app): Server) -> Reply {
     ok(json!({"series": app.series_list()}))

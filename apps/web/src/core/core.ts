@@ -81,6 +81,9 @@ export interface OfferForm {
   validForSeconds: number;
 }
 
+/** What somebody does with BCH who takes an offer. */
+export type Deal = 'sell' | 'buy';
+
 /** A price as the server shows it. The core checks that the oracle signed it, and when. */
 type Tick = Pick<OraclePriceTick, 'rawMessageHex' | 'signatureHex' | 'priceValue'>;
 
@@ -165,6 +168,13 @@ interface Methods {
     { contract: MatchedContract; kind: MutualCloseKind; settlementPrice?: string; side: ContractSide },
     Draft & { payouts: Record<ContractSide, string> },
   ];
+  /**
+   * What one BCH changes hands for in a contract that starts at `price`, with the premium. All prices are in the
+   * smallest unit of the currency, and `null` stands for none.
+   */
+  hedgePrice: [{ deal: Deal; price: number; premiumBps: number }, number | null];
+  /** The same for whoever buys these options together and uses them. */
+  optionPrice: [{ offers: OptionCoin[] }, number | null];
 }
 
 /** Asks the core. Throws with its reason when it refuses. */

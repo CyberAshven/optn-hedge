@@ -15,6 +15,7 @@ pub mod economy;
 pub mod error;
 pub mod fees;
 pub mod funding;
+pub mod market;
 pub mod mutual_close;
 pub mod number;
 pub mod offer;

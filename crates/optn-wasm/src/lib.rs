@@ -12,6 +12,7 @@ use hedge::{
 };
 use optn_core::address::{locking_bytecode_to_address, Network};
 use optn_core::draft::{Draft, Holding, WalletCoin};
+use optn_core::market::{hedge_price, options_price, Deal};
 use optn_core::offer::OfferTerms;
 use optn_core::offer_series::OnchainOffer;
 use optn_core::option::{
@@ -143,6 +144,17 @@ enum Request {
         settlement_price: Option<i64>,
         side: Side,
     },
+    /// What one BCH changes hands for in a contract that starts at `price`,
+    /// with the premium. Nothing when there is no such price.
+    HedgePrice {
+        deal: Deal,
+        price: i64,
+        premium_bps: i32,
+    },
+    /// The same for whoever buys these options together and uses them.
+    OptionPrice {
+        offers: Vec<OptionCoin>,
+    },
 }
 
 impl Request {
@@ -246,6 +258,12 @@ impl Request {
                 settlement_price,
                 side,
             } => return close_contract(&contract, kind, settlement_price, side),
+            Request::HedgePrice {
+                deal,
+                price,
+                premium_bps,
+            } => return Ok(json!(hedge_price(deal, price, premium_bps))),
+            Request::OptionPrice { offers } => return Ok(json!(options_price(&offers))),
         };
         to_sign(&draft, &prompt)
     }
@@ -322,5 +340,24 @@ mod tests {
             let error = ask(bad)["error"].to_string();
             assert!(error.contains("Invalid request"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_form_shows_the_price_with_the_premium() {
+        let ask = |request: Value| answer(request.to_string().as_bytes())["ok"].clone();
+        let hedge = |deal: &str, bps: i32| {
+            ask(json!({"method": "hedgePrice", "deal": deal, "price": 18_255, "premiumBps": bps}))
+        };
+        assert_eq!(hedge("sell", 25), json!(18_209));
+        assert_eq!(hedge("buy", -25), json!(18_301));
+        assert_eq!(hedge("buy", -10_000), json!(null));
+        let option = json!({
+            "terms": {"writerPubkey": "", "premiumSatoshis": "17170", "offerEnd": 1, "expiry": 2,
+                "strike": {"satoshis": "1000000"}},
+            "coin": {"txid": "", "vout": 0, "satoshis": "2000",
+                "token": {"category": "ab", "amount": "162"}}
+        });
+        let price = ask(json!({"method": "optionPrice", "offers": [option]}));
+        assert_eq!(price, json!(15_926));
     }
 }

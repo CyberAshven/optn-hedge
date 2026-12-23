@@ -6,6 +6,8 @@ export const PRODUCTS: Array<{ id: string; label: string; short: string; long: s
   { id: 'SHORT_2X', label: 'Short 2x', short: 'Short 2x', long: 'Long side' },
 ];
 export const TENORS = ['1D', '7D', '30D', '90D'];
+/** Dollars in one lot. */
+export const LOT_CURRENCY_UNITS = 10;
 
 export function formatBch(sats: bigint): string {
   return `${(Number(sats) / 1e8).toFixed(6)} BCH`;

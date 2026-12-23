@@ -87,7 +87,11 @@ export function LandingPage({
       </section>
 
       <section style={{ marginTop: 10 }}>
-        <h2>Two contracts: with an oracle, and without one</h2>
+        <h2 style={{ marginBottom: 4 }}>Two contracts: with an oracle, and without one</h2>
+        <p className="muted" style={{ marginTop: 4 }}>
+          The <a href="#market">Market</a> page shows for how much you can sell or buy BCH on a later day with each of
+          them, from the offers in our order book.
+        </p>
         <div className="grid-2">
           <div className="card">
             <span className="tag tag-green">Works on chipnet</span>

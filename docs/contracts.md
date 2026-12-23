@@ -36,6 +36,8 @@ This has a cost. Without an oracle there is no contract in which both sides lock
 
 The order book brings two traders together and nothing else. It never decides a payout and never starts a liquidation, in either contract. The price in a book can be moved by whoever trades in it, and moving a small book costs less than the contracts it would close.
 
+Its prices are still worth looking at. The page **Market** shows for every end date at which price you can sell or buy BCH with either contract, and how far apart the two are. See [market.md](market.md).
+
 ## 1. The hedge contract, settled by an oracle
 
 This is AnyHedge v0.12. A hedger keeps the dollar value of their coins, and the other side takes the price risk with leverage. The oracle signs the BCH price about once a minute. The contract pays out on the first signed price at maturity, or earlier on the first one that crosses the low or the high limit.

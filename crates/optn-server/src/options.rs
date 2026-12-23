@@ -128,6 +128,7 @@ impl StoredOption {
             option,
             confirmed_txid: None,
             absent: None,
+            bought_at_ms: None,
         }
     }
 
@@ -601,6 +602,15 @@ impl App {
     /// which of them changed.
     fn save_options(&self, mut options: Vec<StoredOption>) -> Result<()> {
         let mut news = Vec::new();
+        for stored in &mut options {
+            let bought_txid = &stored.option.bought_txid;
+            stored.bought_at_ms = match self.store.option(&stored.option.id) {
+                Some(known) if known.option.bought_txid == *bought_txid => known.bought_at_ms,
+                Some(_) if bought_txid.is_some() => Some(self.now_ms()),
+                // Not bought, or bought before this server knew it, and then it cannot say when.
+                _ => None,
+            };
+        }
         options.retain(|stored| {
             let known = self.store.option(&stored.option.id);
             if known.as_ref().is_none_or(|k| k.option != stored.option) {

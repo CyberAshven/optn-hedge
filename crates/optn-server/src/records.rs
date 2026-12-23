@@ -291,4 +291,7 @@ pub struct StoredOption {
     /// Set while the chain does not show what the record says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub absent: Option<Absence>,
+    /// When this server saw the option change from on offer to bought.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bought_at_ms: Option<i64>,
 }

@@ -424,6 +424,11 @@ impl App {
     /// The newest price, unless the oracle fell behind.
     pub async fn fresh_tick(&self, oracle: &Oracle) -> Result<PriceTick> {
         let tick = self.prices.latest_tick(oracle).await?;
+        self.check_age(oracle, &tick)?;
+        Ok(tick)
+    }
+
+    pub fn check_age(&self, oracle: &Oracle, tick: &PriceTick) -> Result<()> {
         let age = self.now_seconds() - tick.message_timestamp;
         let limit = MAX_START_AGE_PERIODS * oracle.attestation_period_ms / 1_000;
         if age > limit {
@@ -432,7 +437,7 @@ impl App {
                 oracle.unit_code
             );
         }
-        Ok(tick)
+        Ok(())
     }
 }
 

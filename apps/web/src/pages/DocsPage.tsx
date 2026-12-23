@@ -85,7 +85,9 @@ export function DocsPage({ oracles, oracleStatus }: DocsPageProps) {
         <p style={{ color: 'var(--text-muted)', lineHeight: 1.6 }}>
           A dollar payout needs somebody to say what BCH is worth. The hedge contract trusts an outside oracle
           for that. The option contract avoids the question: the two sides swap the coins themselves. The order
-          book only brings traders together. It never decides a payout and never starts a liquidation.
+          book only brings traders together. It never decides a payout and never starts a liquidation. The{' '}
+          <a href="#market">Market</a> page shows what its offers say BCH costs on a later day, and that is all these
+          prices are for.
         </p>
         <div className="table-wrap">
           <table>

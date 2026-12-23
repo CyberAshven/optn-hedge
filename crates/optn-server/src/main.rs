@@ -13,6 +13,7 @@ mod funding;
 mod guard;
 mod http;
 mod limits;
+mod market;
 mod offers;
 mod options;
 mod orderbook;

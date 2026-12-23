@@ -92,6 +92,12 @@ impl PriceGuard {
         reference.filter(|r| now_ms - r.updated_at_ms <= MAX_AGE_MS)
     }
 
+    /// Dollars for one BCH and when that was said, while it is fresh.
+    pub fn reference(&self, now_ms: i64) -> Option<(f64, i64)> {
+        let reference = self.fresh_reference(now_ms);
+        reference.map(|r| (r.price, r.updated_at_ms))
+    }
+
     fn deviation_bps(&self, reference: Reference, price: f64) -> f64 {
         (price - reference.price).abs() / reference.price * 10_000.0
     }

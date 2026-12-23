@@ -3,6 +3,7 @@ import type {
   CreateOfferRequest,
   EnrichedP2POffer,
   FeeConfigSummaryDto,
+  MarketSummary,
   MatchedContract,
   MutualCloseKind,
   NewOrder,
@@ -142,6 +143,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ signedTransactionHex }),
     }),
+  /** The best prices of the order book for every end date. */
+  getMarket: () => jsonFetch<MarketSummary>('/api/v1/market'),
   getSeries: () => jsonFetch<{ series: SeriesSummaryDto[] }>('/api/v1/series'),
   requiredFunds: (seriesId: string, side: string, lots: number, limitPremiumBps: number) =>
     jsonFetch<{ satoshis: string }>(
