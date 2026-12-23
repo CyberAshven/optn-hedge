@@ -4,9 +4,9 @@
 //! series, priced `mid ± half_spread` basis points, each backed by one of its
 //! own coins. When an order is matched it commits that coin to the contract's
 //! funding and signs its inputs, so its fills fund without a human. It also
-//! takes on-chain offers that are at least as good as its own quotes, and pays
-//! out options that have ended (see [`keeper`]). It holds no one else's funds: it
-//! is just another trader with a key.
+//! takes on-chain offers that are at least as good as its own quotes, pays out
+//! options that have ended (see [`keeper`]) and keeps new ones on offer (see
+//! [`writer`]). It holds no one else's funds: it is just another trader with a key.
 //!
 //! The server only prepares transactions. The bot signs one when the checks of
 //! [`optn_core::checks`] say it is what the bot itself ordered.
@@ -19,6 +19,8 @@
 
 pub mod http;
 pub mod keeper;
+mod wallet;
+pub mod writer;
 
 use optn_core::address::{p2pkh_address, Network};
 use optn_core::checks::{
@@ -89,6 +91,20 @@ impl BookOrder {
             signature: self.signature.clone(),
         }
     }
+}
+
+/// Whether an open order is what these settings ask for. A partly filled one is
+/// not: the coin behind it goes into a contract.
+pub fn is_wanted(order: &BookOrder, config: &Config) -> bool {
+    let limits = quote_limits(config.mid_bps, config.half_spread_bps);
+    let limit = match order.side {
+        Side::Short => limits.0,
+        Side::Long => limits.1,
+    };
+    config.series.contains(&order.series_id)
+        && order.lots == u64::from(config.lots)
+        && order.limit_premium_bps == limit
+        && order.filled_lots == 0
 }
 
 /// What the bot must do next for one of its contracts.
@@ -175,6 +191,8 @@ pub struct Config {
     pub settle_margin_bps: Option<u32>,
     /// Most satoshis to pay the strikes of ended options with in 24 hours.
     pub settle_daily_satoshis: i64,
+    /// The options to keep on offer. `None` writes none.
+    pub shelf: Option<writer::Shelf>,
     pub network: Network,
 }
 
@@ -534,23 +552,23 @@ impl Bot {
         Ok(checked.taker_pays)
     }
 
-    /// Cancels partly filled orders (their coin is going into a contract) and
-    /// places any missing quotes.
+    /// Cancels orders that are partly filled or not what the settings ask for,
+    /// and places any missing quotes.
     pub fn refresh_quotes(&mut self, now_ms: i64) -> Result<Vec<String>, String> {
         let mut log = Vec::new();
         let mut open = self.my_open_orders()?;
-        for order in open.iter().filter(|o| o.filled_lots > 0) {
+        for order in open.iter().filter(|o| !is_wanted(o, &self.config)) {
             let digest = optn_match::cancel_signing_digest(&order.id);
             match self.call(
                 "DELETE",
                 &format!("/api/v1/orders/{}", order.id),
                 Some(json!({ "signature": hex::encode(self.key.sign_digest_der(&digest)) })),
             ) {
-                Ok(_) => log.push(format!("cancelled partly filled {}", order.id)),
+                Ok(_) => log.push(format!("cancelled {}", order.id)),
                 Err(e) => log.push(format!("cancel {} failed: {e}", order.id)),
             }
         }
-        open.retain(|o| o.filled_lots == 0);
+        open.retain(|o| is_wanted(o, &self.config));
 
         let coins = self.coins()?;
         let mut reserved = self.reserved_coins(&open)?;
