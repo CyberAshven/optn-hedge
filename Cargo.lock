@@ -716,7 +716,9 @@ dependencies = [
 name = "optn-wasm"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "optn-core",
+ "optn-match",
  "serde",
  "serde_json",
 ]

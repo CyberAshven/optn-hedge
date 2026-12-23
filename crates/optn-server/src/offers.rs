@@ -17,7 +17,7 @@ use optn_core::funding::check_funding;
 use optn_core::offer::{
     build_fill, build_offer_cancel, build_offer_funding, build_offer_refund, decode_announcement,
     decode_offer_spend, fixed_cost_satoshis, hedge_amounts, legs_for_take, taker_side, Coin,
-    FillLeg, FillPlan, FillRequest, OfferShape, OfferSpend, OfferTerms, Party,
+    FillLeg, FillPlan, FillRequest, OfferShape, OfferSpend, OfferTerms, Party, CANCEL_CALL,
 };
 use optn_core::offer_series::{
     build_offer_terms, max_offer_window_seconds, offer_fee_bps, offer_shape_for_series,
@@ -29,7 +29,7 @@ use optn_core::script::p2sh32_locking_bytecode;
 use optn_core::series::{parse_series_id, shape_of};
 use optn_core::tx::{parse_txid, Transaction, TxOutput};
 use optn_core::types::{Contract, ContractStatus, PriceTick, Side};
-use optn_core::wallet_connect::{sign_request, ContractCall};
+use optn_core::wallet_connect::sign_request;
 use optn_core::{bail, Error, Result};
 use optn_match::{clear_batch, BatchInput, BatchResult, Fill, Order};
 use serde::Deserialize;
@@ -624,11 +624,6 @@ impl App {
     pub fn prepare_cancel(&self, id: &str) -> Result<PreparedOfferSpend> {
         let offer = self.open_offer(id)?;
         let unsigned = build_offer_cancel(&offer.terms, &offer.coin())?;
-        let call = ContractCall {
-            contract_name: "OptnHedgeOffer",
-            function: "cancel",
-            signature_arguments: &["ownerSignature"],
-        };
         let prompt = format!(
             "OPTN Hedge: cancel {} offer; {} sats come back",
             offer.series_id, unsigned.transaction.outputs[0].value
@@ -636,7 +631,7 @@ impl App {
         Ok(PreparedOfferSpend {
             offer_id: offer.id,
             unsigned_transaction_hex: unsigned.transaction.encode_hex(),
-            wallet_connect_request: sign_request(&unsigned, Some(&call), &prompt)?,
+            wallet_connect_request: sign_request(&unsigned, Some(&CANCEL_CALL), &prompt)?,
             taker_pays_satoshis: None,
             contract_address: None,
             start_price: None,
