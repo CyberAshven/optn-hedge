@@ -813,6 +813,25 @@ async fn a_purchase_that_vanishes_is_undone_after_a_while() {
 }
 
 #[tokio::test]
+async fn a_use_that_vanishes_leaves_a_purchase_in_a_block_alone() {
+    let world = World::new(&[]);
+    let offered = offer(&world, OptionKind::Call).await;
+    let bought = buy(&world, &world.long, &offered).await;
+    world.chain.confirm(&offered.coin.txid);
+    world.chain.confirm(&bought.coin.txid);
+    look(&world).await;
+    let signed = signed_exercise(&world, &world.long, &bought);
+    let used = world.app.submit_option_spend(&offered.id, &signed).await;
+    world.chain.forget(&used.unwrap().closed_txid.unwrap());
+    for _ in 0..10 {
+        look(&world).await;
+        assert_eq!(status(&world, &offered), OptionStatus::Exercised);
+    }
+    look(&world).await;
+    assert_eq!(now_on(&world.app, &offered), bought);
+}
+
+#[tokio::test]
 async fn few_looks_far_apart_prove_nothing() {
     let world = World::new(&[]);
     let offered = offer(&world, OptionKind::Call).await;
