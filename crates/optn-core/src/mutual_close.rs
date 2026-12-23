@@ -109,7 +109,6 @@ pub fn plan_mutual_close(
         contract_name: "AnyHedge v0.12",
         function: "mutualRedeem",
         signature_arguments: &["shortMutualRedeemSignature", "longMutualRedeemSignature"],
-        redeem_script: &redeem_script,
     };
     let what = match settlement_price {
         Some(price) => {

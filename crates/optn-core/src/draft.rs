@@ -3,7 +3,7 @@
 
 use crate::crypto::{hash160, parse_public_key};
 use crate::offer::{Unsigned, CHANGE_DUST, P2PKH_INPUT_BYTES, P2PKH_OUTPUT_BYTES};
-use crate::script::{p2pkh_locking_bytecode, read_pushes};
+use crate::script::p2pkh_locking_bytecode;
 use crate::tx::{parse_txid, Assets, TokenAmount, TxInput, TxOutput, SEQUENCE_FINAL};
 use crate::wallet_connect::{sign_request, ContractCall};
 use crate::{bail, Result};
@@ -60,21 +60,13 @@ pub fn largest_first<'a>(wallet: &'a [WalletCoin], category: Option<&str>) -> Ve
     coins
 }
 
-/// A contract function that takes a signature.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SignedCall {
-    pub contract: &'static str,
-    pub function: &'static str,
-    pub signature: &'static str,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Draft {
     pub unsigned: Unsigned,
     /// The inputs the wallet signs, and the public key each one is locked to.
     pub signers: Vec<(usize, String)>,
-    /// What the first input runs, when the wallet signs that too.
-    pub call: Option<SignedCall>,
+    /// What the contract's inputs run, when the wallet signs those too.
+    pub call: Option<ContractCall>,
 }
 
 impl Draft {
@@ -125,8 +117,23 @@ impl Draft {
         transaction.encode().len() as i128 + to_sign * (P2PKH_INPUT_BYTES - EMPTY_INPUT_BYTES)
     }
 
+    /// Puts an input behind all others.
+    pub(crate) fn move_to_end(&mut self, index: usize) {
+        let inputs = &mut self.unsigned.transaction.inputs;
+        let last = inputs.len() - 1;
+        inputs[index..].rotate_left(1);
+        self.unsigned.sources[index..].rotate_left(1);
+        for (signed, _) in &mut self.signers {
+            if *signed == index {
+                *signed = last;
+            } else if *signed > index {
+                *signed -= 1;
+            }
+        }
+    }
+
     /// What the inputs hold beyond the outputs: satoshis, and each token.
-    fn left_over(&self) -> Result<(i128, BTreeMap<String, i128>)> {
+    pub(crate) fn left_over(&self) -> Result<(i128, BTreeMap<String, i128>)> {
         let mut satoshis = 0;
         let mut tokens = BTreeMap::new();
         let inputs = self.unsigned.sources.iter().map(|source| (source, 1));
@@ -200,17 +207,6 @@ impl Draft {
 
     /// The request for a wallet to sign its inputs.
     pub fn request(&self, prompt: &str) -> Result<String> {
-        let Some(call) = self.call else {
-            return sign_request(&self.unsigned, None, prompt);
-        };
-        let unlocking = &self.unsigned.transaction.inputs[0].unlocking_bytecode;
-        let redeem_script = read_pushes(unlocking)?.pop().unwrap_or_default();
-        let call = ContractCall {
-            contract_name: call.contract,
-            function: call.function,
-            signature_arguments: &[call.signature],
-            redeem_script: &redeem_script,
-        };
-        sign_request(&self.unsigned, Some(&call), prompt)
+        sign_request(&self.unsigned, self.call.as_ref(), prompt)
     }
 }

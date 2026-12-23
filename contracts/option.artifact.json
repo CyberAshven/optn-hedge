@@ -65,154 +65,217 @@
     {
       "name": "reclaim",
       "inputs": []
+    },
+    {
+      "name": "settle",
+      "inputs": []
     }
   ],
-  "bytecode": "OP_8 OP_PICK OP_0 OP_NUMEQUAL OP_IF OP_INPUTINDEX OP_0 OP_NUMEQUALVERIFY OP_7 OP_ROLL OP_SIZE OP_NIP OP_0 OP_NUMEQUALVERIFY OP_8 OP_PICK OP_SIZE OP_NIP 21 OP_NUMEQUALVERIFY 21 OP_9 OP_PICK OP_CAT OP_ACTIVEBYTECODE OP_1 OP_SPLIT OP_NIP OP_CAT OP_0 OP_OUTPUTBYTECODE aa20 OP_ROT OP_HASH256 OP_CAT 87 OP_CAT OP_EQUALVERIFY OP_0 OP_OUTPUTVALUE OP_0 OP_UTXOVALUE OP_NUMEQUALVERIFY OP_0 OP_OUTPUTTOKENCATEGORY OP_0 OP_UTXOTOKENCATEGORY OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENAMOUNT OP_0 OP_UTXOTOKENAMOUNT OP_NUMEQUALVERIFY OP_1 OP_UTXOBYTECODE 76a914 OP_10 OP_ROLL OP_HASH160 OP_CAT 88ac OP_CAT OP_EQUALVERIFY OP_1 OP_OUTPUTBYTECODE 76a914 OP_ROT OP_HASH160 OP_CAT 88ac OP_CAT OP_EQUALVERIFY OP_1 OP_OUTPUTVALUE OP_LESSTHANOREQUAL OP_VERIFY OP_1 OP_OUTPUTTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_2DROP OP_2DROP OP_2DROP OP_1 OP_ELSE OP_8 OP_PICK OP_1 OP_NUMEQUAL OP_IF OP_7 OP_ROLL OP_SIZE OP_NIP OP_0 OP_NUMEQUALVERIFY OP_8 OP_ROLL OP_SWAP OP_CHECKSIGVERIFY OP_2DROP OP_2DROP OP_2DROP OP_DROP OP_1 OP_ELSE OP_8 OP_PICK OP_2 OP_NUMEQUAL OP_IF OP_INPUTINDEX OP_0 OP_NUMEQUALVERIFY OP_9 OP_ROLL OP_8 OP_ROLL OP_CHECKSIGVERIFY OP_0 OP_OUTPUTBYTECODE 76a914 OP_ROT OP_HASH160 OP_CAT 88ac OP_CAT OP_EQUALVERIFY OP_0 OP_OUTPUTVALUE OP_4 OP_ROLL OP_GREATERTHANOREQUAL OP_VERIFY OP_0 OP_OUTPUTTOKENCATEGORY OP_5 OP_ROLL OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENAMOUNT OP_4 OP_ROLL OP_GREATERTHANOREQUAL OP_VERIFY OP_2DROP OP_2DROP OP_1 OP_ELSE OP_8 OP_ROLL OP_3 OP_NUMEQUALVERIFY OP_INPUTINDEX OP_0 OP_NUMEQUALVERIFY OP_3 OP_ROLL OP_7 OP_ROLL OP_SIZE OP_NIP OP_0 OP_NUMEQUAL OP_IF OP_3 OP_PICK OP_NIP OP_ENDIF OP_CHECKLOCKTIMEVERIFY OP_DROP OP_0 OP_OUTPUTBYTECODE 76a914 OP_ROT OP_HASH160 OP_CAT 88ac OP_CAT OP_EQUALVERIFY OP_0 OP_OUTPUTVALUE OP_0 OP_UTXOVALUE e803 OP_SUB OP_GREATERTHANOREQUAL OP_VERIFY OP_0 OP_OUTPUTTOKENCATEGORY OP_0 OP_UTXOTOKENCATEGORY OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENAMOUNT OP_0 OP_UTXOTOKENAMOUNT OP_NUMEQUALVERIFY OP_2DROP OP_2DROP OP_DROP OP_1 OP_ENDIF OP_ENDIF OP_ENDIF",
-  "source": "pragma cashscript 0.14.0;\n\n// OPTN Hedge option: a covered call or a cash-secured put that reads no price and no oracle.\n//\n// The writer locks the whole collateral and names a premium. Whoever pays the premium becomes the holder. Until the\n// option ends, the holder may deliver the strike to the writer and take the collateral, in one transaction, without\n// asking anybody. After the end, anyone may send the collateral back to the writer.\n//\n//   covered call:      the collateral is BCH, the strike is a token (dollars)\n//   cash-secured put:  the collateral is a token (dollars), the strike is BCH\n//\n// It is one script in two states. While `holder` is empty the coin is an offer: it can be bought, cancelled, or sent\n// home after `offerEnd`. Buying moves the same coin into the same script with the holder's key as its first push.\n//\n// Transaction layout. This coin is always input 0 and what it owes is always output 0:\n//   inputs[0]   this coin\n//   outputs[0]  take: the bought option; exercise: the strike; reclaim: the collateral\n//   inputs[1]   take: a coin of the buyer\n//   outputs[1]  take: the premium\n//   further inputs and outputs are free (fees, change, a swap that raises the strike)\n// So a transaction holds one option, and never one of our hedge offers next to it: their fills need output 0 for the\n// hedge contract. A payment to a writer who uses both can therefore not count for two contracts.\n//\n// Known limits:\n//   Script cannot check that a time has not passed. An offer can be bought after `offerEnd`, and an option exercised\n//   after `expiry`, until somebody sends the coin home. `tx.time` is the median time past, about an hour behind.\n//   The script does not say what the collateral is, only that all of it moves on. A buyer checks the coin.\n\nint constant MAX_RECLAIM_FEE = 1000;\n\ncontract OptnOption(\n    pubkey writerPubkey,    // cancels the offer; premium, strike and unused collateral go to its P2PKH address\n    int    premiumSats,     // paid by the buyer to the writer, once\n    int    offerEnd,        // from this median time past on, anyone may send an unsold offer home\n    int    expiry,          // from this median time past on, anyone may send the collateral home\n    int    strikeSats,      // what the holder delivers to the writer: at least these sats\n    int    strikeTokens,    // and at least this amount\n    bytes  strikeCategory,  // of this token category; empty when the strike is only BCH\n    bytes  holder           // must stay last: it is the first push of the redeem script. Empty while on offer\n) {\n    // Anyone buys the option: the premium goes to the writer, the collateral stays locked for the buyer.\n    function take(bytes buyerPubkey) {\n        require(this.activeInputIndex == 0, \"option input index\");\n        require(holder.length == 0, \"already bought\");\n        require(buyerPubkey.length == 33, \"buyer key length\");\n\n        bytes option = 0x21 + buyerPubkey + this.activeBytecode.split(1)[1];\n        require(tx.outputs[0].lockingBytecode == new LockingBytecodeP2SH32(hash256(option)), \"option script\");\n        require(tx.outputs[0].value == tx.inputs[0].value, \"collateral value\");\n        require(tx.outputs[0].tokenCategory == tx.inputs[0].tokenCategory, \"collateral category\");\n        require(tx.outputs[0].tokenAmount == tx.inputs[0].tokenAmount, \"collateral tokens\");\n\n        // A coin of the buyer comes next. It shows that the buyer holds the key, and it keeps other contracts away\n        // from this index, so the premium cannot be a payment that something else counts too.\n        require(tx.inputs[1].lockingBytecode == new LockingBytecodeP2PKH(hash160(buyerPubkey)), \"buyer coin\");\n        require(tx.outputs[1].lockingBytecode == new LockingBytecodeP2PKH(hash160(writerPubkey)), \"premium address\");\n        require(tx.outputs[1].value >= premiumSats, \"premium value\");\n        require(tx.outputs[1].tokenCategory == 0x, \"premium carries a token\");\n    }\n\n    // The writer takes an unsold offer back at any time.\n    function cancel(sig writerSignature) {\n        require(holder.length == 0, \"already bought\");\n        require(checkSig(writerSignature, writerPubkey), \"writer signature\");\n    }\n\n    // The holder delivers the strike to the writer and does what they like with the collateral.\n    function exercise(sig holderSignature) {\n        require(this.activeInputIndex == 0, \"option input index\");\n        require(checkSig(holderSignature, pubkey(holder)), \"holder signature\");\n        require(tx.outputs[0].lockingBytecode == new LockingBytecodeP2PKH(hash160(writerPubkey)), \"strike address\");\n        require(tx.outputs[0].value >= strikeSats, \"strike value\");\n        require(tx.outputs[0].tokenCategory == strikeCategory, \"strike category\");\n        require(tx.outputs[0].tokenAmount >= strikeTokens, \"strike tokens\");\n    }\n\n    // Anyone sends an unsold offer or an unused option home. Only the miner fee may be missing.\n    function reclaim() {\n        require(this.activeInputIndex == 0, \"option input index\");\n        int end = expiry;\n        if (holder.length == 0) {\n            end = offerEnd;\n        }\n        require(tx.time >= end, \"not over yet\");\n        require(tx.outputs[0].lockingBytecode == new LockingBytecodeP2PKH(hash160(writerPubkey)), \"return address\");\n        require(tx.outputs[0].value >= tx.inputs[0].value - MAX_RECLAIM_FEE, \"return value\");\n        require(tx.outputs[0].tokenCategory == tx.inputs[0].tokenCategory, \"return category\");\n        require(tx.outputs[0].tokenAmount == tx.inputs[0].tokenAmount, \"return tokens\");\n    }\n}\n",
-  "fingerprint": "bc1ebe7ee346215bef9e77a35b5625fe8ec1d8fb00af9f87fecd87cf8403a5be",
+  "bytecode": "OP_8 OP_PICK OP_0 OP_NUMEQUAL OP_IF OP_7 OP_ROLL OP_SIZE OP_NIP OP_0 OP_NUMEQUALVERIFY OP_8 OP_PICK OP_SIZE OP_NIP 21 OP_NUMEQUALVERIFY OP_INPUTINDEX 21 OP_10 OP_PICK OP_CAT OP_ACTIVEBYTECODE OP_1 OP_SPLIT OP_NIP OP_CAT OP_OVER OP_2 OP_MUL OP_OUTPUTBYTECODE aa20 OP_ROT OP_HASH256 OP_CAT 87 OP_CAT OP_EQUALVERIFY OP_DUP OP_2 OP_MUL OP_OUTPUTVALUE OP_OVER OP_UTXOVALUE OP_NUMEQUALVERIFY OP_DUP OP_2 OP_MUL OP_OUTPUTTOKENCATEGORY OP_OVER OP_UTXOTOKENCATEGORY OP_EQUALVERIFY OP_DUP OP_2 OP_MUL OP_OUTPUTTOKENAMOUNT OP_OVER OP_UTXOTOKENAMOUNT OP_NUMEQUALVERIFY OP_TXINPUTCOUNT OP_1SUB OP_UTXOBYTECODE 76a914 OP_11 OP_ROLL OP_HASH160 OP_CAT 88ac OP_CAT OP_EQUALVERIFY OP_2 OP_MUL OP_1ADD OP_DUP OP_OUTPUTBYTECODE 76a914 OP_3 OP_ROLL OP_HASH160 OP_CAT 88ac OP_CAT OP_EQUALVERIFY OP_DUP OP_OUTPUTVALUE OP_ROT OP_GREATERTHANOREQUAL OP_VERIFY OP_OUTPUTTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_2DROP OP_2DROP OP_2DROP OP_1 OP_ELSE OP_8 OP_PICK OP_1 OP_NUMEQUAL OP_IF OP_7 OP_ROLL OP_SIZE OP_NIP OP_0 OP_NUMEQUALVERIFY OP_8 OP_ROLL OP_SWAP OP_CHECKSIGVERIFY OP_2DROP OP_2DROP OP_2DROP OP_DROP OP_1 OP_ELSE OP_8 OP_PICK OP_2 OP_NUMEQUAL OP_IF OP_9 OP_ROLL OP_8 OP_ROLL OP_CHECKSIGVERIFY OP_INPUTINDEX OP_2 OP_MUL OP_DUP OP_OUTPUTBYTECODE 76a914 OP_3 OP_ROLL OP_HASH160 OP_CAT 88ac OP_CAT OP_EQUALVERIFY OP_DUP OP_OUTPUTVALUE OP_5 OP_ROLL OP_GREATERTHANOREQUAL OP_VERIFY OP_DUP OP_OUTPUTTOKENCATEGORY OP_6 OP_ROLL OP_EQUALVERIFY OP_OUTPUTTOKENAMOUNT OP_4 OP_ROLL OP_GREATERTHANOREQUAL OP_VERIFY OP_2DROP OP_2DROP OP_1 OP_ELSE OP_8 OP_PICK OP_3 OP_NUMEQUAL OP_IF OP_3 OP_ROLL c0a800 OP_ADD OP_7 OP_ROLL OP_SIZE OP_NIP OP_0 OP_NUMEQUAL OP_IF OP_3 OP_PICK OP_NIP OP_ENDIF OP_CHECKLOCKTIMEVERIFY OP_DROP OP_INPUTINDEX OP_DUP OP_2 OP_MUL OP_OUTPUTBYTECODE 76a914 OP_3 OP_ROLL OP_HASH160 OP_CAT 88ac OP_CAT OP_EQUALVERIFY OP_DUP OP_2 OP_MUL OP_OUTPUTVALUE OP_OVER OP_UTXOVALUE e803 OP_SUB OP_GREATERTHANOREQUAL OP_VERIFY OP_DUP OP_2 OP_MUL OP_OUTPUTTOKENCATEGORY OP_OVER OP_UTXOTOKENCATEGORY OP_EQUALVERIFY OP_DUP OP_2 OP_MUL OP_OUTPUTTOKENAMOUNT OP_SWAP OP_UTXOTOKENAMOUNT OP_NUMEQUALVERIFY OP_2DROP OP_2DROP OP_2DROP OP_1 OP_ELSE OP_8 OP_ROLL OP_4 OP_NUMEQUALVERIFY OP_7 OP_PICK OP_SIZE OP_NIP OP_0 OP_NUMNOTEQUAL OP_VERIFY OP_3 OP_PICK OP_CHECKLOCKTIMEVERIFY OP_DROP OP_3 OP_ROLL c0a800 OP_ADD OP_TXLOCKTIME OP_SUB OP_DUP OP_0 OP_GREATERTHAN OP_VERIFY OP_INPUTINDEX OP_DUP OP_2 OP_MUL OP_OUTPUTBYTECODE 76a914 OP_4 OP_ROLL OP_HASH160 OP_CAT 88ac OP_CAT OP_EQUALVERIFY OP_DUP OP_2 OP_MUL OP_OUTPUTVALUE OP_5 OP_ROLL OP_GREATERTHANOREQUAL OP_VERIFY OP_DUP OP_2 OP_MUL OP_OUTPUTTOKENCATEGORY OP_6 OP_ROLL OP_EQUALVERIFY OP_DUP OP_2 OP_MUL OP_OUTPUTTOKENAMOUNT OP_5 OP_ROLL OP_GREATERTHANOREQUAL OP_VERIFY OP_DUP OP_2 OP_MUL OP_1ADD OP_2 OP_PICK OP_3 OP_ROLL OP_MUL OP_OVER OP_OUTPUTBYTECODE 76a914 OP_7 OP_ROLL OP_HASH160 OP_CAT 88ac OP_CAT OP_EQUALVERIFY OP_OVER OP_OUTPUTVALUE 00903c6f OP_MUL OP_3 OP_PICK OP_UTXOVALUE OP_2 OP_PICK OP_MUL OP_GREATERTHANOREQUAL OP_VERIFY OP_OVER OP_OUTPUTTOKENCATEGORY OP_3 OP_PICK OP_UTXOTOKENCATEGORY OP_EQUALVERIFY OP_SWAP OP_OUTPUTTOKENAMOUNT 00903c6f OP_MUL OP_ROT OP_UTXOTOKENAMOUNT OP_ROT OP_MUL OP_GREATERTHANOREQUAL OP_NIP OP_NIP OP_ENDIF OP_ENDIF OP_ENDIF OP_ENDIF",
+  "source": "pragma cashscript 0.14.0;\n\n// OPTN Hedge option: a covered call or a cash-secured put that reads no price and no oracle.\n//\n// The writer locks the whole collateral and names a premium. Whoever pays the premium becomes the holder. The holder\n// may deliver the strike to the writer and take the collateral, in one transaction, without asking anybody.\n//\n//   covered call:      the collateral is BCH, the strike is a token (dollars)\n//   cash-secured put:  the collateral is a token (dollars), the strike is BCH\n//\n// A holder who does nothing is paid out all the same. For SETTLE_SECONDS after the end, anyone may deliver the strike\n// in the holder's place. They must give the holder a share of the collateral and may keep the rest. That share falls\n// from everything to nothing, with the square of the time that is left. So an option that is worth something gets\n// settled when the share has come down to about what the swap gains, and that is what the holder receives. An option\n// that is worth nothing is not worth settling. After that time anyone may send the collateral back to the writer.\n//\n// It is one script in two states. While `holder` is empty the coin is an offer: it can be bought, cancelled, or sent\n// home after `offerEnd`. Buying moves the same coin into the same script with the holder's key as its first push.\n//\n// Transaction layout. What input i owes is in outputs 2i and 2i+1. So one payment can never count for two options, and\n// one transaction can buy, use or settle several:\n//   outputs[2i]    take: the bought option; exercise and settle: the strike; reclaim: the collateral\n//   outputs[2i+1]  take: the premium; settle: the holder's share\n//   last input     take: a coin of the buyer\n//   everything else is free (fees, change, a swap that raises the strike)\n// Our hedge offers sit in inputs 0 and 1 and count outputs 0 to 2, where output 0 is the hedge contract. No option next\n// to them can count one of those outputs as well.\n//\n// Known limits:\n//   Script cannot check that a time has not passed. An offer can be bought after `offerEnd`, and an option used or\n//   settled for next to nothing after its time, until somebody sends the coin home. `tx.time` is the median time past,\n//   about an hour behind.\n//   The script does not say what the collateral is, only that all of it moves on. A buyer checks the coin.\n\nint constant MAX_RECLAIM_FEE = 1000;\nint constant SETTLE_SECONDS = 43200;\nint constant SETTLE_SQUARED = 1866240000;\n\ncontract OptnOption(\n    pubkey writerPubkey,    // cancels the offer; premium, strike and unused collateral go to its P2PKH address\n    int    premiumSats,     // paid by the buyer to the writer, once\n    int    offerEnd,        // from this median time past on, anyone may send an unsold offer home\n    int    expiry,          // the end of the option: from this median time past on, anyone may settle it\n    int    strikeSats,      // what the holder delivers to the writer: at least these sats\n    int    strikeTokens,    // and at least this amount\n    bytes  strikeCategory,  // of this token category; empty when the strike is only BCH\n    bytes  holder           // must stay last: it is the first push of the redeem script. Empty while on offer\n) {\n    // Anyone buys the option: the premium goes to the writer, the collateral stays locked for the buyer.\n    function take(bytes buyerPubkey) {\n        require(holder.length == 0, \"already bought\");\n        require(buyerPubkey.length == 33, \"buyer key length\");\n\n        int own = this.activeInputIndex;\n        bytes option = 0x21 + buyerPubkey + this.activeBytecode.split(1)[1];\n        require(tx.outputs[own * 2].lockingBytecode == new LockingBytecodeP2SH32(hash256(option)), \"option script\");\n        require(tx.outputs[own * 2].value == tx.inputs[own].value, \"collateral value\");\n        require(tx.outputs[own * 2].tokenCategory == tx.inputs[own].tokenCategory, \"collateral category\");\n        require(tx.outputs[own * 2].tokenAmount == tx.inputs[own].tokenAmount, \"collateral tokens\");\n\n        // A coin of the buyer shows that they hold the key.\n        bytes buyerCoin = tx.inputs[tx.inputs.length - 1].lockingBytecode;\n        require(buyerCoin == new LockingBytecodeP2PKH(hash160(buyerPubkey)), \"buyer coin\");\n        int premium = own * 2 + 1;\n        require(tx.outputs[premium].lockingBytecode == new LockingBytecodeP2PKH(hash160(writerPubkey)), \"premium address\");\n        require(tx.outputs[premium].value >= premiumSats, \"premium value\");\n        require(tx.outputs[premium].tokenCategory == 0x, \"premium carries a token\");\n    }\n\n    // The writer takes an unsold offer back at any time.\n    function cancel(sig writerSignature) {\n        require(holder.length == 0, \"already bought\");\n        require(checkSig(writerSignature, writerPubkey), \"writer signature\");\n    }\n\n    // The holder delivers the strike to the writer and does what they like with the collateral.\n    function exercise(sig holderSignature) {\n        require(checkSig(holderSignature, pubkey(holder)), \"holder signature\");\n        int strike = this.activeInputIndex * 2;\n        require(tx.outputs[strike].lockingBytecode == new LockingBytecodeP2PKH(hash160(writerPubkey)), \"strike address\");\n        require(tx.outputs[strike].value >= strikeSats, \"strike value\");\n        require(tx.outputs[strike].tokenCategory == strikeCategory, \"strike category\");\n        require(tx.outputs[strike].tokenAmount >= strikeTokens, \"strike tokens\");\n    }\n\n    // Anyone sends an unsold offer or an unused option home. Only the miner fee may be missing.\n    function reclaim() {\n        int end = expiry + SETTLE_SECONDS;\n        if (holder.length == 0) {\n            end = offerEnd;\n        }\n        require(tx.time >= end, \"not over yet\");\n        int own = this.activeInputIndex;\n        require(tx.outputs[own * 2].lockingBytecode == new LockingBytecodeP2PKH(hash160(writerPubkey)), \"return address\");\n        require(tx.outputs[own * 2].value >= tx.inputs[own].value - MAX_RECLAIM_FEE, \"return value\");\n        require(tx.outputs[own * 2].tokenCategory == tx.inputs[own].tokenCategory, \"return category\");\n        require(tx.outputs[own * 2].tokenAmount == tx.inputs[own].tokenAmount, \"return tokens\");\n    }\n\n    // After the end, anyone delivers the strike for the holder and pays them their share of the collateral.\n    function settle() {\n        require(holder.length != 0, \"not bought\");\n        require(tx.time >= expiry, \"not over yet\");\n        int left = expiry + SETTLE_SECONDS - tx.locktime;\n        require(left > 0, \"too late to settle\");\n\n        int own = this.activeInputIndex;\n        require(tx.outputs[own * 2].lockingBytecode == new LockingBytecodeP2PKH(hash160(writerPubkey)), \"strike address\");\n        require(tx.outputs[own * 2].value >= strikeSats, \"strike value\");\n        require(tx.outputs[own * 2].tokenCategory == strikeCategory, \"strike category\");\n        require(tx.outputs[own * 2].tokenAmount >= strikeTokens, \"strike tokens\");\n\n        int share = own * 2 + 1;\n        int part = left * left;\n        require(tx.outputs[share].lockingBytecode == new LockingBytecodeP2PKH(hash160(holder)), \"share address\");\n        require(tx.outputs[share].value * SETTLE_SQUARED >= tx.inputs[own].value * part, \"share value\");\n        require(tx.outputs[share].tokenCategory == tx.inputs[own].tokenCategory, \"share category\");\n        require(tx.outputs[share].tokenAmount * SETTLE_SQUARED >= tx.inputs[own].tokenAmount * part, \"share tokens\");\n    }\n}\n",
+  "fingerprint": "e31460463a0e32f1dc7dcb992def40c6fb7244092fb17067f61bafbfece4dfea",
   "debug": {
-    "bytecode": "5879009c63c0009d577a8277009d5879827701219d012159797ec1517f777e00cd02aa207baa7e01877e8800cc00c69d00d100ce8800d300d09d51c70376a9145a7aa97e0288ac7e8851cd0376a9147ba97e0288ac7e8851cca16951d100886d6d6d51675879519c63577a8277009d587a7cad6d6d6d7551675879529c63c0009d597a587aad00cd0376a9147ba97e0288ac7e8800cc547aa26900d1557a8800d3547aa2696d6d5167587a539dc0009d537a577a8277009c6353797768b17500cd0376a9147ba97e0288ac7e8800cc00c602e80394a26900d100ce8800d300d09d6d6d7551686868",
-    "sourceMap": "42:4:59:5;;;;;43:16:43:37;:41::42;:8::66:1;44:16:44:22:0;;:::29:1;;:33::34:0;:8::54:1;45:16:45:27:0;;:::34:1;;:38::40:0;:8::62:1;47:23:47:27:0;:30::41;;:23:::1;:44::63:0;:70::71;:44::72:1;:::75;:23;48:27:48:28:0;:16::45:1;:49::91:0;:83::89;:75::90:1;:49::91;;;:8::110;49:27:49:28:0;:16::35:1;:49::50:0;:39::57:1;:8::79;50:27:50:28:0;:16::43:1;:57::58:0;:47::73:1;:8::98;51:27:51:28:0;:16::41:1;:55::56:0;:45::69:1;:8::92;55:26:55:27:0;:16::44:1;:48::94:0;:81::92;;:73::93:1;:48::94;;;:8::110;56:27:56:28:0;:16::45:1;:49::96:0;:82::94;:74::95:1;:49::96;;;:8::117;57:27:57:28:0;:16::35:1;:::50;:8::69;58:27:58:28:0;:16::43:1;:47::49:0;:8::78:1;42:37:59:5;;;;:4;62::65::0;;;;;63:16:63:22;;:::29:1;;:33::34:0;:8::54:1;64:25:64:40:0;;:42::54;:8::77:1;62:41:65:5;;;;;:4;68::75::0;;;;;69:16:69:37;:41::42;:8::66:1;70:25:70:40:0;;:49::55;;:8::79:1;71:27:71:28:0;:16::45:1;:49::96:0;:82::94;:74::95:1;:49::96;;;:8::116;72:27:72:28:0;:16::35:1;:39::49:0;;:16:::1;:8::67;73:27:73:28:0;:16::43:1;:47::61:0;;:8::82:1;74:27:74:28:0;:16::41:1;:45::57:0;;:16:::1;:8::76;68:43:75:5;;;:4;78::89::0;;;;79:16:79:37;:41::42;:8::66:1;80:18:80:24:0;;81:12:81:18;;:::25:1;;:29::30:0;:12:::1;:32:83:9:0;82:18:82:26;;:12::27:1;81:32:83:9;84:8:84:48;;85:27:85:28:0;:16::45:1;:49::96:0;:82::94;:74::95:1;:49::96;;;:8::116;86:27:86:28:0;:16::35:1;:49::50:0;:39::57:1;:60::75;:39;:16;:8::93;87:27:87:28:0;:16::43:1;:57::58:0;:47::73:1;:8::94;88:27:88:28:0;:16::41:1;:55::56:0;:45::69:1;:8::88;78:23:89:5;;;;31:0:90:1;;",
+    "bytecode": "5879009c63577a8277009d5879827701219dc001215a797ec1517f777e785295cd02aa207baa7e01877e88765295cc78c69d765295d178ce88765295d378d09dc38cc70376a9145b7aa97e0288ac7e8852958b76cd0376a914537aa97e0288ac7e8876cc7ba269d100886d6d6d51675879519c63577a8277009d587a7cad6d6d6d7551675879529c63597a587aadc0529576cd0376a914537aa97e0288ac7e8876cc557aa26976d1567a88d3547aa2696d6d51675879539c63537a03c0a80093577a8277009c6353797768b175c0765295cd0376a914537aa97e0288ac7e88765295cc78c602e80394a269765295d178ce88765295d37cd09d6d6d6d5167587a549d57798277009e695379b175537a03c0a80093c5947600a069c0765295cd0376a914547aa97e0288ac7e88765295cc557aa269765295d1567a88765295d3557aa2697652958b5279537a9578cd0376a914577aa97e0288ac7e8878cc0400903c6f955379c6527995a26978d15379ce887cd30400903c6f957bd07b95a2777768686868",
+    "sourceMap": "50:4:68:5;;;;;51:16:51:22;;:::29:1;;:33::34:0;:8::54:1;52:16:52:27:0;;:::34:1;;:38::40:0;:8::62:1;54:18:54:39:0;55:23:55:27;:30::41;;:23:::1;:44::63:0;:70::71;:44::72:1;:::75;:23;56:27:56:30:0;:33::34;:27:::1;:16::51;:55::97:0;:89::95;:81::96:1;:55::97;;;:8::116;57:27:57:30:0;:33::34;:27:::1;:16::41;:55::58:0;:45::65:1;:8::87;58:27:58:30:0;:33::34;:27:::1;:16::49;:63::66:0;:53::81:1;:8::106;59:27:59:30:0;:33::34;:27:::1;:16::47;:61::64:0;:51::77:1;:8::100;62:36:62:52:0;:::56:1;:26::73;63:29:63:75:0;:62::73;;:54::74:1;:29::75;;;:8::91;64:28:64:29:0;:22:::1;:::33;65:27:65:34:0;:16::51:1;:55::102:0;:88::100;;:80::101:1;:55::102;;;:8::123;66:27:66:34:0;:16::41:1;:45::56:0;:16:::1;:8::75;67:16:67:49;:53::55:0;:8::84:1;50:37:68:5;;;;:4;71::74::0;;;;;72:16:72:22;;:::29:1;;:33::34:0;:8::54:1;73:25:73:40:0;;:42::54;:8::77:1;71:41:74:5;;;;;:4;77::84::0;;;;;78:25:78:40;;:49::55;;:8::79:1;79:21:79:42:0;:45::46;:21:::1;80:27:80:33:0;:16::50:1;:54::101:0;:87::99;;:79::100:1;:54::101;;;:8::121;81:27:81:33:0;:16::40:1;:44::54:0;;:16:::1;:8::72;82:27:82:33:0;:16::48:1;:52::66:0;;:8::87:1;83:16:83:46;:50::62:0;;:16:::1;:8::81;77:43:84:5;;;:4;87::98::0;;;;;88:18:88:24;;:27::41:1;:18;89:12:89:18:0;;:::25:1;;:29::30:0;:12:::1;:32:91:9:0;90:18:90:26;;:12::27:1;89:32:91:9;92:8:92:48;;93:18:93:39:0;94:27:94:30;:33::34;:27:::1;:16::51;:55::102:0;:88::100;;:80::101:1;:55::102;;;:8::122;95:27:95:30:0;:33::34;:27:::1;:16::41;:55::58:0;:45::65:1;:68::83;:45;:16;:8::101;96:27:96:30:0;:33::34;:27:::1;:16::49;:63::66:0;:53::81:1;:8::102;97:27:97:30:0;:33::34;:27:::1;:16::47;:61::64:0;:51::77:1;:8::96;87:23:98:5;;;;:4;101::119::0;;;;102:16:102:22;;:::29:1;;:33::34:0;:16:::1;:8::50;103:27:103:33:0;;:8::51:1;;104:19:104:25:0;;:28::42:1;:19;:45::56:0;:19:::1;105:16:105:20:0;:23::24;:16:::1;:8::48;107:18:107:39:0;108:27:108:30;:33::34;:27:::1;:16::51;:55::102:0;:88::100;;:80::101:1;:55::102;;;:8::122;109:27:109:30:0;:33::34;:27:::1;:16::41;:45::55:0;;:16:::1;:8::73;110:27:110:30:0;:33::34;:27:::1;:16::49;:53::67:0;;:8::88:1;111:27:111:30:0;:33::34;:27:::1;:16::47;:51::63:0;;:16:::1;:8::82;113:20:113:23:0;:26::27;:20:::1;:::31;114:19:114:23:0;;:26::30;;:19:::1;115:27:115:32:0;:16::49:1;:53::94:0;:86::92;;:78::93:1;:53::94;;;:8::113;116:27:116:32:0;:16::39:1;:42::56;:16;:70::73:0;;:60::80:1;:83::87:0;;:60:::1;:16;:8::104;117:27:117:32:0;:16::47:1;:61::64:0;;:51::79:1;:8::99;118:27:118:32:0;:16::45:1;:48::62;:16;:76::79:0;:66::92:1;:95::99:0;:66:::1;:8::117;101:22:119:5;;39:0:120:1;;;",
     "logs": [],
     "requires": [
       {
-        "ip": 15,
-        "line": 43,
-        "message": "option input index"
-      },
-      {
-        "ip": 21,
-        "line": 44,
+        "ip": 18,
+        "line": 51,
         "message": "already bought"
       },
       {
-        "ip": 27,
-        "line": 45,
+        "ip": 24,
+        "line": 52,
         "message": "buyer key length"
       },
       {
         "ip": 45,
-        "line": 48,
+        "line": 56,
         "message": "option script"
       },
       {
-        "ip": 50,
-        "line": 49,
+        "ip": 52,
+        "line": 57,
         "message": "collateral value"
       },
       {
-        "ip": 55,
-        "line": 50,
+        "ip": 59,
+        "line": 58,
         "message": "collateral category"
       },
       {
-        "ip": 60,
-        "line": 51,
+        "ip": 66,
+        "line": 59,
         "message": "collateral tokens"
       },
       {
-        "ip": 70,
-        "line": 55,
+        "ip": 77,
+        "line": 63,
         "message": "buyer coin"
       },
       {
-        "ip": 79,
-        "line": 56,
+        "ip": 90,
+        "line": 65,
         "message": "premium address"
       },
       {
-        "ip": 83,
-        "line": 57,
+        "ip": 95,
+        "line": 66,
         "message": "premium value"
       },
       {
-        "ip": 87,
-        "line": 58,
+        "ip": 98,
+        "line": 67,
         "message": "premium carries a token"
       },
       {
-        "ip": 103,
-        "line": 63,
+        "ip": 114,
+        "line": 72,
         "message": "already bought"
       },
       {
-        "ip": 107,
-        "line": 64,
+        "ip": 118,
+        "line": 73,
         "message": "writer signature"
       },
       {
-        "ip": 121,
-        "line": 69,
-        "message": "option input index"
-      },
-      {
-        "ip": 126,
-        "line": 70,
+        "ip": 134,
+        "line": 78,
         "message": "holder signature"
       },
       {
-        "ip": 135,
-        "line": 71,
+        "ip": 147,
+        "line": 80,
         "message": "strike address"
       },
       {
-        "ip": 141,
-        "line": 72,
+        "ip": 153,
+        "line": 81,
         "message": "strike value"
       },
       {
-        "ip": 146,
-        "line": 73,
+        "ip": 158,
+        "line": 82,
         "message": "strike category"
       },
       {
-        "ip": 152,
-        "line": 74,
+        "ip": 163,
+        "line": 83,
         "message": "strike tokens"
       },
       {
-        "ip": 163,
-        "line": 79,
-        "message": "option input index"
-      },
-      {
-        "ip": 177,
-        "line": 84,
+        "ip": 188,
+        "line": 92,
         "message": "not over yet"
       },
       {
-        "ip": 187,
-        "line": 85,
+        "ip": 202,
+        "line": 94,
         "message": "return address"
       },
       {
-        "ip": 195,
-        "line": 86,
+        "ip": 212,
+        "line": 95,
         "message": "return value"
       },
       {
-        "ip": 200,
-        "line": 87,
+        "ip": 219,
+        "line": 96,
         "message": "return category"
       },
       {
-        "ip": 205,
-        "line": 88,
+        "ip": 226,
+        "line": 97,
         "message": "return tokens"
+      },
+      {
+        "ip": 242,
+        "line": 102,
+        "message": "not bought"
+      },
+      {
+        "ip": 245,
+        "line": 103,
+        "message": "not over yet"
+      },
+      {
+        "ip": 256,
+        "line": 105,
+        "message": "too late to settle"
+      },
+      {
+        "ip": 269,
+        "line": 108,
+        "message": "strike address"
+      },
+      {
+        "ip": 277,
+        "line": 109,
+        "message": "strike value"
+      },
+      {
+        "ip": 284,
+        "line": 110,
+        "message": "strike category"
+      },
+      {
+        "ip": 292,
+        "line": 111,
+        "message": "strike tokens"
+      },
+      {
+        "ip": 311,
+        "line": 115,
+        "message": "share address"
+      },
+      {
+        "ip": 323,
+        "line": 116,
+        "message": "share value"
+      },
+      {
+        "ip": 329,
+        "line": 117,
+        "message": "share category"
+      },
+      {
+        "ip": 339,
+        "line": 118,
+        "message": "share tokens"
       }
     ],
+    "sourceTags": "331:332:sc",
     "functions": [
+      {
+        "name": "SETTLE_SECONDS",
+        "kind": "constant",
+        "inputs": [],
+        "bytecode": "03c0a800",
+        "sourceMap": "36:30:36:35",
+        "logs": [],
+        "requires": []
+      },
       {
         "name": "MAX_RECLAIM_FEE",
         "kind": "constant",
         "inputs": [],
         "bytecode": "02e803",
-        "sourceMap": "29:31:29:35",
+        "sourceMap": "35:31:35:35",
+        "logs": [],
+        "requires": []
+      },
+      {
+        "name": "SETTLE_SQUARED",
+        "kind": "constant",
+        "inputs": [],
+        "bytecode": "0400903c6f",
+        "sourceMap": "37:30:37:40",
         "logs": [],
         "requires": []
       }
     ],
-    "inlineRanges": "192:192:MAX_RECLAIM_FEE"
+    "inlineRanges": "175:175:SETTLE_SECONDS;209:209:MAX_RECLAIM_FEE;249:249:SETTLE_SECONDS;314:314:SETTLE_SQUARED;332:332:SETTLE_SQUARED"
   },
   "compiler": {
     "name": "cashc",
