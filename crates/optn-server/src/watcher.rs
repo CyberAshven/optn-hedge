@@ -132,7 +132,7 @@ fn other_coin_of(contract: &Contract, coins: Vec<Utxo>) -> Option<(String, u32)>
         .collect();
     let is_other = |coin: &Utxo| {
         !known.contains(&&coin.txid)
-            && !coin.has_token
+            && coin.is_plain()
             && Some(coin.satoshis) == contract.funding_satoshis
     };
     let other = coins.into_iter().find(is_other)?;

@@ -2,7 +2,7 @@
 //! to the database first, in a transaction, and to memory once it is on disk.
 
 use crate::records::{
-    BatchRecord, Reputation, SeriesOrder, SeriesState, StoredOffer, StoredP2pOffer,
+    BatchRecord, Reputation, SeriesOrder, SeriesState, StoredOffer, StoredOption, StoredP2pOffer,
 };
 use optn_core::types::Contract;
 use optn_core::{bail, Error, Result};
@@ -17,7 +17,7 @@ pub const DATABASE_FILE: &str = "optn-hedge.db";
 /// Batches kept in memory for the API. The database keeps them all.
 const BATCHES_IN_MEMORY: usize = 5_000;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const SCHEMA: [&str; SCHEMA_VERSION as usize] = [
     "CREATE TABLE offers (id TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
      CREATE TABLE contracts (address TEXT PRIMARY KEY, status TEXT NOT NULL, body TEXT NOT NULL) STRICT;
@@ -33,6 +33,8 @@ const SCHEMA: [&str; SCHEMA_VERSION as usize] = [
      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;",
     "CREATE TABLE onchain_offers (id TEXT PRIMARY KEY, status TEXT NOT NULL, body TEXT NOT NULL) STRICT;
      CREATE INDEX onchain_offers_status ON onchain_offers (status);",
+    "CREATE TABLE options (id TEXT PRIMARY KEY, status TEXT NOT NULL, body TEXT NOT NULL) STRICT;
+     CREATE INDEX options_status ON options (status);",
 ];
 
 fn database(error: rusqlite::Error) -> Error {
@@ -46,6 +48,7 @@ pub struct Changes {
     pub contracts: Vec<Contract>,
     pub orders: Vec<SeriesOrder>,
     pub offers: Vec<StoredOffer>,
+    pub options: Vec<StoredOption>,
     pub batch: Option<BatchRecord>,
     pub series_state: Option<SeriesState>,
     /// Keys that were to fund a contract, and whether they did.
@@ -58,6 +61,7 @@ struct State {
     contracts: BTreeMap<String, Arc<Contract>>,
     orders: BTreeMap<String, Arc<SeriesOrder>>,
     offers: BTreeMap<String, Arc<StoredOffer>>,
+    options: BTreeMap<String, Arc<StoredOption>>,
     batches: VecDeque<Arc<BatchRecord>>,
     series_states: BTreeMap<String, SeriesState>,
     reputations: BTreeMap<String, Reputation>,
@@ -129,6 +133,7 @@ impl Store {
         let contracts: Vec<Contract> = load(&db, "SELECT body FROM contracts")?;
         let orders: Vec<SeriesOrder> = load(&db, "SELECT body FROM orders")?;
         let offers: Vec<StoredOffer> = load(&db, "SELECT body FROM onchain_offers")?;
+        let options: Vec<StoredOption> = load(&db, "SELECT body FROM options")?;
         let batches: Vec<BatchRecord> = load(
             &db,
             &format!(
@@ -160,6 +165,7 @@ impl Store {
             contracts: by_key(contracts, |c| &c.contract_address),
             orders: by_key(orders, |o| &o.id),
             offers: by_key(offers, |o| &o.offer.id),
+            options: by_key(options, |o| &o.option.id),
             batches: batches.into_iter().map(Arc::new).collect(),
             series_states: states
                 .into_iter()
@@ -233,6 +239,9 @@ impl Store {
             .extend(by_key(changes.contracts, |c| &c.contract_address));
         state.orders.extend(by_key(changes.orders, |o| &o.id));
         state.offers.extend(by_key(changes.offers, |o| &o.offer.id));
+        state
+            .options
+            .extend(by_key(changes.options, |o| &o.option.id));
         state.reputations.extend(reputations);
         if let Some(series) = changes.series_state {
             state.series_states.insert(series.series_id.clone(), series);
@@ -308,6 +317,14 @@ impl Store {
         self.state().offers.get(id).cloned()
     }
 
+    pub fn options(&self) -> Vec<Arc<StoredOption>> {
+        self.state().options.values().cloned().collect()
+    }
+
+    pub fn option(&self, id: &str) -> Option<Arc<StoredOption>> {
+        self.state().options.get(id).cloned()
+    }
+
     /// The newest `limit` batches, newest first.
     pub fn latest_batches(&self, series_id: Option<&str>, limit: usize) -> Vec<Arc<BatchRecord>> {
         self.state()
@@ -376,6 +393,14 @@ fn write_changes(
             "INSERT OR REPLACE INTO onchain_offers (id, status, body) VALUES (?1, ?2, ?3)",
         )?
         .execute([&offer.offer.id, offer.offer.status.as_str(), &json(offer)])?;
+    }
+    for option in &changes.options {
+        db.prepare_cached("INSERT OR REPLACE INTO options (id, status, body) VALUES (?1, ?2, ?3)")?
+            .execute([
+                &option.option.id,
+                option.option.status.as_str(),
+                &json(option),
+            ])?;
     }
     if let Some(batch) = &changes.batch {
         db.execute("INSERT INTO batches (body) VALUES (?1)", [json(batch)])?;

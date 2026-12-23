@@ -95,6 +95,16 @@ pub fn start(app: &Arc<App>, stop: &Stop) -> JoinSet<()> {
                 }
             }
         });
+
+        let (this, mut rounds) = every(app.config.offer_poll);
+        jobs.spawn(async move {
+            while rounds.next().await {
+                this.refresh_options().await;
+                if let Err(error) = this.reclaim_ended_options().await {
+                    eprintln!("Ended options not sent home: {error}");
+                }
+            }
+        });
     }
 
     if app.config.backup_dir.is_some() {

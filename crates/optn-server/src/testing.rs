@@ -90,7 +90,8 @@ impl FakeChain {
                         vout: vout as u32,
                         satoshis: output.value as i64,
                         height: *height,
-                        has_token: output.has_token(),
+                        token: output.contents().ok().and_then(|(held, _)| held.token),
+                        has_nft: output.contents().is_err(),
                     });
                 }
             }

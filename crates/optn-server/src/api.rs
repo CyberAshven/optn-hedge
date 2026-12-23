@@ -3,11 +3,12 @@
 
 use crate::app::App;
 use crate::auction::{required_funds, SubmitOrderRequest, MAX_LISTED_BATCHES, MAX_LISTED_ORDERS};
-use crate::chain::all;
+use crate::chain::{all, Utxo};
 use crate::close::MutualCloseRequest;
 use crate::funding::{FundingInputsRequest, FundingSignatureRequest};
 use crate::limits::classify;
 use crate::offers::{SubmitOfferRequest, MAX_LISTED_OFFERS};
+use crate::options::OptionsQuery;
 use crate::orderbook::{CancelRequest, CreateOfferRequest, OfferFilter, TakeRequest};
 use crate::public_json::to_public;
 use crate::records::OrderStatus;
@@ -142,6 +143,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/onchain-offers/{id}/take", post(prepare_take))
         .route("/onchain-offers/{id}/cancel", post(prepare_cancel))
         .route("/onchain-offers/{id}/submit", post(submit_spend))
+        .route("/options", get(options).post(submit_options))
+        .route("/options/{id}", get(option))
+        .route("/options/{id}/submit", post(submit_option_spend))
+        .route("/test-dollars", post(claim_test_dollars))
         .route_layer(from_fn_with_state(app.clone(), needs_chain));
     let api = Router::new()
         .route("/health", get(health))
@@ -254,6 +259,7 @@ async fn health(State(app): Server) -> Reply {
         "chainVerification": has_chain,
         "batchAuction": has_chain,
         "onchainOffers": has_chain,
+        "options": app.has_options(),
         "priceGuard": app.guard.status(app.prices.bch_usd(), app.now_ms()),
         "settlementAutoBroadcast": app.config.settlement_auto_broadcast,
     }))
@@ -456,9 +462,12 @@ async fn mutual_close(
 struct UtxosRequest {
     #[serde(default)]
     addresses: Vec<String>,
+    /// Coins with tokens on them too. Whoever spends one without looking loses the tokens.
+    #[serde(default)]
+    tokens: bool,
 }
 
-/// Coins of a wallet that can pay for something here: those without a token.
+/// Coins of a wallet that can pay for something here: those without a token, unless the caller asks for more.
 async fn utxos(State(app): Server, Body(request): Body<UtxosRequest>) -> Reply {
     let addresses = &request.addresses;
     if !(1..=MAX_ADDRESSES).contains(&addresses.len()) {
@@ -474,14 +483,19 @@ async fn utxos(State(app): Server, Body(request): Body<UtxosRequest>) -> Reply {
     let mut coins = Vec::new();
     for (address, list) in addresses.iter().zip(lists) {
         let list = list.map_err(|error| Refusal(StatusCode::BAD_GATEWAY, error.into()))?;
-        for coin in list.into_iter().filter(|coin| !coin.has_token) {
-            coins.push(json!({
+        let is_asked_for = |coin: &Utxo| coin.is_plain() || (request.tokens && !coin.has_nft);
+        for coin in list.into_iter().filter(is_asked_for) {
+            let mut listed = json!({
                 "address": address,
                 "txid": coin.txid,
                 "vout": coin.vout,
                 "satoshis": coin.satoshis.to_string(),
                 "height": coin.height,
-            }));
+            });
+            if let Some(token) = coin.token {
+                listed["token"] = json!(token);
+            }
+            coins.push(listed);
         }
     }
     ok(json!({"utxos": coins}))
@@ -647,6 +661,40 @@ async fn submit_spend(
 ) -> Reply {
     let signed = &request.signed_transaction_hex;
     ok(json!({"offer": app.submit_offer_spend(&id, signed).await?}))
+}
+
+// -- options ------------------------------------------------------------------
+
+async fn options(State(app): Server, Params(query): Params<OptionsQuery>) -> Reply {
+    ok(json!({"options": app.list_options(&query)}))
+}
+
+async fn option(State(app): Server, Path(id): Path<String>) -> Reply {
+    match app.store.option(&id) {
+        Some(stored) => ok(json!({"option": stored.option})),
+        None => Err(Refusal(StatusCode::NOT_FOUND, "Option not found.".into())),
+    }
+}
+
+async fn submit_options(State(app): Server, Body(request): Body<SubmitOfferRequest>) -> Reply {
+    let options = app.submit_options(request).await?;
+    send(StatusCode::CREATED, json!({"options": options}))
+}
+
+async fn submit_option_spend(
+    State(app): Server,
+    Path(id): Path<String>,
+    Body(request): Body<SubmitSpend>,
+) -> Reply {
+    let signed = &request.signed_transaction_hex;
+    ok(json!({"option": app.submit_option_spend(&id, signed).await?}))
+}
+
+async fn claim_test_dollars(State(app): Server, Body(request): Body<SubmitSpend>) -> Reply {
+    let txid = app
+        .claim_test_dollars(&request.signed_transaction_hex)
+        .await?;
+    ok(json!({"txid": txid}))
 }
 
 // -- events ---------------------------------------------------------------------

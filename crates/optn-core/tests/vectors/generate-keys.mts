@@ -43,28 +43,35 @@ const transaction = {
   ],
 };
 
-const sighash = (inputIndex: number) =>
+// The same transaction with tokens on the coin of input 2.
+const token = { category: hexToBin(`01${'cd'.repeat(31)}`), amount: 40_000n };
+const withToken = sourceOutputs.map((coin, i) => (i === 2 ? { ...coin, token } : coin));
+
+const sighash = (inputIndex: number, coins: typeof sourceOutputs = sourceOutputs, type = 0x41) =>
   hash256(
     generateSigningSerializationBCH(
-      { inputIndex, sourceOutputs, transaction },
-      { coveredBytecode: lock, signingSerializationType: Uint8Array.of(0x41) },
+      { inputIndex, sourceOutputs: coins, transaction },
+      { coveredBytecode: lock, signingSerializationType: Uint8Array.of(type) },
     ),
   );
-const sign = (inputIndex: number) => {
-  const der = secp256k1.signMessageHashDER(secret, sighash(inputIndex)) as Uint8Array;
-  const sig = Uint8Array.from([...der, 0x41]);
-  return Uint8Array.from([sig.length, ...sig, 33, ...pubkey]);
+const sign = (coins: typeof sourceOutputs) => {
+  const unlock = (inputIndex: number) => {
+    const der = secp256k1.signMessageHashDER(secret, sighash(inputIndex, coins)) as Uint8Array;
+    const sig = Uint8Array.from([...der, 0x41]);
+    return Uint8Array.from([sig.length, ...sig, 33, ...pubkey]);
+  };
+  const signed = {
+    ...transaction,
+    inputs: transaction.inputs.map((input, i) => (i === 1 ? input : { ...input, unlockingBytecode: unlock(i) })),
+  };
+  // Inputs 0 and 2 must verify in the BCH VM (input 1 is a stand-in for the other side).
+  const vm = createVirtualMachineBCH2023();
+  for (const inputIndex of [0, 2]) {
+    const result = vm.stateSuccess(vm.evaluate({ inputIndex, sourceOutputs: coins, transaction: signed }));
+    if (result !== true) throw new Error(`input ${inputIndex} does not verify: ${result}`);
+  }
+  return binToHex(encodeTransaction(signed));
 };
-const signed = {
-  ...transaction,
-  inputs: transaction.inputs.map((input, i) => (i === 1 ? input : { ...input, unlockingBytecode: sign(i) })),
-};
-// Inputs 0 and 2 must verify in the BCH VM (input 1 is a stand-in for the other side).
-const vm = createVirtualMachineBCH2023();
-for (const inputIndex of [0, 2]) {
-  const result = vm.stateSuccess(vm.evaluate({ inputIndex, sourceOutputs, transaction: signed }));
-  if (result !== true) throw new Error(`input ${inputIndex} does not verify: ${result}`);
-}
 
 const fundingArgs = {
   contractAddress: 'bchtest:pvfgn990khpq50qf2zky779d6psx7szm4njt6pew22amta975wptk8uu7ayd5',
@@ -84,7 +91,14 @@ const vectors = {
   inputValues: sourceOutputs.map((o) => o.valueSatoshis.toString()),
   sighashInput0Hex: binToHex(sighash(0)),
   sighashInput2Hex: binToHex(sighash(2)),
-  signedTxHex: binToHex(encodeTransaction(signed)),
+  signedTxHex: sign(sourceOutputs),
+  tokenOnInput2: {
+    category: binToHex(token.category),
+    amount: token.amount.toString(),
+    sighashHex: binToHex(sighash(2, withToken)),
+    sighashUtxosHex: binToHex(sighash(2, withToken, 0x61)),
+    signedTxHex: sign(withToken),
+  },
   funding: { ...fundingArgs, digestHex: binToHex(fundingInputsSigningDigest(fundingArgs)) },
 };
 fs.writeFileSync(new URL('./keys.json', import.meta.url), `${JSON.stringify(vectors, null, 2)}\n`);

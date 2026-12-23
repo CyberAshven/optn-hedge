@@ -5,7 +5,7 @@ use crate::http::tls_provider;
 use optn_core::crypto::sha256;
 use optn_core::funding::is_p2pkh;
 use optn_core::offer::Coin;
-use optn_core::tx::{parse_outpoint, Transaction};
+use optn_core::tx::{parse_outpoint, TokenAmount, Transaction};
 use optn_core::{bail, Error, Result};
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
@@ -27,12 +27,18 @@ pub struct Utxo {
     pub satoshis: i64,
     /// 0 or below while in no block.
     pub height: i64,
-    pub has_token: bool,
+    pub token: Option<TokenAmount>,
+    pub has_nft: bool,
 }
 
 impl Utxo {
     pub fn outpoint(&self) -> String {
         format!("{}:{}", self.txid, self.vout)
+    }
+
+    /// Nothing on it but satoshis.
+    pub fn is_plain(&self) -> bool {
+        self.token.is_none() && !self.has_nft
     }
 }
 
@@ -290,7 +296,14 @@ struct Unspent {
     tx_pos: u32,
     value: i64,
     height: i64,
-    token_data: Option<Value>,
+    token_data: Option<TokenData>,
+}
+
+#[derive(Deserialize)]
+struct TokenData {
+    #[serde(flatten)]
+    held: TokenAmount,
+    nft: Option<Value>,
 }
 
 /// Electrum names a script by its reversed SHA-256.
@@ -405,12 +418,20 @@ impl Electrum {
                 json!([script_hash(locking_bytecode), "include_tokens"]),
             )
             .await?;
-        let coins = coins.into_iter().map(|coin| Utxo {
-            txid: coin.tx_hash,
-            vout: coin.tx_pos,
-            satoshis: coin.value,
-            height: coin.height,
-            has_token: coin.token_data.is_some_and(|data| !data.is_null()),
+        let coins = coins.into_iter().map(|coin| {
+            let (token, nft) = match coin.token_data {
+                Some(TokenData { held, nft }) => (Some(held), nft),
+                None => (None, None),
+            };
+            Utxo {
+                txid: coin.tx_hash,
+                vout: coin.tx_pos,
+                satoshis: coin.value,
+                height: coin.height,
+                // An NFT alone comes with an amount of 0.
+                token: token.filter(|token| token.amount > 0),
+                has_nft: nft.is_some(),
+            }
         });
         Ok(coins.collect())
     }

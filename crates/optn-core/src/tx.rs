@@ -253,6 +253,12 @@ fn write_output(out: &mut Vec<u8>, output: &TxOutput) {
     write_var_bytes(out, &output.locking_field);
 }
 
+/// Whether the coin has this locking script, with or without tokens on it.
+fn is_locked_with(coin: Option<&TxOutput>, locking_bytecode: &[u8]) -> bool {
+    let contents = coin.and_then(|coin| coin.contents().ok());
+    contents.is_some_and(|(_, locking)| locking == locking_bytecode)
+}
+
 impl Transaction {
     pub fn decode(bytes: &[u8]) -> Result<Transaction> {
         let mut r = Reader {
@@ -364,9 +370,8 @@ impl Transaction {
         if sources.len() != self.inputs.len() {
             bail!("transaction: the coins do not match the inputs");
         }
-        if source.has_token() {
-            bail!("coins with tokens are not signed here");
-        }
+        let (_, locking) = source.contents()?;
+        let token_prefix = &source.locking_field[..source.locking_field.len() - locking.len()];
         let (mut prevouts, mut sequences) = (Vec::new(), Vec::new());
         for other in &self.inputs {
             write_outpoint(&mut prevouts, other);
@@ -383,6 +388,7 @@ impl Transaction {
         }
         preimage.extend_from_slice(&hash256(&sequences));
         write_outpoint(&mut preimage, input);
+        preimage.extend_from_slice(token_prefix);
         write_var_bytes(&mut preimage, covered);
         preimage.extend_from_slice(&source.value.to_le_bytes());
         preimage.extend_from_slice(&input.sequence.to_le_bytes());
@@ -404,7 +410,7 @@ impl Transaction {
         sources: &[TxOutput],
     ) -> Result<()> {
         let covered = key.p2pkh_locking_bytecode();
-        if sources.get(input_index).map(|coin| &coin.locking_field) != Some(&covered) {
+        if !is_locked_with(sources.get(input_index), &covered) {
             bail!("input {input_index} is not locked to this key");
         }
         let digest = self.sighash(input_index, &covered, sources, SIGHASH_ALL_FORKID)?;
@@ -435,7 +441,7 @@ impl Transaction {
             .try_into()
             .map_err(|_| invalid("is not signed by a compressed key"))?;
         let locking = p2pkh_locking_bytecode(&hash160(&public_key));
-        if sources.get(input_index).map(|coin| &coin.locking_field) != Some(&locking) {
+        if !is_locked_with(sources.get(input_index), &locking) {
             return Err(invalid("is signed by a key that does not own the coin"));
         }
         let (sighash_type, signature) = signature
