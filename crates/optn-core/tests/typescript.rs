@@ -3,9 +3,7 @@
 //!
 //! `vectors/typescript.json` comes from the TypeScript server that this core replaced,
 //! `vectors/anyhedge.json` from the library itself. Both were written by scripts next to
-//! that server and stay as they are: neither the library nor the contract changes. The
-//! page still computes some of it in TypeScript; `packages/shared` tests that against
-//! the same two files.
+//! that server and stay as they are: neither the library nor the contract changes.
 
 use optn_core::address::{address_to_locking_bytecode, locking_bytecode_to_address, Network};
 use optn_core::anyhedge::{

@@ -1,4 +1,4 @@
-import { DEFAULT_ORACLE_RELAY_URL } from '@optn-hedge/shared';
+import { DEFAULT_ORACLE_RELAY_URL } from './catalog.js';
 
 export type OracleServerMode = 'relay' | 'signer';
 

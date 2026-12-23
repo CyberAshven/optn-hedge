@@ -1,16 +1,19 @@
 import { useEffect, useState, type JSX } from 'react';
 import QRCode from 'qrcode';
-import { expectedContractOutputSatoshis, type MatchedContract } from '@optn-hedge/shared';
 import { api } from '../api';
 import { FeeBreakdown } from '../components/FeeBreakdown';
+import { useCore } from '../core/useCore';
+import type { MatchedContract } from '../types';
 import {
+  acceptClose,
   commitFundingInputs,
   loadOrderRecords,
-  mySide,
+  myOrder,
+  planClose,
+  proposeClose,
   signFunding,
-  signMutualClose,
   walletSideForContract,
-} from '../wallet/walletActions';
+} from '../wallet/orderActions';
 import type { WalletStatus, WizardConnectWallet } from '../wallet/wizardConnect';
 
 interface ContractsPageProps {
@@ -38,9 +41,9 @@ function WalletFunding({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const mine = mySide(contract, loadOrderRecords());
-  if (!mine) return null;
-  const { side, record } = mine;
+  const record = myOrder(contract, loadOrderRecords());
+  if (!record) return null;
+  const { side } = record;
   const other = side === 'short' ? 'long' : 'short';
   const session = contract.fundingSession;
   const connected = walletStatus.state === 'connected' && wallet !== null;
@@ -78,7 +81,7 @@ function WalletFunding({
         type="button"
         className="btn btn-primary btn-sm"
         disabled={busy}
-        onClick={() => void run(() => commitFundingInputs(wallet!, contract, side, record))}
+        onClick={() => void run(() => commitFundingInputs(wallet!, contract, record))}
       >
         Step 1: commit my coins
       </button>
@@ -96,7 +99,7 @@ function WalletFunding({
         type="button"
         className="btn btn-primary btn-sm"
         disabled={busy}
-        onClick={() => void run(() => signFunding(wallet!, contract, side, record))}
+        onClick={() => void run(() => signFunding(wallet!, contract, record))}
       >
         Step 2: sign the funding transaction
       </button>
@@ -125,8 +128,7 @@ function WalletFunding({
   );
 }
 
-const satsToBch = (sats: string | undefined): string =>
-  sats === undefined ? '—' : `${(Number(sats) / 1e8).toFixed(8)} BCH`;
+const satsToBch = (sats: string): string => `${(Number(sats) / 1e8).toFixed(8)} BCH`;
 
 function MutualClose({
   contract,
@@ -143,12 +145,13 @@ function MutualClose({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { core, problem } = useCore();
   const close = contract.mutualClose;
   const live = contract.status === 'funded' || contract.status === 'settlement_ready';
   if (!live && close?.status !== 'broadcast') return null;
 
   const connected = walletStatus.state === 'connected' && wallet !== null;
-  const mine = connected ? walletSideForContract(wallet!, contract) : null;
+  const side = connected ? walletSideForContract(wallet!, contract) : null;
   const open = close?.status === 'collecting_signatures' && close.expiresAtMs > Date.now() ? close : undefined;
   const priceScale = Number(contract.startPrice) > 0 ? contract.humanStartPrice / Number(contract.startPrice) : 0;
   const humanPrice = (raw?: string) =>
@@ -179,16 +182,19 @@ function MutualClose({
         Connect the wallet that holds this contract&apos;s key
       </button>
     );
-  } else if (!mine) {
+  } else if (!side) {
     body = <div className="alert alert-info">This wallet is not a party to this contract.</div>;
+  } else if (!core) {
+    body = <div className={`alert alert-${problem ? 'error' : 'info'}`}>{problem ?? 'Loading.'}</div>;
   } else if (open) {
-    const signedByMe = mine.side === 'short' ? open.shortSigned : open.longSigned;
+    const signedByMe = side === 'short' ? open.shortSigned : open.longSigned;
+    const plan = planClose(core, contract, side, open);
     body = (
       <>
         <div className="alert alert-info">
-          {open.proposedBy === mine.side ? 'You proposed' : `The ${open.proposedBy} side proposed`}{' '}
+          {open.proposedBy === side ? 'You proposed' : `The ${open.proposedBy} side proposed`}{' '}
           {open.kind === 'refund' ? 'a refund' : `an early close${humanPrice(open.settlementPrice)}`}: short receives{' '}
-          {satsToBch(open.shortPayoutSatoshis)}, long receives {satsToBch(open.longPayoutSatoshis)}. Open until{' '}
+          {satsToBch(plan.payouts.short)}, long receives {satsToBch(plan.payouts.long)}. Open until{' '}
           {new Date(open.expiresAtMs).toLocaleTimeString()}.
         </div>
         {signedByMe ? (
@@ -198,7 +204,7 @@ function MutualClose({
             type="button"
             className="btn btn-primary btn-sm"
             disabled={busy}
-            onClick={() => void run(() => signMutualClose(wallet!, contract))}
+            onClick={() => void run(() => acceptClose(wallet!, contract, side, plan))}
           >
             Sign and close now
           </button>
@@ -213,7 +219,7 @@ function MutualClose({
           type="button"
           className="btn btn-primary btn-sm"
           disabled={busy}
-          onClick={() => void run(() => signMutualClose(wallet!, contract, { kind: 'early_maturation' }))}
+          onClick={() => void run(() => proposeClose(wallet!, contract, side, 'early_maturation'))}
         >
           Propose early close at the current price
         </button>
@@ -221,7 +227,7 @@ function MutualClose({
           type="button"
           className="btn btn-sm"
           disabled={busy}
-          onClick={() => void run(() => signMutualClose(wallet!, contract, { kind: 'refund' }))}
+          onClick={() => void run(() => proposeClose(wallet!, contract, side, 'refund'))}
         >
           Propose refund
         </button>
@@ -231,7 +237,7 @@ function MutualClose({
 
   return (
     <div className="card-subtle" style={{ marginTop: 16 }}>
-      <h4 style={{ margin: '0 0 6px' }}>Close early{mine ? ` (${mine.side} side)` : ''}</h4>
+      <h4 style={{ margin: '0 0 6px' }}>Close early{side ? ` (${side} side)` : ''}</h4>
       <p style={{ color: 'var(--text-muted)', fontSize: '0.84rem', marginTop: 0 }}>
         Both sides can agree to end the contract before maturity. One side proposes and signs, the other signs the
         same transaction, and it pays out immediately to both payout addresses.
@@ -292,11 +298,7 @@ export function ContractsPage({
     setError(null);
     setMsg(null);
     try {
-      const res = await api.registerFunding(selected.contractAddress, {
-        fundingTxId: txIdInput.trim(),
-        fundingOutputIndex: 0,
-        fundingSatoshis: expectedContractOutputSatoshis(selected).toString(),
-      });
+      const res = await api.registerFunding(selected.contractAddress, { fundingTxId: txIdInput.trim() });
       onContractUpdated(res.contract);
       setMsg('Funding confirmed on-chain. The settlement watcher is now tracking this contract.');
     } catch (err) {

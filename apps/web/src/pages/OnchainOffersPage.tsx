@@ -1,24 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  maxOfferWindowSeconds,
-  offerShapeForSeries,
-  parseSeriesId,
-  type ContractSide,
-  type OnchainOffer,
-  type PriceGuardStatusDto,
-} from '@optn-hedge/shared';
 import { api, type OracleWithTick } from '../api';
+import type { OfferForm } from '../core/core';
+import { useCore } from '../core/useCore';
 import { PRODUCTS, TENORS, formatBch, formatPremium } from '../products';
-import {
-  cancelOnchainOffer,
-  offerFunds,
-  offerOwner,
-  oracleOfSeries,
-  postOnchainOffer,
-  takeFunds,
-  takeOnchainOffer,
-  type OfferForm,
-} from '../wallet/offerActions';
+import type { ContractSide, OnchainOffer, PriceGuardStatusDto } from '../types';
+import { cancelOnchainOffer, postOnchainOffer, takeOnchainOffer } from '../wallet/offerActions';
+import { nowSeconds } from '../wallet/sign';
 import type { WalletStatus, WizardConnectWallet } from '../wallet/wizardConnect';
 
 interface OnchainOffersPageProps {
@@ -91,8 +78,9 @@ export function OnchainOffersPage({ oracles, wallet, walletStatus, onOpenWallet 
   const price = tick?.priceValue ?? null;
   const seriesId = `USD-${product}-${tenor}`;
   const productInfo = PRODUCTS.find((p) => p.id === product)!;
-  const shape = offerShapeForSeries(parseSeriesId(seriesId), oracleOfSeries(seriesId));
-  const maxHours = Math.floor(maxOfferWindowSeconds(shape, side) / HOUR);
+  const { core, problem } = useCore();
+  const limits = useMemo(() => core?.('offerLimits', { seriesId }), [core, seriesId]);
+  const maxHours = limits && Math.floor(limits.maxWindowSeconds[side] / HOUR);
   const connected = walletStatus.state === 'connected' && wallet !== null;
 
   const refresh = useCallback(async () => {
@@ -118,7 +106,7 @@ export function OnchainOffersPage({ oracles, wallet, walletStatus, onOpenWallet 
   }, [refresh]);
 
   useEffect(() => {
-    setHours((current) => Math.min(current, maxHours));
+    if (maxHours !== undefined) setHours((current) => Math.min(current, maxHours));
   }, [maxHours]);
 
   const form: OfferForm = {
@@ -130,11 +118,12 @@ export function OnchainOffersPage({ oracles, wallet, walletStatus, onOpenWallet 
     priceRangeBps: Math.round(priceRange * 100),
     validForSeconds: hours * HOUR,
   };
+  const now = nowSeconds();
   let locked: bigint | null = null;
-  let formError: string | null = null;
-  if (price !== null) {
+  let formError = problem;
+  if (core && price !== null) {
     try {
-      locked = offerFunds(form, price);
+      locked = BigInt(core('offerFunds', { form, price, now }));
     } catch (err) {
       formError = err instanceof Error ? err.message : String(err);
     }
@@ -162,11 +151,12 @@ export function OnchainOffersPage({ oracles, wallet, walletStatus, onOpenWallet 
           ? b.terms.limitPremiumBps - a.terms.limitPremiumBps || a.seq - b.seq
           : a.terms.limitPremiumBps - b.terms.limitPremiumBps || a.seq - b.seq,
       );
-  const addresses = useMemo(() => (connected ? wallet.addresses() : []), [connected, wallet]);
-  const mine = [...offers, ...closed]
-    .filter((offer) => offerOwner(addresses, offer))
-    .sort((a, b) => b.createdAtMs - a.createdAtMs);
-  const now = Math.floor(Date.now() / 1000);
+  const keys = useMemo(
+    () => (connected ? wallet.addresses().map(({ publicKeyHex }) => publicKeyHex) : []),
+    [connected, wallet],
+  );
+  const isOwn = ({ terms }: OnchainOffer) => keys.includes(terms.ownerPubkey);
+  const mine = [...offers, ...closed].filter(isOwn).sort((a, b) => b.createdAtMs - a.createdAtMs);
 
   if (unavailable) {
     return (
@@ -181,7 +171,7 @@ export function OnchainOffersPage({ oracles, wallet, walletStatus, onOpenWallet 
     const { terms } = offer;
     const wanted = Math.min(takeLots[offer.id] ?? terms.lots, terms.lots);
     const sizeOk = wanted === terms.lots || wanted >= terms.minFillLots;
-    const own = offerOwner(addresses, offer) !== undefined;
+    const own = isOwn(offer);
     return (
       <div key={offer.id} className="card-subtle" style={{ marginTop: 8 }}>
         <div className="mono" style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
@@ -193,7 +183,7 @@ export function OnchainOffersPage({ oracles, wallet, walletStatus, onOpenWallet 
           Start price {(terms.minStartPrice / 100).toFixed(2)} to {(terms.maxStartPrice / 100).toFixed(2)} USD
           {terms.minFillLots > 1 ? `, at least ${terms.minFillLots} lots` : ''}
         </div>
-        {connected && !own && tick !== null && price !== null && (
+        {core && connected && !own && tick !== null && price !== null && (
           <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 6, flexWrap: 'wrap' }}>
             <input
               aria-label="Lots to take"
@@ -221,7 +211,7 @@ export function OnchainOffersPage({ oracles, wallet, walletStatus, onOpenWallet 
               Take the {terms.side === 'short' ? 'long' : 'short'} side
             </button>
             <span className="mono" style={{ fontSize: '0.8rem' }}>
-              up to {formatBch(takeFunds(offer, price, wanted))}
+              up to {formatBch(BigInt(core('takeFunds', { terms, price, lots: wanted })))}
             </span>
           </div>
         )}
@@ -365,7 +355,7 @@ export function OnchainOffersPage({ oracles, wallet, walletStatus, onOpenWallet 
           <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', margin: '4px 0 0' }}>
             Your offer can be filled at any price in the range that the oracle signs while the offer is open, also after
             the market moved on. So a narrow range and a short time protect you.
-            {side === 'long' || shape.highLiquidationBps <= 20_000
+            {side === 'long' || (limits && limits.highLiquidationBps <= 20_000)
               ? ' If the price passes through your range and then reaches the liquidation price, a fill can cost you the whole collateral at once.'
               : ''}{' '}
             Coins a fill does not need come back to your address.

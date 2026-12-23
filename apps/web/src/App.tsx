@@ -4,7 +4,7 @@ import type {
   MatchedContract,
   OraclePriceTick,
   OracleRelayStatusDto,
-} from '@optn-hedge/shared';
+} from './types';
 import { api, type OracleWithTick } from './api';
 import { Navbar, type UserIdentity } from './components/Navbar';
 import { WalletModal } from './components/WalletModal';

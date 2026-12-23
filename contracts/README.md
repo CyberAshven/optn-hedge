@@ -6,7 +6,7 @@ The CashScript sources of what OPTN Hedge puts on the chain, and what they compi
 - `option.cash`: an option without an oracle.
 - `faucet.cash`: gives out test dollars on chipnet.
 
-`npm run build` compiles them with the pinned `cashc` and writes the artifacts and the bytecode that `packages/shared` and `crates/optn-core` use. `npm run check` recompiles and fails when the committed output differs.
+`npm run build` compiles them with the pinned `cashc` and writes the artifacts and the bytecode that `crates/optn-core` uses. `npm run check` recompiles and fails when the committed output differs.
 
 The compiler lives in this folder with its own lockfile because it needs a newer libauth than the app. It is not used at runtime.
 
@@ -20,7 +20,7 @@ None of these covenants has had an outside audit.
 
 ## The offer
 
-The tests are in `packages/shared/src/__tests__/offerCovenant.test.ts` (every spending path in the BCH 2026 VM, one unit on both sides of each limit) and `packages/shared/src/__tests__/vectors.test.ts` (300 random contracts of the vendored AnyHedge library). `crates/optn-core` is held to the same files.
+The tests are in `apps/web/src/core/offers.test.ts`: every way to spend an offer in the BCH 2026 VM, each check with a transaction that breaks only that one, and one unit on both sides of each limit. `crates/optn-core/examples/offer_cases.rs` builds the transactions, with the code the server runs. `crates/optn-core/tests` holds that code to 300 random contracts of the vendored AnyHedge library.
 
 The offer was also run on chipnet on 2026-12-22 against real nodes: two offers matched with a partial fill ([4e517473…](https://chipnet.imaginary.cash/tx/4e5174731e9ee98ad654ea883c37931ce04529bd38a468acf244eeb100c3eab1)), a take by the market maker, a partial take of a long offer, a cancel, a refund of an expired offer that needed no signature ([50ee9bde…](https://chipnet.imaginary.cash/tx/50ee9bde81ce4848e6964a53137161ac1715f0a9e72c3fb1898dc3a4da1e6012)), and a contract opened by the covenant that then settled at maturity ([90df3995…](https://chipnet.imaginary.cash/tx/90df3995fdc7cc233c989395616f07d9218682be5f32e210c1123ff60d51f72d)).
 

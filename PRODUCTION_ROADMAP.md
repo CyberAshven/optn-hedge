@@ -42,7 +42,7 @@ optn-hedge/
 │   ├── optn-wasm/                    # optn-core for the page, as WebAssembly
 │   └── optn-server/                  # API, order books, Electrum client, funding, settlement, database
 ├── apps/oracle/                      # Oracle relay and signer (TypeScript, to be ported)
-├── apps/web/                         # React/Vite frontend (options use optn-core as WebAssembly; the rest of its contract math follows)
+├── apps/web/                         # React/Vite frontend; its contract math is optn-core as WebAssembly
 ├── vendor/                           # Vendored AnyHedge v0.12 & PriceOracle references/test vectors
 └── docs/archive/                     # Whitepaper PDF, Numerical Analysis Audit PDF
 ```

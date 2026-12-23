@@ -1,29 +1,27 @@
 import type {
   BatchRecord,
-  SeriesOrder,
-  SeriesSummaryDto,
-  SubmitFundingInputsRequest,
-  SubmitFundingSignatureRequest,
-  MutualCloseKind,
-  OnchainOffer,
-  OnchainOfferStatus,
-  PreparedOfferSpend,
-  PriceGuardStatusDto,
-  TakeOnchainOfferRequest,
-  SubmitMutualCloseRequest,
-  SubmitOrderRequest,
   CreateOfferRequest,
   EnrichedP2POffer,
   FeeConfigSummaryDto,
   MatchedContract,
+  MutualCloseKind,
+  NewOrder,
+  OnchainOffer,
+  OnchainOfferStatus,
   OracleCatalogEntry,
   OraclePriceTick,
   OracleRelayStatusDto,
-  RegisterFundingRequest,
+  PriceGuardStatusDto,
+  SeriesOrder,
+  SeriesSummaryDto,
   SimulationRequest,
   SimulationResponse,
+  SubmitFundingInputsRequest,
+  SubmitFundingSignatureRequest,
+  SubmitMutualCloseRequest,
   TakeOfferRequest,
-} from '@optn-hedge/shared';
+  TakeOnchainOfferRequest,
+} from './types';
 import type { Assets, Holding, OptionTerms } from './core/core';
 
 export type OracleWithTick = OracleCatalogEntry & {
@@ -33,15 +31,6 @@ export type OracleWithTick = OracleCatalogEntry & {
   /** Latest maturity (unix seconds) that can still settle against this oracle. */
   latestSafeMaturityTimestamp: number;
 };
-
-export interface MutualClosePreview {
-  kind: MutualCloseKind;
-  settlementPrice?: string;
-  shortPayoutSatoshis: string;
-  longPayoutSatoshis: string;
-  unsignedTransactionHex: string;
-  walletConnectRequests: { short: string; long: string };
-}
 
 /** An option in the server's book. */
 export interface OptionRecord {
@@ -118,7 +107,8 @@ export const api = {
       { method: 'POST', body: JSON.stringify(body) },
     ),
   getContracts: () => jsonFetch<{ contracts: MatchedContract[] }>('/api/v1/contracts'),
-  registerFunding: (contractAddress: string, body: RegisterFundingRequest) =>
+  /** Without a `fundingTxId` the server searches the contract's address. */
+  registerFunding: (contractAddress: string, body: { fundingTxId: string }) =>
     jsonFetch<{ contract: MatchedContract }>(
       `/api/v1/contracts/${encodeURIComponent(contractAddress)}/funding`,
       { method: 'POST', body: JSON.stringify(body) },
@@ -143,13 +133,9 @@ export const api = {
   submitOnchainOffer: (body: { transactionHex: string } | { txid: string }) =>
     jsonFetch<{ offer: OnchainOffer }>('/api/v1/onchain-offers', { method: 'POST', body: JSON.stringify(body) }),
   prepareOnchainTake: (id: string, body: TakeOnchainOfferRequest) =>
-    jsonFetch<{ prepared: PreparedOfferSpend }>(`/api/v1/onchain-offers/${encodeURIComponent(id)}/take`, {
+    jsonFetch<{ prepared: { unsignedTransactionHex: string } }>(`/api/v1/onchain-offers/${encodeURIComponent(id)}/take`, {
       method: 'POST',
       body: JSON.stringify(body),
-    }),
-  prepareOnchainCancel: (id: string) =>
-    jsonFetch<{ prepared: PreparedOfferSpend }>(`/api/v1/onchain-offers/${encodeURIComponent(id)}/cancel`, {
-      method: 'POST',
     }),
   submitOnchainSpend: (id: string, signedTransactionHex: string) =>
     jsonFetch<{ offer: OnchainOffer }>(`/api/v1/onchain-offers/${encodeURIComponent(id)}/submit`, {
@@ -165,7 +151,7 @@ export const api = {
     jsonFetch<{ batches: BatchRecord[] }>(
       `/api/v1/batches?limit=${limit}${seriesId ? `&seriesId=${encodeURIComponent(seriesId)}` : ''}`,
     ),
-  submitOrder: (body: SubmitOrderRequest) =>
+  submitOrder: (body: NewOrder & { signature: string }) =>
     jsonFetch<{ order: SeriesOrder }>('/api/v1/orders', { method: 'POST', body: JSON.stringify(body) }),
   getOrder: (id: string) => jsonFetch<{ order: SeriesOrder }>(`/api/v1/orders/${encodeURIComponent(id)}`),
   cancelOrder: (id: string, signature: string) =>
@@ -205,11 +191,6 @@ export const api = {
     jsonFetch<{ contract: MatchedContract }>(
       `/api/v1/contracts/${encodeURIComponent(contractAddress)}/funding/signature`,
       { method: 'POST', body: JSON.stringify(body) },
-    ),
-  mutualClosePreview: (contractAddress: string, kind: MutualCloseKind, settlementPrice?: string) =>
-    jsonFetch<{ preview: MutualClosePreview }>(
-      `/api/v1/contracts/${encodeURIComponent(contractAddress)}/mutual-close/preview?kind=${kind}` +
-        (settlementPrice ? `&settlementPrice=${encodeURIComponent(settlementPrice)}` : ''),
     ),
   submitMutualClose: (contractAddress: string, body: SubmitMutualCloseRequest) =>
     jsonFetch<{ contract: MatchedContract }>(

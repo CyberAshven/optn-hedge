@@ -5,7 +5,7 @@ import cors from 'cors';
 import express, { type Request, type Response } from 'express';
 import { hexToBin } from '@bitauth/libauth';
 import { OracleData } from '@generalprotocols/price-oracle';
-import { ORACLE_CATALOG, USD_ORACLE_PUBLIC_KEY } from '@optn-hedge/shared';
+import { PUBLIC_ORACLES } from './catalog.js';
 import {
   loadOracleServerConfig,
   type OracleServerConfig,
@@ -68,7 +68,7 @@ export function buildBasketSources(config: OracleServerConfig): BasketSources {
     observations.push(
       makePriceOracleFetcher({
         relayUrl: config.upstreamRelayUrl,
-        publicKey: USD_ORACLE_PUBLIC_KEY,
+        publicKey: PUBLIC_ORACLES.USD,
         attestationScaling: 100,
         source: 'gp-oracle-usd',
       }),
@@ -294,7 +294,7 @@ export async function createOptnOracleApp(
     if (config.upstreamRelayUrl) {
       try {
         await Promise.allSettled(
-          ORACLE_CATALOG.map((entry) => syncUpstreamKey(entry.publicKey)),
+          Object.values(PUBLIC_ORACLES).map(syncUpstreamKey),
         );
         lastUpstreamSyncMs = Date.now();
         await persistRelayCache();
@@ -351,14 +351,9 @@ export async function createOptnOracleApp(
       });
     }
 
-    for (const entry of ORACLE_CATALOG) {
-      const msgs = relayCache.get(entry.publicKey.toLowerCase()) ?? [];
-      oracles.push({
-        publicKey: entry.publicKey,
-        source: 'mirrored',
-        unitCode: entry.unitCode,
-        latestMessage: msgs[0] ?? null,
-      });
+    for (const [unitCode, publicKey] of Object.entries(PUBLIC_ORACLES)) {
+      const [latestMessage = null] = relayCache.get(publicKey) ?? [];
+      oracles.push({ publicKey, source: 'mirrored', unitCode, latestMessage });
     }
 
     res.json({

@@ -399,6 +399,15 @@ impl Matched {
 // ---------------------------------------------------------------------------
 // Early close
 
+/// The price of `tick`, for closing a contract that settles on this oracle.
+pub fn signed_price(oracle_public_key: &str, tick: &Tick, now: i64) -> Result<i64> {
+    let mut oracles = public_oracles().into_iter();
+    let Some(oracle) = oracles.find(|oracle| oracle.public_key == oracle_public_key) else {
+        bail!("This page does not know the oracle of the contract.");
+    };
+    Ok(tick.check(&oracle, now)?.price)
+}
+
 /// What closing `contract` early pays each side, and the transaction for the
 /// wallet of `side`.
 pub fn close_contract(

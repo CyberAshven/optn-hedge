@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { BatchRecord, ContractSide, SeriesOrder, SeriesSummaryDto } from '@optn-hedge/shared';
+import type { BatchRecord, ContractSide, SeriesOrder, SeriesSummaryDto } from '../types';
 import { api } from '../api';
 import { PRODUCTS, TENORS, formatBch, formatPremium } from '../products';
 import {
@@ -7,7 +7,7 @@ import {
   loadOrderRecords,
   placeOrder,
   type LocalOrderRecord,
-} from '../wallet/walletActions';
+} from '../wallet/orderActions';
 import type { WalletStatus, WizardConnectWallet } from '../wallet/wizardConnect';
 
 interface AuctionPageProps {

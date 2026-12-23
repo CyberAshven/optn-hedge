@@ -249,6 +249,27 @@ mod tests {
     }
 
     #[test]
+    fn the_fee_grows_with_the_duration() {
+        // One bitcoin on each side at $400.
+        for (duration_seconds, fee) in [
+            (7_200, 36_405),
+            (86_400, 110_000),
+            (604_800, 261_494),
+            (2_592_000, 499_703),
+            (15_552_000, 1_109_147),
+        ] {
+            let basis = FeeBasis {
+                nominal_units: 40_000.0,
+                start_price: 40_000,
+                long_input: SATS_PER_BCH,
+                collateral: 2 * SATS_PER_BCH,
+                duration_seconds,
+            };
+            assert_eq!(scheduled_fee(&basis, 1.0), fee);
+        }
+    }
+
+    #[test]
     fn caps_hold_and_settings_are_read_strictly() {
         let basis = FeeBasis {
             nominal_units: 100_000.0,

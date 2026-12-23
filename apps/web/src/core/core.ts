@@ -1,6 +1,17 @@
+import type {
+  ContractSide,
+  MatchedContract,
+  MutualCloseKind,
+  NewOrder,
+  OfferTerms,
+  OnchainOffer,
+  OraclePriceTick,
+} from '../types';
+
 /**
- * The Rust core (`crates/optn-wasm`) in the browser: it builds every transaction of an option from the terms this page
- * shows, so what the wallet signs never depends on what a server says. `npm run build:core` makes `optn.wasm`.
+ * The Rust core (`crates/optn-wasm`) in the browser. It builds what the wallet signs from the terms this page shows.
+ * Where a server has to build it, because only the server knows a part, the core checks it first. So no server can
+ * make a wallet sign something else. `npm run build:core` makes `optn.wasm`.
  */
 
 export type Network = 'mainnet' | 'chipnet';
@@ -59,6 +70,34 @@ export interface Draft {
   minerFee: string;
 }
 
+/** What a trader asks for in a new offer on the chain. */
+export interface OfferForm {
+  seriesId: string;
+  side: ContractSide;
+  lots: number;
+  minFillLots: number;
+  limitPremiumBps: number;
+  priceRangeBps: number;
+  validForSeconds: number;
+}
+
+/** A price as the server shows it. The core checks that the oracle signed it, and when. */
+type Tick = Pick<OraclePriceTick, 'rawMessageHex' | 'signatureHex' | 'priceValue'>;
+
+/** A contract the auction made, and the order of this wallet it came from. */
+interface Matched {
+  contract: MatchedContract;
+  seriesId: string;
+  side: ContractSide;
+  lots: number;
+  limitPremiumBps: number;
+  /** Those of the order that are still there, the one of its key first. */
+  coins: OwnedCoin[];
+  changeAddress: string;
+  tick: Tick;
+  now: number;
+}
+
 interface Methods {
   dollarTokens: [{ network: Network }, DollarToken[]];
   /** Where the test dollars wait, and how many one claim gives. */
@@ -88,6 +127,44 @@ interface Methods {
     Draft,
   ];
   reclaimOption: [{ terms: OptionTerms; holder?: string; coin: Holding }, Draft];
+  /** BCH coins that hold `satoshis` together, the largest first. */
+  chooseCoins: [{ wallet: OwnedCoin[]; satoshis: string }, OwnedCoin[]];
+  offerLimits: [
+    { seriesId: string },
+    { highLiquidationBps: number; maxWindowSeconds: Record<ContractSide, number> },
+  ];
+  /** The satoshis a new offer locks. */
+  offerFunds: [{ form: OfferForm; price: number; now: number }, string];
+  postOffer: [{ form: OfferForm; tick: Tick; wallet: OwnedCoin[]; now: number }, Draft];
+  /** The most a take costs near `price`. */
+  takeFunds: [{ terms: OfferTerms; price: number; lots: number }, string];
+  /** Checks the take a server prepared. */
+  takeOffer: [
+    {
+      offer: OnchainOffer;
+      lots: number;
+      coins: OwnedCoin[];
+      changeAddress: string;
+      transactionHex: string;
+      tick: Tick;
+      now: number;
+    },
+    Draft & { contractAddress: string },
+  ];
+  cancelOffer: [{ offer: OnchainOffer }, Draft];
+  /** Proofs are transactions that cannot be mined. They sign an order, its end, or the coins for a contract. */
+  proveOrder: [{ order: NewOrder; coins: OwnedCoin[] }, Draft];
+  proveCancel: [{ orderId: string; coins: OwnedCoin[] }, Draft];
+  commitCoins: [Matched, Draft];
+  /** Checks the transaction with which a server lets both sides fund a contract. */
+  fundContract: [Matched, Draft];
+  /** The price of `tick`, if the oracle signed it a short time ago. */
+  signedPrice: [{ oraclePublicKey: string; tick: Tick; now: number }, number];
+  /** What closing a contract early pays each side, and the transaction for the wallet of `side`. */
+  closeContract: [
+    { contract: MatchedContract; kind: MutualCloseKind; settlementPrice?: string; side: ContractSide },
+    Draft & { payouts: Record<ContractSide, string> },
+  ];
 }
 
 /** Asks the core. Throws with its reason when it refuses. */
@@ -122,6 +199,10 @@ let core: Promise<Core> | undefined;
 
 /** Loads the core once, when a page first needs it. */
 export function loadCore(): Promise<Core> {
+  if (typeof WebAssembly === 'undefined') {
+    const why = 'This browser does not run WebAssembly, which the page needs to build and check transactions.';
+    return Promise.reject(new Error(`${why} On an iPhone or a Mac, Lockdown Mode turns it off.`));
+  }
   core ??= fetch(new URL('./optn.wasm', import.meta.url))
     .then((response) => {
       if (!response.ok) throw new Error(`The page could not load its core (HTTP ${response.status}).`);

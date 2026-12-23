@@ -12,18 +12,16 @@ FROM node:22-alpine AS build
 WORKDIR /app
 
 COPY package.json package-lock.json* tsconfig.base.json ./
-COPY packages/shared/package.json packages/shared/
 COPY apps/oracle/package.json apps/oracle/
 COPY apps/web/package.json apps/web/
 COPY vendor vendor
 
 RUN npm ci --ignore-scripts
 
-COPY packages/shared packages/shared
 COPY apps/web apps/web
 COPY --from=core /src/target/wasm32-unknown-unknown/web/optn_wasm.wasm apps/web/src/core/optn.wasm
 
-RUN npm --workspace @optn-hedge/shared run build && npm --workspace @optn-hedge/web run build
+RUN npm --workspace @optn-hedge/web run build
 
 FROM nginx:1.27-alpine AS runtime
 COPY nginx.conf /etc/nginx/conf.d/default.conf

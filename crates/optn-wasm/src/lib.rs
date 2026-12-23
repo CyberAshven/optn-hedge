@@ -6,7 +6,7 @@ mod hedge;
 
 use hedge::{
     cancel_offer, choose_coins, close_contract, offer_limits, prove_cancel, prove_order,
-    take_funds, Matched, NewOrder, OfferForm, Take, Tick,
+    signed_price, take_funds, Matched, NewOrder, OfferForm, Take, Tick,
 };
 use optn_core::address::{locking_bytecode_to_address, Network};
 use optn_core::draft::{Draft, Holding, WalletCoin};
@@ -129,6 +129,11 @@ enum Request {
     },
     CommitCoins(Box<Matched>),
     FundContract(Box<Matched>),
+    SignedPrice {
+        oracle_public_key: String,
+        tick: Tick,
+        now: i64,
+    },
     CloseContract {
         contract: Box<Contract>,
         kind: MutualCloseKind,
@@ -228,6 +233,11 @@ impl Request {
             Request::ProveCancel { order_id, coins } => return prove_cancel(&order_id, &coins),
             Request::CommitCoins(matched) => return matched.commit(),
             Request::FundContract(matched) => return matched.fund(),
+            Request::SignedPrice {
+                oracle_public_key,
+                tick,
+                now,
+            } => return Ok(json!(signed_price(&oracle_public_key, &tick, now)?)),
             Request::CloseContract {
                 contract,
                 kind,

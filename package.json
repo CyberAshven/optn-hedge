@@ -6,20 +6,20 @@
   "license": "MIT",
   "type": "module",
   "workspaces": [
-    "packages/shared",
     "apps/oracle",
     "apps/web"
   ],
   "scripts": {
     "dev:server": "cargo run --locked -p optn-server",
-    "dev:oracle": "npm --workspace @optn-hedge/shared run build && tsx watch apps/oracle/src/index.ts",
+    "dev:oracle": "tsx watch apps/oracle/src/index.ts",
     "dev:web": "npm run build:core && npm --workspace @optn-hedge/web run dev",
-    "build": "npm --workspace @optn-hedge/shared run build && npm --workspace @optn-hedge/oracle run build && npm run build:core && npm --workspace @optn-hedge/web run build",
+    "build": "npm --workspace @optn-hedge/oracle run build && npm run build:core && npm --workspace @optn-hedge/web run build",
     "build:core": "node scripts/build-core.mjs",
+    "build:cases": "cargo run --locked --quiet -p optn-core --example offer_cases > apps/web/src/core/offer-cases.json",
     "prebuild": "node scripts/check-no-upstream.mjs",
-    "typecheck": "npm --workspace @optn-hedge/shared run typecheck && npm --workspace @optn-hedge/oracle run typecheck && npm --workspace @optn-hedge/web run typecheck",
+    "typecheck": "npm --workspace @optn-hedge/oracle run typecheck && npm --workspace @optn-hedge/web run typecheck",
     "test": "vitest run",
-    "pretest": "node scripts/check-no-upstream.mjs && npm --workspace @optn-hedge/shared run build && npm run build:core",
+    "pretest": "node scripts/check-no-upstream.mjs && npm run build:core && npm run build:cases",
     "start": "cargo run --locked --release -p optn-server",
     "start:oracle": "node apps/oracle/dist/index.js",
     "check:vendor": "node scripts/check-no-upstream.mjs"

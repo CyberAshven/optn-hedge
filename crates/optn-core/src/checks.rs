@@ -14,9 +14,9 @@ use crate::anyhedge::Parameters;
 use crate::crypto::verify_digest_signature;
 use crate::mutual_close::{plan_mutual_close, ClosePlan};
 use crate::offer::{
-    build_fill, build_offer_cancel, decode_offer_spend, hedge_amounts, hedge_redeem_script,
-    legs_for_take, offer_input_index, taker_side, Coin, FillLeg, FillPlan, FillRequest,
-    HedgeAmounts, OfferSpend, OfferTerms, Party, Unsigned,
+    build_fill, decode_offer_spend, hedge_amounts, hedge_redeem_script, legs_for_take,
+    offer_input_index, taker_side, Coin, FillLeg, FillPlan, FillRequest, HedgeAmounts, OfferSpend,
+    OfferTerms, Party,
 };
 use crate::offer_series::{offer_shape_for_series, OnchainOffer};
 use crate::oracle::{
@@ -191,16 +191,6 @@ pub fn check_prepared_take(check: &TakeCheck) -> Result<CheckedTake> {
         fee_satoshis,
         contract_address,
     })
-}
-
-/// The transaction that returns an offer's coins to the owner's own address.
-pub fn check_prepared_cancel(
-    offer: &OnchainOffer,
-    unsigned_transaction_hex: &str,
-) -> Result<Unsigned> {
-    let unsigned = build_offer_cancel(&offer.terms, &offer.coin())?;
-    check_same(&unsigned.transaction, unsigned_transaction_hex)?;
-    Ok(unsigned)
 }
 
 /// Oldest start price of a matched order. People need time to name their coins
@@ -413,7 +403,7 @@ mod tests {
     use crate::crypto::Key;
     use crate::fees::FeeConfig;
     use crate::funding::plan_funding;
-    use crate::offer::OfferCoin;
+    use crate::offer::{build_offer_cancel, OfferCoin};
     use crate::offer_series::{build_offer_terms, OfferTermsRequest, OnchainOfferStatus};
     use crate::oracle::public_oracles;
     use crate::oracle::tests::signed_price;
@@ -580,8 +570,6 @@ mod tests {
         assert!(refused(&hex, PRICE.into())
             .to_string()
             .contains("other than a fill"));
-        assert_eq!(check_prepared_cancel(&offer, &hex), Ok(cancel));
-        assert!(check_prepared_cancel(&offer, &good).is_err());
     }
 
     /// A matched contract at `price` with its funding transaction.

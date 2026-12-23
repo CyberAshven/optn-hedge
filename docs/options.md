@@ -89,7 +89,7 @@ The transaction that makes an offer also carries its terms, so any indexer can r
 
 ## Test dollars
 
-TEST-USD exists on chipnet only. It has 2 decimals and the category `9b785712700e540bd2cdf87a62588c7d19987c4da9d93c2a32d00188b90bc7ef`. The supply sits in a contract without a key ([contracts/faucet.cash](../contracts/faucet.cash)) at `bchtest:pwvsr00px0klwxljlgfqzwwetxrxnp0m65tq95pwce3qqwknkudm70k0lr7ew`, which gives 10,000.00 to whoever asks, as often as they ask.
+TEST-USD exists on chipnet only. It has 2 decimals and the category `9b785712700e540bd2cdf87a62588c7d19987c4da9d93c2a32d00188b90bc7ef`. The name and the decimals are published on chain ([ca216ebb…](https://chipnet.imaginary.cash/tx/ca216ebba32aad8a1641559ed246da7b67d95f8515e7b07119b796a79e74491d)), so wallets can show them. The supply sits in a contract without a key ([contracts/faucet.cash](../contracts/faucet.cash)) at `bchtest:pwvsr00px0klwxljlgfqzwwetxrxnp0m65tq95pwce3qqwknkudm70k0lr7ew`, which gives 10,000.00 to whoever asks, as often as they ask.
 
 The list of dollar tokens is part of the code of the page and the server ([crates/optn-core/src/tokens.rs](../crates/optn-core/src/tokens.rs)), so a server cannot pass off another token as a dollar. The list for mainnet is empty until the contract is audited and the tokens are chosen.
 

@@ -1,4 +1,4 @@
-import type { PayoutCurvePoint } from '@optn-hedge/shared';
+import type { PayoutCurvePoint } from '../types';
 
 interface PayoutChartProps {
   curve: PayoutCurvePoint[];

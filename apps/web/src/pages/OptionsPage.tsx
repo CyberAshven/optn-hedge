@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, type OptionRecord, type OracleWithTick } from '../api';
-import { loadCore, type DollarToken, type Network, type OwnedCoin } from '../core/core';
+import type { DollarToken, Network, OwnedCoin } from '../core/core';
+import { useCore } from '../core/useCore';
 import {
   BCH_DECIMALS,
   MAX_AT_ONCE,
@@ -41,9 +42,9 @@ import {
   cancelOptions,
   claimTestDollars,
   exerciseOptions,
-  walletCoins,
   writeOptions,
 } from '../wallet/optionActions';
+import { walletCoins } from '../wallet/sign';
 import type { WalletStatus, WizardConnectWallet } from '../wallet/wizardConnect';
 
 interface OptionsPageProps {
@@ -433,7 +434,8 @@ function HowItWorks() {
 }
 
 export function OptionsPage({ oracles, network, wallet, walletStatus, onOpenWallet }: OptionsPageProps) {
-  const [token, setToken] = useState<DollarToken | null>(null);
+  const { core, problem: broken } = useCore();
+  const token = useMemo(() => core?.('dollarTokens', { network })[0], [core, network]);
   const [market, setMarket] = useState<OptionRecord[]>([]);
   const [mine, setMine] = useState<OptionRecord[]>([]);
   const [coins, setCoins] = useState<OwnedCoin[] | null>(null);
@@ -447,12 +449,6 @@ export function OptionsPage({ oracles, network, wallet, walletStatus, onOpenWall
     () => (connected ? wallet.addresses().map(({ publicKeyHex }) => publicKeyHex) : []),
     [connected, wallet],
   );
-
-  useEffect(() => {
-    loadCore()
-      .then((core) => setToken(core('dollarTokens', { network })[0] ?? null))
-      .catch((error: unknown) => setProblem(reason(error)));
-  }, [network]);
 
   const refresh = useCallback(async () => {
     try {
@@ -509,7 +505,7 @@ export function OptionsPage({ oracles, network, wallet, walletStatus, onOpenWall
     return (
       <div className="card">
         <h2 style={{ marginTop: 0 }}>Options without an oracle</h2>
-        <div className={`alert alert-${problem ? 'error' : 'info'}`}>{problem ?? 'Loading.'}</div>
+        <div className={`alert alert-${broken ? 'error' : 'info'}`}>{broken ?? 'Loading.'}</div>
       </div>
     );
   }

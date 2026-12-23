@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { EnrichedP2POffer, MatchedContract } from '@optn-hedge/shared';
+import type { EnrichedP2POffer, MatchedContract } from '../types';
 import { api, type OracleWithTick } from '../api';
 import type { UserIdentity } from '../components/Navbar';
 

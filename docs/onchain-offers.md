@@ -2,7 +2,7 @@
 
 An on-chain offer is coins locked in a covenant together with the terms its owner accepts. Anyone can fill it by spending it into one AnyHedge v0.12 contract with exactly those terms. The owner signs once, when they post it, and holds no open signing session.
 
-The contract is [contracts/offer.template.cash](../contracts/offer.template.cash). Everything needed to read, fill, cancel and refund offers without this server is in [packages/shared/src/offerCovenant.ts](../packages/shared/src/offerCovenant.ts): pure functions, no network and no keys.
+The contract is [contracts/offer.template.cash](../contracts/offer.template.cash). Everything needed to read, fill, cancel and refund offers without this server is in [crates/optn-core/src/offer.rs](../crates/optn-core/src/offer.rs): pure functions, no network and no keys. [crates/optn-wasm](../crates/optn-wasm) makes them usable from a web page.
 
 **The covenant has not had an outside audit.** Until it has, keep `MAX_ORDER_LOTS` low on mainnet.
 
@@ -58,7 +58,7 @@ Positions are fixed, so one output can never satisfy two offers:
 | 1 | long side: a long offer, or P2PKH coins | change or remainder of a short offer |
 | 2 and up | more P2PKH coins | output 2 is change or remainder of a long offer; the rest is free |
 
-`buildFillTransaction` builds it from two offers, or from one offer and your own coins. Two matched offers need no signature at all. The difference between the two limit premiums, and any part of the fee allowance you do not use, is yours to place in the free outputs.
+`build_fill` builds it from two offers, or from one offer and your own coins. Two matched offers need no signature at all. The difference between the two limit premiums, and any part of the fee allowance you do not use, is yours to place in the free outputs.
 
 ## API
 
@@ -72,7 +72,7 @@ Positions are fixed, so one output can never satisfy two offers:
 | POST | `/api/v1/onchain-offers/:id/cancel` | Unsigned cancel |
 | POST | `/api/v1/onchain-offers/:id/submit` | Broadcast a signed take or cancel: `{ "signedTransactionHex" }` |
 
-The server only prepares; the signer decides. The web page builds a new offer itself, with `buildOfferTerms` and `buildOfferFundingTransaction`, from a price whose oracle signature it checked with `checkSignedPrice`. Rebuild every other prepared transaction before signing it: `checkPreparedTake` and `checkPreparedCancel` in `packages/shared/src/offerChecks.ts` do this for TypeScript, and `check_prepared_take` and `check_prepared_cancel` in `crates/optn-core/src/checks.rs` do it for Rust.
+The server only prepares; the signer decides. The web page builds a new offer and a cancel itself, with `build_offer_terms`, `build_offer_funding` and `build_offer_cancel`, and it checks the oracle signature on the price first (`check_signed_price`). A take is prepared by the server, because it knows the fee. Rebuild it before signing: `check_prepared_take` in [crates/optn-core/src/checks.rs](../crates/optn-core/src/checks.rs) does this.
 
 A taker must check the oracle signature on the start price as well. The covenant checks it too, but a taker cannot see that the other input really is an offer: a server could invent an offer and a price, and the taker's signature would still be valid. The web page and the market maker refuse a price without a valid signature, an old price, and anything that differs from what they asked for.
 
