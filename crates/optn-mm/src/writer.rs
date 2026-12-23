@@ -14,7 +14,7 @@
 
 use crate::keeper::in_token_units;
 use crate::{read, Bot};
-use optn_core::draft::{WalletCoin, TOKEN_OUTPUT_SATOSHIS};
+use optn_core::draft::{Holding, WalletCoin, TOKEN_OUTPUT_SATOSHIS};
 use optn_core::option::{
     build_cancel, build_offers, OptionCoin, OptionKind, OptionTerms, MAX_LOTS, MIN_SATOSHIS,
     PUT_SATOSHIS,
@@ -293,7 +293,11 @@ impl Shelf {
 impl Bot {
     /// Keeps the shelf filled: takes back what is too cheap, too dear or about to
     /// end, and writes what is missing. `oracle` signs the price the bot goes by.
-    pub fn write_options(&self, oracle: &Oracle, now_seconds: i64) -> Result<Vec<String>, String> {
+    pub fn write_options(
+        &mut self,
+        oracle: &Oracle,
+        now_seconds: i64,
+    ) -> Result<Vec<String>, String> {
         let mut log = Vec::new();
         let Some(shelf) = &self.config.shelf else {
             return Ok(log);
@@ -306,6 +310,8 @@ impl Bot {
         let sold = self.sold_options(now_seconds)?;
         let chores = shelf.chores(offers, &sold, dollar, price, now_seconds);
         let Chores { mut stale, missing } = chores;
+        let is_resting = |coin: &Holding| self.resting.contains(&coin.outpoint(), now_seconds);
+        stale.retain(|offer| !is_resting(&offer.coin));
         if stale.is_empty() && missing.is_empty() {
             return Ok(log);
         }
@@ -353,7 +359,12 @@ impl Bot {
             let first = same[0].coin.outpoint();
             log.push(match self.take_back(same, &mut wallet) {
                 Ok(()) => format!("took back {} options from {first} on", same.len()),
-                Err(e) => format!("take back {first} failed: {e}"),
+                Err(e) => {
+                    for offer in same {
+                        self.resting.add(offer.coin.outpoint(), now_seconds);
+                    }
+                    format!("take back {first} failed: {e}")
+                }
             });
         }
         Ok(log)
@@ -426,7 +437,6 @@ impl Bot {
 mod tests {
     use super::*;
     use optn_core::address::Network;
-    use optn_core::draft::Holding;
 
     /// One BCH costs 182.55 dollars on Wednesday, 23 December 2026, at 18:00 UTC.
     const PRICE: i64 = 18_255;

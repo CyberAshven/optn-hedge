@@ -19,25 +19,13 @@ use optn_core::tx::Assets;
 use optn_core::SATS_PER_BCH;
 use serde::Deserialize;
 use std::cmp::Reverse;
-use std::collections::HashMap;
 
 /// What a settlement usually costs the bot besides the strike at most, in
 /// satoshis: the miner fee, and what the writer gets under tokens.
 pub const USUAL_COSTS: i128 = 2_000;
 /// Settlements sent in one round at most. Matched contracts wait for the bot meanwhile.
 const MAX_PER_ROUND: usize = 5;
-/// How long the bot leaves an option alone that it could not settle.
-const RETRY_SECONDS: i64 = 600;
 const DAY_SECONDS: i64 = 86_400;
-
-/// What the bot remembers from one round of settlements to the next.
-#[derive(Default)]
-pub(crate) struct Settlements {
-    /// The strikes it paid in BCH: when, and how many satoshis.
-    paid: Vec<(i64, i64)>,
-    /// The options it could not settle, and when it tries them again.
-    waiting: HashMap<String, i64>,
-}
 
 /// An option that has ended, as the server lists it.
 #[derive(Debug, Deserialize)]
@@ -126,9 +114,8 @@ impl Bot {
         now_seconds: i64,
     ) -> Result<Vec<String>, String> {
         let mut log = Vec::new();
-        let Settlements { paid, waiting } = &mut self.settlements;
-        paid.retain(|(when, _)| *when > now_seconds - DAY_SECONDS);
-        waiting.retain(|_, until| *until > now_seconds);
+        let is_recent = |(when, _): &(i64, i64)| *when > now_seconds - DAY_SECONDS;
+        self.paid_strikes.retain(is_recent);
         let due = self.due_options(oracle, now_seconds)?;
         if due.is_empty() {
             return Ok(log);
@@ -158,7 +145,7 @@ impl Bot {
         };
         let value = self.call("GET", "/api/v1/options?status=bought&ended=true", None)?;
         let mut ended: Vec<EndedOption> = read(&value["options"], "ended options")?;
-        ended.retain(|option| !self.settlements.waiting.contains_key(&option.id));
+        ended.retain(|option| !self.resting.contains(&option.id, now_seconds));
         if ended.is_empty() {
             return Ok(Vec::new());
         }
@@ -199,7 +186,7 @@ impl Bot {
             under_dollars = i128::from(terms.strike.satoshis);
             self.fill_up_dollars(strike, wallet)?;
         } else {
-            let paid: i64 = self.settlements.paid.iter().map(|(_, paid)| paid).sum();
+            let paid: i64 = self.paid_strikes.iter().map(|(_, paid)| paid).sum();
             let left = self.config.settle_daily_satoshis - paid;
             let strike = terms.strike.satoshis;
             if strike > left {
@@ -232,7 +219,7 @@ impl Bot {
             Ok(payout) => {
                 if terms.strike.token.is_none() {
                     let strike = (now_seconds, terms.strike.satoshis);
-                    self.settlements.paid.push(strike);
+                    self.paid_strikes.push(strike);
                 }
                 let whole = coin.assets.amount();
                 let token = coin.assets.token.as_ref();
@@ -240,8 +227,7 @@ impl Bot {
                 format!("settled {id}, the holder got {payout} of {whole} {unit}")
             }
             Err(e) => {
-                let until = now_seconds + RETRY_SECONDS;
-                self.settlements.waiting.insert(id.clone(), until);
+                self.resting.add(id.clone(), now_seconds);
                 format!("settle {id} failed: {e}")
             }
         }

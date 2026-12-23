@@ -37,11 +37,12 @@ use optn_match::types::Order;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Oldest price the bot lets an offer it takes start from. The oracle's
 /// signature proves a price is real; the server could still pick an old one.
 const MAX_TAKE_PRICE_AGE_SECONDS: i64 = 300;
+const RETRY_SECONDS: i64 = 600;
 
 /// `(short limit, long limit)` in bps for a quote around `mid`.
 pub fn quote_limits(mid_bps: i32, half_spread_bps: i32) -> (i32, i32) {
@@ -202,7 +203,27 @@ pub struct Bot {
     pub config: Config,
     pub address: String,
     order_counter: u64,
-    settlements: keeper::Settlements,
+    /// The strikes it paid in BCH: when, and how many satoshis.
+    paid_strikes: Vec<(i64, i64)>,
+    resting: Resting,
+}
+
+/// Options that the bot could not settle or take back, and when that was. It
+/// leaves them alone for ten minutes.
+#[derive(Default)]
+struct Resting(HashMap<String, i64>);
+
+impl Resting {
+    fn add(&mut self, id: String, now_seconds: i64) {
+        self.0
+            .retain(|_, since| now_seconds - *since < RETRY_SECONDS);
+        self.0.insert(id, now_seconds);
+    }
+
+    fn contains(&self, id: &str, now_seconds: i64) -> bool {
+        let since = self.0.get(id);
+        since.is_some_and(|since| now_seconds - since < RETRY_SECONDS)
+    }
 }
 
 fn read<T: DeserializeOwned>(value: &Value, what: &str) -> Result<T, String> {
@@ -218,7 +239,8 @@ impl Bot {
             config,
             address,
             order_counter: 0,
-            settlements: Default::default(),
+            paid_strikes: Vec::new(),
+            resting: Resting::default(),
         }
     }
 

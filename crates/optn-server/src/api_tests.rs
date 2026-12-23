@@ -11,11 +11,12 @@ use crate::testing::{
 };
 use optn_core::address::Network;
 use optn_core::draft::{Holding, WalletCoin};
-use optn_core::option::{build_exercise, OptionKind, SETTLE_SECONDS};
+use optn_core::option::{build_exercise, build_offers, OptionKind, SETTLE_SECONDS};
 use optn_core::tokens::{build_claim, faucet_locking_bytecode, TEST_DOLLARS_PER_CLAIM};
 use optn_core::tx::TxOutput;
 use optn_match::cancel_signing_digest;
 use optn_mm::http::Endpoint;
+use optn_mm::writer::Shelf;
 use optn_mm::{Bot, Config as BotConfig};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -934,6 +935,322 @@ async fn the_bot_keeps_the_coins_of_matched_orders() {
         assert_eq!(is_there, is_matched, "{log:?}");
         assert_eq!(keeper.settled() > 0, !is_matched, "{log:?}");
     }
+}
+
+/// The reference bot next to a server, with a shelf of options.
+struct Writer {
+    world: World,
+    bot: Arc<Mutex<Bot>>,
+    owner: Trader,
+}
+
+/// Two options at each of two prices, for each of two end dates.
+fn shelf() -> Shelf {
+    Shelf {
+        days: vec![1, 7],
+        satoshis: 1_000_000,
+        lots: 2,
+        prices: 2,
+        volatility: 70,
+        margin_bps: 100,
+        most_satoshis: 20_000_000,
+    }
+}
+
+/// Two options of each kind.
+fn small_shelf() -> Shelf {
+    Shelf {
+        days: vec![7],
+        prices: 1,
+        ..shelf()
+    }
+}
+
+impl Writer {
+    async fn new(shelf: Shelf) -> Writer {
+        let (world, api) = world(&[]).await;
+        let config = BotConfig {
+            shelf: Some(shelf),
+            ..bot_config()
+        };
+        let (bot, owner) = bot_next_to(&world, &api, config, &[COIN / 2; 4]);
+        Writer { world, bot, owner }
+    }
+
+    /// One round a minute after the last price, with BCH at this one.
+    async fn round(&self, price: i64) -> Vec<String> {
+        let time = self.world.next_price(price).message.timestamp;
+        self.round_at(time, price).await
+    }
+
+    async fn round_at(&self, time: i64, price: i64) -> Vec<String> {
+        self.world.price_at(time, price);
+        let oracle = self.world.app.prices.catalog[0].clone();
+        let bot = self.bot.clone();
+        let round = move || bot.lock().unwrap().write_options(&oracle, time);
+        tokio::task::spawn_blocking(round).await.unwrap().unwrap()
+    }
+
+    fn options(&self, status: OptionStatus) -> Vec<OptionRecord> {
+        let own = OptionsQuery {
+            status: Some(status),
+            public_keys: Some(self.owner.public_key()),
+            ..OptionsQuery::default()
+        };
+        self.world.app.list_options(&own)
+    }
+
+    fn on_offer(&self, kind: OptionKind) -> Vec<OptionRecord> {
+        let mut offers = self.options(OptionStatus::Open);
+        offers.retain(|offer| offer.kind == kind);
+        offers
+    }
+
+    /// Satoshis and dollars of the bot, with those in its offers.
+    fn wealth(&self) -> (i64, i64) {
+        let own = self.world.wallet(&self.owner).into_iter();
+        let offered = self.options(OptionStatus::Open).into_iter();
+        let coins = own.map(|c| c.coin).chain(offered.map(|o| o.coin));
+        let assets: Vec<_> = coins.map(|coin| coin.assets).collect();
+        let dollars = assets.iter().filter_map(|held| held.token.as_ref());
+        let satoshis = assets.iter().map(|held| held.satoshis).sum();
+        (satoshis, dollars.map(|token| token.amount).sum())
+    }
+
+    /// Somebody buys these offers.
+    async fn sell(&self, offers: &[OptionRecord]) -> Vec<OptionRecord> {
+        let world = &self.world;
+        let signed = world.sign_option_take(&world.long, offers);
+        world.app.submit_option_spends(&signed).await.unwrap()
+    }
+}
+
+fn all_begin_with(log: &[String], start: &str) -> bool {
+    log.iter().all(|line| line.starts_with(start))
+}
+
+/// The market for options has two sides because of this.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_bot_keeps_puts_and_calls_on_offer() {
+    let writer = Writer::new(shelf()).await;
+    let before = writer.wealth();
+    // Six transactions in a round at most.
+    for (lines, offers) in [(6, 12), (2, 16), (0, 16)] {
+        let log = writer.round(40_000).await;
+        assert_eq!(log.len(), lines, "{log:?}");
+        assert!(all_begin_with(&log, "wrote 2 options to "), "{log:?}");
+        assert_eq!(writer.options(OptionStatus::Open).len(), offers);
+    }
+    // The dollars came from the faucet. The rest are eight miner fees and the claim.
+    let (satoshis, dollars) = writer.wealth();
+    assert_eq!(dollars, before.1 + TEST_DOLLARS_PER_CLAIM);
+    assert!((0..10_000).contains(&(before.0 - satoshis)), "{satoshis}");
+
+    let market = writer.world.app.market();
+    assert_eq!(market.options.len(), 2);
+    for end in &market.options {
+        let (sell, buy) = (end.book.sell.as_ref(), end.book.buy.as_ref());
+        let (sell, buy) = (sell.unwrap().price, buy.unwrap().price);
+        assert!(sell < 400.0 && buy > 400.0, "{sell} and {buy}");
+        // The week costs more than the day, because more can happen.
+        assert!((0.03..0.15).contains(&((buy - sell) / 400.0)));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_offers_follow_the_price_in_the_place_of_the_old_ones() {
+    let writer = Writer::new(shelf()).await;
+    for _ in 0..2 {
+        writer.round(40_000).await;
+    }
+    let old = writer.options(OptionStatus::Open);
+    let before = writer.wealth();
+    let first = writer.round(41_200).await;
+    assert_eq!(first.len(), 6, "{first:?}");
+    // The first put and the first call take the place of all that got too cheap or too dear.
+    let replaced = |log: &[String]| {
+        let words = log.iter().map(|line| line.rsplit(' ').next().unwrap());
+        words
+            .map(|word| word.parse().unwrap())
+            .collect::<Vec<usize>>()
+    };
+    assert_eq!(replaced(&first), [6, 0, 8, 0, 0, 0], "{first:?}");
+    // Two puts still earn enough, at a price that is not one of the nearest any more.
+    let gone = writer.options(OptionStatus::Cancelled);
+    let new = writer.options(OptionStatus::Open);
+    let is_there = |offer: &&OptionRecord| new.iter().any(|o| o.id == offer.id);
+    let left: Vec<_> = old.iter().filter(is_there).collect();
+    assert_eq!((gone.len(), left.len()), (14, 2));
+    assert!(left.iter().all(|offer| offer.kind == OptionKind::Put));
+    for option in gone {
+        assert!(old.iter().any(|offer| offer.id == option.id));
+        let closed_by = option.closed_txid.unwrap();
+        assert!(new.iter().any(|offer| offer.coin.txid == closed_by));
+    }
+    assert_eq!(writer.round(41_200).await.len(), 2);
+    assert_eq!(writer.round(41_200).await, [""; 0]);
+    assert_eq!(writer.options(OptionStatus::Open).len(), 18);
+    // Nothing got lost but miner fees.
+    let after = writer.wealth();
+    assert_eq!(after.1, before.1);
+    assert!((0..12_000).contains(&(before.0 - after.0)), "{after:?}");
+    // A small move is not worth a fee.
+    assert_eq!(writer.round(41_250).await, [""; 0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_of_the_bot_ends_by_itself_and_is_written_anew_before() {
+    let writer = Writer::new(small_shelf()).await;
+    writer.round(40_000).await;
+    let offers = writer.options(OptionStatus::Open);
+    let end = offers[0].terms.offer_end;
+    assert_eq!(offers.len(), 4);
+    assert!(offers.iter().all(|offer| offer.terms.offer_end == end));
+    assert_eq!(writer.round_at(end - 5_400, 40_000).await, [""; 0]);
+    let log = writer.round_at(end - 5_399, 40_000).await;
+    assert_eq!(log.len(), 2, "{log:?}");
+    let offers = writer.options(OptionStatus::Open);
+    assert_eq!(offers.len(), 4);
+    assert!(offers.iter().all(|o| o.terms.offer_end == end + 16_201));
+}
+
+/// A buyer who uses every option at once could take all BCH of the bot for free test dollars.
+#[tokio::test(flavor = "multi_thread")]
+async fn sold_options_and_those_used_within_a_day_count() {
+    let writer = Writer::new(Shelf {
+        most_satoshis: 3_000_000,
+        ..small_shelf()
+    })
+    .await;
+    let calls = |log: Vec<String>| {
+        let of_calls = log.into_iter().filter(|line| line.contains("to buy"));
+        of_calls.collect::<Vec<_>>()
+    };
+    assert_eq!(writer.round(40_000).await.len(), 2);
+    let mut sold = writer.sell(&writer.on_offer(OptionKind::Call)).await;
+    // Only one more fits.
+    let log = calls(writer.round(40_000).await);
+    assert!(
+        log.len() == 1 && all_begin_with(&log, "wrote 1 options"),
+        "{log:?}"
+    );
+    sold.extend(writer.sell(&writer.on_offer(OptionKind::Call)).await);
+    assert_eq!(sold.len(), 3);
+    assert_eq!(writer.round(40_000).await, [""; 0]);
+
+    let (world, holder) = (&writer.world, &writer.world.long);
+    world.fund_dollars(holder, 200_000);
+    let wallet = world.wallet(holder);
+    let draft = build_exercise(&option_coins(&sold), &holder.public_key(), &wallet);
+    let signed = holder.sign_draft(draft.unwrap());
+    world.app.submit_option_spends(&signed).await.unwrap();
+    assert_eq!(writer.options(OptionStatus::Exercised).len(), 3);
+    assert_eq!(writer.round(40_000).await, [""; 0]);
+    // The first two were written a day ago, and then the last one.
+    let written = |n: usize| sold[n].created_at_ms / 1_000;
+    assert!(written(0) == written(1) && written(1) < written(2));
+    for (time, options) in [
+        (written(0) + 86_399, None),
+        (written(0) + 86_400, Some("wrote 2 options")),
+        (written(2) + 86_399, None),
+    ] {
+        let log = calls(writer.round_at(time, 40_000).await);
+        assert_eq!(log.len(), options.iter().count(), "{log:?}");
+        assert!(all_begin_with(&log, options.unwrap_or_default()));
+    }
+}
+
+/// Strangers can write options in its name. They neither take its room nor hold it up.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_bot_minds_only_the_options_it_wrote_itself() {
+    let writer = Writer::new(Shelf {
+        most_satoshis: 2_000_000,
+        ..small_shelf()
+    })
+    .await;
+    let (world, stranger) = (&writer.world, &writer.world.third);
+    for kind in [OptionKind::Put, OptionKind::Call] {
+        world.fund(stranger, 3 * COIN);
+        world.fund_dollars(stranger, 100_000);
+        let mut terms = world.option_terms(kind);
+        terms.writer_pubkey = writer.owner.public_key();
+        let wallet = world.wallet(stranger);
+        let draft = build_offers(&terms, &option_collateral(kind), 2, &[], &wallet);
+        let offer = SubmitOfferRequest {
+            transaction_hex: Some(stranger.sign_draft(draft.unwrap())),
+            txid: None,
+        };
+        let foreign = world.app.submit_options(offer).await.unwrap();
+        writer.sell(&foreign[..1]).await;
+    }
+    let log = writer.round(40_000).await;
+    assert_eq!(log.len(), 2, "{log:?}");
+    assert!(all_begin_with(&log, "wrote 2 options"), "{log:?}");
+    assert_eq!(writer.options(OptionStatus::Open).len(), 6);
+    assert_eq!(writer.round(40_000).await, [""; 0]);
+}
+
+/// After a restart with a lower limit there may be nothing to put in the place of old offers.
+#[tokio::test(flavor = "multi_thread")]
+async fn offers_that_nothing_replaces_go_back() {
+    let writer = Writer::new(small_shelf()).await;
+    writer.round(40_000).await;
+    writer.sell(&writer.on_offer(OptionKind::Call)).await;
+    writer.round(40_000).await;
+    let before = writer.wealth();
+    writer.bot.lock().unwrap().config.shelf = Some(Shelf {
+        most_satoshis: 2_000_000,
+        ..small_shelf()
+    });
+    let log = writer.round(44_000).await;
+    assert_eq!(log.len(), 2, "{log:?}");
+    assert!(log[0].starts_with("wrote 2 options to sell"), "{log:?}");
+    assert!(log[1].starts_with("took back 2 options from "), "{log:?}");
+    assert_eq!(writer.on_offer(OptionKind::Call), []);
+    assert_eq!(writer.on_offer(OptionKind::Put).len(), 2);
+    assert!((0..5_000).contains(&(before.0 - writer.wealth().0)));
+    assert_eq!(writer.round(44_000).await, [""; 0]);
+}
+
+/// An old offer that cannot be spent, because its transaction is gone, does not
+/// keep the bot from writing new ones.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_offer_that_is_gone_does_not_hold_up_new_ones() {
+    let writer = Writer::new(small_shelf()).await;
+    writer.round(40_000).await;
+    let lost = writer.on_offer(OptionKind::Call);
+    writer.world.chain.forget(&lost[0].coin.txid);
+    let log = writer.round(44_000).await;
+    let outcome = |log: &[String]| {
+        let words = log
+            .iter()
+            .map(|line| line.split(' ').next().unwrap().to_string());
+        let has_failed = log.iter().map(|line| line.contains("failed"));
+        words.zip(has_failed).collect::<Vec<_>>()
+    };
+    let of = |word: &str, has_failed| (word.to_string(), has_failed);
+    let expected = [of("wrote", false), of("write", true), of("take", true)];
+    assert_eq!(outcome(&log), expected, "{log:?}");
+    let time = writer.world.now() / 1_000;
+    let log = writer.round(44_000).await;
+    assert_eq!(outcome(&log), [of("wrote", false)], "{log:?}");
+    assert!(
+        log[0].contains("to buy") && log[0].ends_with("place of 0"),
+        "{log:?}"
+    );
+    // It tries them again after ten minutes.
+    for (seconds, lines) in [(590, 0), (600, 1)] {
+        let log = writer.round_at(time + seconds, 44_000).await;
+        assert_eq!(log.len(), lines, "{log:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_bot_writes_no_options_unless_it_is_told_to() {
+    let writer = Writer::new(shelf()).await;
+    writer.bot.lock().unwrap().config.shelf = None;
+    assert_eq!(writer.round(40_000).await, [""; 0]);
+    assert_eq!(writer.options(OptionStatus::Open), []);
 }
 
 #[tokio::test]
