@@ -5,6 +5,7 @@
 
 use crate::app::App;
 use crate::records::{OptionStatus, OrderStatus, StoredOption};
+use optn_core::address::Network;
 use optn_core::market::{best, hedge_price, option_level, Deal, Level};
 use optn_core::number::{self, to_fixed};
 use optn_core::offer_series::OnchainOfferStatus;
@@ -27,6 +28,8 @@ const DAY: i64 = 86_400;
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Market {
+    /// On chipnet all of it is about test coins.
+    pub network: Network,
     pub as_of_ms: i64,
     /// Dollars for one BCH outside of this order book.
     pub oracle: Option<PriceAt>,
@@ -199,6 +202,7 @@ impl App {
         let hedges = series.filter(|series| series.product() == Product::Hedge);
         let tokens = dollar_tokens(self.config.network).iter();
         Market {
+            network: self.config.network,
             as_of_ms: now,
             oracle: oracle.as_ref().map(price_of),
             chainlink: chainlink.map(|(price, at_ms)| PriceAt { price, at_ms }),

@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, type OptionRecord, type OracleWithTick } from '../api';
-import type { DollarToken, Network, OwnedCoin } from '../core/core';
+import type { Core, DollarToken, Network, OwnedCoin } from '../core/core';
 import { useCore } from '../core/useCore';
+import { optionPriceText, readBuyWish } from '../market';
 import {
   BCH_DECIMALS,
   MAX_AT_ONCE,
   MAX_LOTS,
   STATUS,
-  USUAL_DAYS,
   USUAL_OFFER_HOURS,
   bchText,
   buyPrompt,
@@ -48,6 +48,8 @@ import { walletCoins } from '../wallet/sign';
 import type { WalletStatus, WizardConnectWallet } from '../wallet/wizardConnect';
 
 interface OptionsPageProps {
+  /** What a link wants filled in for a buyer. */
+  wish: URLSearchParams;
   oracles: OracleWithTick[];
   network: Network;
   wallet: WizardConnectWallet | null;
@@ -57,6 +59,7 @@ interface OptionsPageProps {
 
 /** What every part of the page works with. */
 interface Shared {
+  core: Core;
   token: DollarToken;
   /** Dollars for one BCH on the market. It only informs: the contract never sees it. */
   price: number | null;
@@ -172,11 +175,12 @@ function KindButtons({ kind, onPick, textOf }: {
 }
 
 /** How much BCH, for how long, and what that costs at each price. */
-function BuyCard({ market, ...shared }: Shared & { market: OptionRecord[] }) {
+function BuyCard({ market, wish, ...shared }: Shared & { market: OptionRecord[]; wish: URLSearchParams }) {
   const { token, now } = shared;
-  const [kind, setKind] = useState<Swap['kind']>('put');
-  const [amount, setAmount] = useState('0.05');
-  const [days, setDays] = useState(`${USUAL_DAYS}`);
+  const wished = readBuyWish(wish);
+  const [kind, setKind] = useState<Swap['kind']>(wished.kind);
+  const [amount, setAmount] = useState(wished.amount);
+  const [days, setDays] = useState(wished.days);
   const { satoshis, seconds, problem } = readWish(amount, days);
   const plans = plansFor(market, { kind, satoshis }, now + seconds, token);
   return (
@@ -189,18 +193,30 @@ function BuyCard({ market, ...shared }: Shared & { market: OptionRecord[] }) {
       </div>
       {plans.length === 0 && <p style={{ color: 'var(--text-muted)' }}>{problem ?? noPlanText(market, kind, token)}</p>}
       {plans.map((plan) => (
-        <PlanRow key={plan.price} plan={plan} wanted={satoshis} {...shared} />
+        <PlanRow
+          key={plan.price}
+          plan={plan}
+          wanted={satoshis}
+          isWished={kind === wished.kind && plan.price === wished.strike}
+          {...shared}
+        />
       ))}
     </div>
   );
 }
 
-function PlanRow({ plan, wanted, token, price, busy, run }: Shared & { plan: Plan; wanted: bigint }) {
+function PlanRow({ plan, wanted, isWished, core, token, price, busy, run }: Shared & {
+  plan: Plan;
+  wanted: bigint;
+  /** The one whose price somebody clicked. */
+  isWished: boolean;
+}) {
   const { swap, premium, expiry } = plan;
   const right = `${rightText(swap, token)} any time until ${timeText(expiry)}`;
   const distance = price === null ? null : (plan.price / price - 1) * 100;
+  const withPremium = optionPriceText(core, plan.offers, token);
   return (
-    <div className="card-subtle" style={{ marginTop: 10 }}>
+    <div className={`card-subtle ${isWished ? 'is-wished' : ''}`} style={{ marginTop: 10 }}>
       <div style={spread}>
         <strong>
           {swap.kind === 'put' ? 'At least' : 'At most'} {plan.price.toFixed(2)} for one BCH
@@ -219,6 +235,12 @@ function PlanRow({ plan, wanted, token, price, busy, run }: Shared & { plan: Pla
         <span>
           Costs <strong className="mono">{bchText(premium)}</strong>
           {price !== null && <span style={muted}> ({((Number(premium) / 1e8) * price).toFixed(2)} USD)</span>}, once
+          {withPremium !== null && (
+            <div style={muted}>
+              With that, one BCH {swap.kind === 'put' ? 'brings at least' : 'costs at most'}{' '}
+              <span className="mono">{withPremium}</span>
+            </div>
+          )}
         </span>
         <button
           type="button"
@@ -433,7 +455,7 @@ function HowItWorks() {
   );
 }
 
-export function OptionsPage({ oracles, network, wallet, walletStatus, onOpenWallet }: OptionsPageProps) {
+export function OptionsPage({ wish, oracles, network, wallet, walletStatus, onOpenWallet }: OptionsPageProps) {
   const { core, problem: broken } = useCore();
   const token = useMemo(() => core?.('dollarTokens', { network })[0], [core, network]);
   const [market, setMarket] = useState<OptionRecord[]>([]);
@@ -501,7 +523,7 @@ export function OptionsPage({ oracles, network, wallet, walletStatus, onOpenWall
     }
   };
 
-  if (!token) {
+  if (!core || !token) {
     return (
       <div className="card">
         <h2 style={{ marginTop: 0 }}>Options without an oracle</h2>
@@ -511,7 +533,7 @@ export function OptionsPage({ oracles, network, wallet, walletStatus, onOpenWall
   }
 
   const now = Math.floor(Date.now() / 1000);
-  const shared: Shared = { token, price, now, busy, run };
+  const shared: Shared = { core, token, price, now, busy, run };
   const isForSale = ({ terms }: OptionRecord) => terms.offerEnd > now && !keys.includes(terms.writerPubkey);
   const groups = groupsOf(mine, keys, token);
   const [live, over] = [true, false].map((wanted) => groups.filter(({ options }) => isLive(options[0]) === wanted));
@@ -550,7 +572,7 @@ export function OptionsPage({ oracles, network, wallet, walletStatus, onOpenWall
       )}
 
       <div className="grid-2">
-        <BuyCard market={market.filter(isForSale)} {...shared} />
+        <BuyCard market={market.filter(isForSale)} wish={wish} {...shared} />
         <div className="card">
           <h3 style={{ marginTop: 0 }}>My options</h3>
           {groups.length === 0 && (

@@ -495,3 +495,60 @@ export interface TakeOnchainOfferRequest {
   fundingOutpoints: string[];
   changeAddress: string;
 }
+
+/** What an offer of the order book says BCH costs on a later day. It is only shown; `docs/market.md` has the details. */
+interface MarketQuote {
+  /** Dollars for one BCH. */
+  price: number;
+  /** So much BCH is on offer at this price or a better one. */
+  satoshis: string;
+  /** What is paid at the start, in hundredths of a percent. The price has it in it. */
+  premiumBps: number;
+}
+
+export interface HedgeQuote extends MarketQuote {
+  place: 'auction' | 'offers';
+}
+
+export interface OptionQuote extends MarketQuote {
+  strike: number;
+  expiry: number;
+}
+
+/** The best prices of one end date. A side that nobody offers is `null`. */
+interface MarketBook<Quote> {
+  sell: Quote | null;
+  buy: Quote | null;
+  spread: number | null;
+  middle: number | null;
+}
+
+export interface HedgeMarket extends MarketBook<HedgeQuote> {
+  seriesId: string;
+  unitCode: string;
+  days: number;
+  /** Why no contract can start now. */
+  paused?: string;
+  last?: { premiumBps: number; atMs: number };
+}
+
+export interface OptionMarket extends MarketBook<OptionQuote> {
+  category: string;
+  /** The day in UTC on which these options end, in unix seconds. */
+  day: number;
+  last?: { kind: 'call' | 'put'; price: number; atMs: number };
+}
+
+interface PriceAt {
+  price: number;
+  atMs: number;
+}
+
+export interface MarketSummary {
+  network: 'mainnet' | 'chipnet';
+  asOfMs: number;
+  oracle: PriceAt | null;
+  chainlink: PriceAt | null;
+  hedges: HedgeMarket[];
+  options: OptionMarket[];
+}

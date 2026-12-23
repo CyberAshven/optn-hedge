@@ -2,20 +2,22 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, type OracleWithTick } from '../api';
 import type { OfferForm } from '../core/core';
 import { useCore } from '../core/useCore';
-import { PRODUCTS, TENORS, formatBch, formatPremium } from '../products';
+import { hedgePriceText, readHedgeWish } from '../market';
+import { LOT_CURRENCY_UNITS, PRODUCTS, TENORS, formatBch, formatPremium } from '../products';
 import type { ContractSide, OnchainOffer, PriceGuardStatusDto } from '../types';
 import { cancelOnchainOffer, postOnchainOffer, takeOnchainOffer } from '../wallet/offerActions';
 import { nowSeconds } from '../wallet/sign';
 import type { WalletStatus, WizardConnectWallet } from '../wallet/wizardConnect';
 
 interface OnchainOffersPageProps {
+  /** What a link wants filled in. */
+  wish: URLSearchParams;
   oracles: OracleWithTick[];
   wallet: WizardConnectWallet | null;
   walletStatus: WalletStatus;
   onOpenWallet: () => void;
 }
 
-const LOT_CURRENCY_UNITS = 10;
 const HOUR = 3_600;
 
 function timeLeft(seconds: number): string {
@@ -56,17 +58,18 @@ function GuardLine({ guard }: { guard: PriceGuardStatusDto | null }) {
   );
 }
 
-export function OnchainOffersPage({ oracles, wallet, walletStatus, onOpenWallet }: OnchainOffersPageProps) {
+export function OnchainOffersPage({ wish, oracles, wallet, walletStatus, onOpenWallet }: OnchainOffersPageProps) {
+  const wished = readHedgeWish(wish);
   const [offers, setOffers] = useState<OnchainOffer[]>([]);
   const [closed, setClosed] = useState<OnchainOffer[]>([]);
   const [guard, setGuard] = useState<PriceGuardStatusDto | null>(null);
   const [unavailable, setUnavailable] = useState<string | null>(null);
   const [product, setProduct] = useState('HEDGE');
-  const [tenor, setTenor] = useState('7D');
-  const [side, setSide] = useState<ContractSide>('short');
-  const [lots, setLots] = useState(10);
+  const [tenor, setTenor] = useState(wished.tenor);
+  const [side, setSide] = useState<ContractSide>(wished.side);
+  const [lots, setLots] = useState(wished.lots);
   const [minFillLots, setMinFillLots] = useState(1);
-  const [limitPremiumBps, setLimitPremiumBps] = useState(0);
+  const [limitPremiumBps, setLimitPremiumBps] = useState(wished.premiumBps);
   const [priceRange, setPriceRange] = useState(3);
   const [hours, setHours] = useState(24);
   const [takeLots, setTakeLots] = useState<Record<string, number>>({});
@@ -172,8 +175,12 @@ export function OnchainOffersPage({ oracles, wallet, walletStatus, onOpenWallet 
     const wanted = Math.min(takeLots[offer.id] ?? terms.lots, terms.lots);
     const sizeOk = wanted === terms.lots || wanted >= terms.minFillLots;
     const own = isOwn(offer);
+    const deal = terms.side === 'short' ? 'buy' : 'sell';
+    const takerPrice = core && tick && hedgePriceText(core, tick, deal, terms.limitPremiumBps);
+    // The one whose price somebody clicked.
+    const isWished = wish.has('premium') && terms.side !== wished.side && terms.limitPremiumBps === wished.premiumBps;
     return (
-      <div key={offer.id} className="card-subtle" style={{ marginTop: 8 }}>
+      <div key={offer.id} className={`card-subtle ${isWished ? 'is-wished' : ''}`} style={{ marginTop: 8 }}>
         <div className="mono" style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
           <strong>{formatPremium(terms.limitPremiumBps)}</strong>
           <span>{terms.lots} lots</span>
@@ -182,6 +189,11 @@ export function OnchainOffersPage({ oracles, wallet, walletStatus, onOpenWallet 
         <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>
           Start price {(terms.minStartPrice / 100).toFixed(2)} to {(terms.maxStartPrice / 100).toFixed(2)} USD
           {terms.minFillLots > 1 ? `, at least ${terms.minFillLots} lots` : ''}
+          {takerPrice && (
+            <div>
+              Whoever takes it now {deal}s BCH at <span className="mono">{takerPrice}</span>
+            </div>
+          )}
         </div>
         {core && connected && !own && tick !== null && price !== null && (
           <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 6, flexWrap: 'wrap' }}>

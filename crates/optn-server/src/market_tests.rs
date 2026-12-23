@@ -292,7 +292,10 @@ async fn the_answer_has_the_form_the_documentation_shows() {
     world.offer_options(OptionKind::Put, 1).await;
     let market = json!(world.app.market());
     let now = world.now();
-    assert_eq!(market["asOfMs"], now);
+    assert_eq!(
+        (&market["network"], &market["asOfMs"]),
+        (&json!("chipnet"), &json!(now))
+    );
     assert_eq!(
         market["oracle"],
         json!({"price": 400, "atMs": now - 30_000})

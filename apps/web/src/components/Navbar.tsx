@@ -41,6 +41,7 @@ export function Navbar({
 
   const tabs: Array<{ id: PageTab; label: string }> = [
     { id: 'home', label: 'Home' },
+    { id: 'market', label: 'Market' },
     { id: 'trade', label: 'Trade' },
     { id: 'auction', label: 'Auction' },
     { id: 'offers', label: 'On-chain offers' },

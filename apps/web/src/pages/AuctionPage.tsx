@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { BatchRecord, ContractSide, SeriesOrder, SeriesSummaryDto } from '../types';
-import { api } from '../api';
-import { PRODUCTS, TENORS, formatBch, formatPremium } from '../products';
+import { api, type OracleWithTick } from '../api';
+import { useCore } from '../core/useCore';
+import { hedgePriceText, readHedgeWish } from '../market';
+import { LOT_CURRENCY_UNITS, PRODUCTS, TENORS, formatBch, formatPremium } from '../products';
 import {
   cancelOrder,
   loadOrderRecords,
@@ -11,20 +13,24 @@ import {
 import type { WalletStatus, WizardConnectWallet } from '../wallet/wizardConnect';
 
 interface AuctionPageProps {
+  /** What a link wants filled in. */
+  wish: URLSearchParams;
+  oracles: OracleWithTick[];
   wallet: WizardConnectWallet | null;
   walletStatus: WalletStatus;
   onOpenWallet: () => void;
   onOpenContract: (address: string) => void;
 }
 
-export function AuctionPage({ wallet, walletStatus, onOpenWallet, onOpenContract }: AuctionPageProps) {
+export function AuctionPage({ wish, oracles, wallet, walletStatus, onOpenWallet, onOpenContract }: AuctionPageProps) {
+  const wished = readHedgeWish(wish);
   const [series, setSeries] = useState<SeriesSummaryDto[]>([]);
   const [unavailable, setUnavailable] = useState<string | null>(null);
   const [product, setProduct] = useState('HEDGE');
-  const [tenor, setTenor] = useState('7D');
-  const [side, setSide] = useState<ContractSide>('short');
-  const [lots, setLots] = useState(10);
-  const [limitPremiumBps, setLimitPremiumBps] = useState(0);
+  const [tenor, setTenor] = useState(wished.tenor);
+  const [side, setSide] = useState<ContractSide>(wished.side);
+  const [lots, setLots] = useState(wished.lots);
+  const [limitPremiumBps, setLimitPremiumBps] = useState(wished.premiumBps);
   const [required, setRequired] = useState<bigint | null>(null);
   const [batches, setBatches] = useState<BatchRecord[]>([]);
   const [records, setRecords] = useState<Record<string, LocalOrderRecord>>(() => loadOrderRecords());
@@ -36,6 +42,10 @@ export function AuctionPage({ wallet, walletStatus, onOpenWallet, onOpenContract
   const seriesId = `${unitCode}-${product}-${tenor}`;
   const current = series.find((s) => s.id === seriesId);
   const productInfo = PRODUCTS.find((p) => p.id === product)!;
+  const { core } = useCore();
+  const deal = side === 'short' ? 'sell' : 'buy';
+  const tick = oracles.find((oracle) => oracle.unitCode === unitCode)?.latestTick;
+  const price = core && tick && hedgePriceText(core, tick, deal, limitPremiumBps);
 
   const refresh = useCallback(async () => {
     try {
@@ -149,7 +159,7 @@ export function AuctionPage({ wallet, walletStatus, onOpenWallet, onOpenContract
           <h3 style={{ marginBottom: 6 }}>{seriesId}</h3>
           <div style={{ color: 'var(--text-muted)', fontSize: '0.85rem' }}>
             Last premium: <strong className="mono">{formatPremium(current?.lastClearingPremiumBps ?? null)}</strong>
-            {' · '}1 lot = {current?.lotCurrencyUnits ?? 10} {unitCode}
+            {' · '}1 lot = {current?.lotCurrencyUnits ?? LOT_CURRENCY_UNITS} {unitCode}
           </div>
 
           <div className="grid-2" style={{ marginTop: 12 }}>
@@ -238,11 +248,17 @@ export function AuctionPage({ wallet, walletStatus, onOpenWallet, onOpenContract
             side. Negative: the long side pays. 100 bps = 1%.
           </p>
           <div style={{ marginTop: 10, fontSize: '0.88rem' }}>
-            Size: <strong>{lots * (current?.lotCurrencyUnits ?? 10)} {unitCode}</strong>
+            Size: <strong>{lots * (current?.lotCurrencyUnits ?? LOT_CURRENCY_UNITS)} {unitCode}</strong>
             {required !== null && (
               <>
                 {' · '}coins needed: <strong className="mono">{formatBch(required)}</strong>
               </>
+            )}
+            {tick && price && (
+              <div className="muted">
+                At the price of now, {tick.humanPrice.toFixed(2)}, you {deal} BCH at{' '}
+                <span className="mono">{price}</span> or better.
+              </div>
             )}
           </div>
 

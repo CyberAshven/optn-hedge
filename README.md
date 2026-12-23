@@ -27,6 +27,7 @@ Non-custodial, peer-to-peer derivatives for **Bitcoin Cash**. Open hedged positi
 - **Reference Market Maker (`crates/optn-mm`):** A Rust bot that quotes both sides of each series around a mid premium and funds its own fills automatically, so the book is never empty. It also settles options that have ended.
 - **On-Chain Offers:** Lock coins once with the terms you accept, then walk away. Anyone can fill the offer into a contract with exactly those terms, in full or in part, and nobody needs your signature again. Cancel at any time; an expired offer is sent back to you. See [docs/onchain-offers.md](docs/onchain-offers.md).
 - **Options Without an Oracle:** The writer locks BCH or dollar tokens, the buyer pays a premium for the right to swap at a fixed price until a fixed date. A holder who does nothing is normally paid out too: after the end anybody may swap for them, and has to give them a share that starts at everything and falls until it pays somebody to do it. Our bot does, but nobody has to, so with a lot at stake the holder should swap before the end. The contract never reads a price, so nothing can be liquidated. On chipnet only until it is audited. See [docs/options.md](docs/options.md).
+- **Market Prices From Our Own Order Book:** The Market page and `GET /api/v1/market` show for every end date at which price BCH can be sold and bought right now, in both contracts, with the spread. Every price is a link to the form that trades it. The prices are only shown: no contract settles on them. See [docs/market.md](docs/market.md).
 - **Independent Start-Price Check:** New contracts stop when the settlement oracle's BCH/USD price is more than 2% away from Chainlink's, or when Chainlink cannot be read. Contracts that are already open settle on their own oracle only.
 - **Signed Orders with Proof of Funds:** Orders are signed by the trader's key and must point at unspent coins locked to that key that cover the order. Each fill becomes its own contract, started at the oracle price published after the batch closed.
 - **Wallet Connection with WizardConnect:** Pair Paytaca, Selene or any WizardConnect wallet by QR code or `wiz://` link (Nostr relay, no account or API key). The wallet shares its public keys; it signs each order and funding transaction, and keys never leave it.
@@ -49,6 +50,7 @@ optn-hedge/
 ├── docs/contracts.md         # The two contracts compared: with an oracle, and without one
 ├── docs/onchain-offers.md    # On-chain offer format, rules and API for wallets, bots and matchers
 ├── docs/options.md           # Options without an oracle: format, rules and API
+├── docs/market.md            # Market prices from the order book: how they are made, and the feed
 ├── docs/archive/             # AnyHedge Whitepaper PDF, Numerical Analysis Audit PDF, archived snapshots
 ├── MATCHING_ENGINE_PLAN.md   # Matching engine, no-LP liquidity model, oracle strategy, prior art
 ├── PRODUCTION_ROADMAP.md     # Mainnet production roadmap (Rust-first architecture)
@@ -112,6 +114,7 @@ Supporting endpoints: `GET /api/v1/series/:id/required-funds` and `POST /api/v1/
 
 The order book is public and the API allows any origin (CORS), so any wallet, dashboard or bot can use it without asking:
 
+- **Show** what BCH costs on a later day, with the spread, from `GET /api/v1/market`. The numbers are in [docs/market.md](docs/market.md).
 - **Read** every open order with its signature and funding coins from `GET /api/v1/orders`, the book levels from `GET /api/v1/series`, and live updates from the `/ws` WebSocket.
 - **Post** orders signed by the trader's own key with `POST /api/v1/orders`; the signing digests are in `crates/optn-match/src/digest.rs`.
 - **Check** every match: `GET /api/v1/batches` returns each batch's exact input and result, and running the input through `crates/optn-match` must give the same fills and hashes.

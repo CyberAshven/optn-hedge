@@ -2,12 +2,14 @@
 //! or buy it by taking that offer. These prices are for looking at. No contract
 //! settles on one, and none is liquidated by one. `docs/market.md` explains them.
 
-use crate::option::{OptionKind, OptionTerms};
+use crate::option::{OptionCoin, OptionKind, OptionTerms};
 use crate::tx::Assets;
 use crate::SATS_PER_BCH;
+use serde::Deserialize;
 
 /// What somebody does with BCH who takes an offer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Deal {
     Sell,
     Buy,
@@ -40,9 +42,17 @@ pub fn hedge_price(deal: Deal, start_price: i64, premium_bps: i32) -> Option<i64
     price(deal, i128::from(start_price) * 10_000, sold)
 }
 
-/// For whoever buys an option and uses it. Who does not need to use it did
-/// better than this price: it is the least they sell for, or the most they buy for.
-pub fn option_level(terms: &OptionTerms, collateral: &Assets) -> Option<(Deal, Level)> {
+/// What changes hands when somebody buys an option and uses it.
+struct Used {
+    deal: Deal,
+    money: i128,
+    /// The BCH the right is for, and what a holder parts with or gets once
+    /// everything is paid.
+    satoshis: i64,
+    moved: i128,
+}
+
+fn used(terms: &OptionTerms, collateral: &Assets) -> Option<Used> {
     let (given, premium) = (&terms.strike, i128::from(terms.premium_satoshis));
     let (deal, tokens, satoshis, moved) = match terms.kind() {
         // The satoshis under the dollars a holder gets pay for the way there.
@@ -56,9 +66,37 @@ pub fn option_level(terms: &OptionTerms, collateral: &Assets) -> Option<(Deal, L
             (Deal::Buy, &given.token, collateral.satoshis, moved)
         }
     };
-    let money = i128::from(tokens.as_ref()?.amount) * SATS_PER_BCH;
+    Some(Used {
+        deal,
+        money: i128::from(tokens.as_ref()?.amount) * SATS_PER_BCH,
+        satoshis,
+        moved,
+    })
+}
+
+/// For whoever buys an option and uses it. Who does not need to use it did
+/// better than this price: it is the least they sell for, or the most they buy for.
+pub fn option_level(terms: &OptionTerms, collateral: &Assets) -> Option<(Deal, Level)> {
+    let Used {
+        deal,
+        money,
+        satoshis,
+        moved,
+    } = used(terms, collateral)?;
     let price = price(deal, money, moved)?;
     Some((deal, Level { price, satoshis }))
+}
+
+/// The price of `option_level` for options that somebody buys together.
+pub fn options_price(options: &[OptionCoin]) -> Option<i64> {
+    let used = options.iter().map(|o| used(&o.terms, &o.coin.assets));
+    let used: Vec<Used> = used.collect::<Option<_>>()?;
+    let deal = used.first()?.deal;
+    if used.iter().any(|one| one.deal != deal) {
+        return None;
+    }
+    let money = used.iter().map(|one| one.money).sum();
+    price(deal, money, used.iter().map(|one| one.moved).sum())
 }
 
 /// The best price at which at least `least` satoshis are on offer, how much there
@@ -85,6 +123,7 @@ pub fn best<T>(deal: Deal, mut offers: Vec<(Level, T)>, least: i64) -> Option<(L
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::draft::Holding;
     use crate::option::PUT_SATOSHIS;
     use crate::tx::TokenAmount;
 
@@ -188,6 +227,43 @@ mod tests {
         assert_eq!(call(1_000_000, 180, 2_000_000), None);
         // Less than one cent for a whole BCH.
         assert_eq!(put(200_000_000, 1, 546), None);
+    }
+
+    #[test]
+    fn options_bought_together_have_one_price() {
+        let coin = |terms: OptionTerms, assets: Assets| {
+            let coin = Holding {
+                txid: String::new(),
+                vout: 0,
+                assets,
+            };
+            OptionCoin { terms, coin }
+        };
+        let bch = |satoshis| Assets {
+            satoshis,
+            token: None,
+        };
+        let put = |premium| {
+            let collateral = Assets {
+                satoshis: PUT_SATOSHIS,
+                token: dollars(162),
+            };
+            coin(terms(bch(1_000_000), premium), collateral)
+        };
+        let call = |premium| {
+            let strike = Assets {
+                satoshis: 1_000,
+                token: dollars(189),
+            };
+            coin(terms(strike, premium), bch(1_000_000))
+        };
+        assert_eq!(options_price(&[put(17_170)]), Some(15_926));
+        assert_eq!(options_price(&[call(36_500)]), Some(19_637));
+        // 3.24 dollars for 0.0204 BCH, and 3.78 dollars for 0.01958 BCH.
+        assert_eq!(options_price(&[put(10_000), put(30_000)]), Some(15_882));
+        assert_eq!(options_price(&[call(10_000), call(30_000)]), Some(19_306));
+        assert_eq!(options_price(&[put(10_000), call(10_000)]), None);
+        assert_eq!(options_price(&[]), None);
     }
 
     #[test]

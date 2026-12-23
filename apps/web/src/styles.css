@@ -13,6 +13,9 @@
   --amber: #f59e0b;
   --red: #fb7185;
   --red-dim: rgba(251, 113, 133, 0.14);
+  /* The two sides of the market. Told apart with every kind of colour vision, on a card. */
+  --sell: #338ced;
+  --buy: #e76624;
   --radius: 12px;
   --font-sans: Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -65,10 +68,12 @@ a:hover {
 
 .navbar-inner {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  min-height: 68px;
+  gap: 6px 12px;
+  padding-top: 10px;
+  padding-bottom: 10px;
 }
 
 .brand {
@@ -98,11 +103,14 @@ a:hover {
   border-radius: 999px;
 }
 
+/* A row of its own, because the tabs do not fit beside the brand and the wallet button. */
 .nav-links {
   display: flex;
   align-items: center;
   gap: 3px;
   flex-wrap: wrap;
+  order: 3;
+  width: 100%;
 }
 
 .nav-btn {
@@ -135,20 +143,10 @@ a:hover {
   white-space: nowrap;
 }
 
-/* Below this width the tabs do not fit beside the brand and the wallet button: they get their own row. */
-@media (max-width: 1280px) {
-  .navbar-inner {
-    flex-wrap: wrap;
-    row-gap: 6px;
-    padding-top: 10px;
-    padding-bottom: 10px;
-  }
-
-  .nav-links {
-    order: 3;
-    width: 100%;
-    flex-wrap: nowrap;
-    overflow-x: auto;
+/* On a phone the tabs take several rows, which must not cover the page while it scrolls. */
+@media (max-width: 700px) {
+  .navbar {
+    position: static;
   }
 }
 
@@ -571,4 +569,217 @@ th {
 .startup-error h1 {
   font-size: 1.25rem;
   margin-bottom: 0.75rem;
+}
+
+/* Market */
+.muted {
+  color: var(--text-muted);
+  font-size: 0.88rem;
+}
+
+.is-wished {
+  border-color: var(--emerald);
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+  font-size: 0.86rem;
+}
+
+.legend svg {
+  margin-right: 7px;
+  vertical-align: middle;
+}
+
+.range-charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+  gap: 8px 28px;
+}
+
+.range-charts h3 {
+  margin: 18px 0 10px;
+  font-size: 0.95rem;
+}
+
+.range-chart {
+  position: relative;
+}
+
+.range-chart svg {
+  display: block;
+}
+
+.range-chart text {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.range-chart .axis {
+  fill: var(--text-muted);
+}
+
+.range-chart .value {
+  fill: var(--text);
+  font-weight: 600;
+}
+
+.range-chart .grid {
+  stroke: var(--border);
+}
+
+.range-chart .range {
+  stroke: var(--text-muted);
+  stroke-width: 2;
+  opacity: 0.6;
+}
+
+.range-chart .band {
+  fill: rgba(255, 255, 255, 0.05);
+}
+
+.range-chart .target {
+  fill: transparent;
+  outline: none;
+}
+
+line.now {
+  stroke: var(--text);
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
+}
+
+.mark-sell,
+.mark-buy {
+  stroke: var(--bg-card);
+  stroke-width: 2;
+  paint-order: stroke;
+}
+
+.mark-sell {
+  fill: var(--sell);
+}
+
+.mark-buy {
+  fill: var(--buy);
+}
+
+.chart-tip {
+  position: absolute;
+  top: 8px;
+  padding: 9px 12px;
+  font-size: 0.86rem;
+  line-height: 1.6;
+  white-space: nowrap;
+  pointer-events: none;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+}
+
+.chart-tip svg {
+  display: inline;
+  margin-right: 7px;
+}
+
+.market-table td:not(:first-child),
+.market-table thead th:not(:first-child) {
+  text-align: right;
+}
+
+.market-table small {
+  display: block;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+.market-table a {
+  display: block;
+  margin: -6px -8px;
+  padding: 6px 8px;
+  color: var(--text);
+  font-weight: 700;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+}
+
+.market-table a:hover,
+.market-table a:focus-visible {
+  text-decoration: none;
+  border-color: var(--emerald);
+}
+
+.market-table a small {
+  font-weight: 400;
+}
+
+.market-table tbody th {
+  padding-top: 20px;
+  font-size: 0.88rem;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.market-table tbody th strong {
+  margin-right: 8px;
+  color: var(--text);
+}
+
+/* On a phone every date is a block: the two prices beside each other, and the rest below. */
+@media (max-width: 700px) {
+  .market-table,
+  .market-table tbody {
+    display: block;
+  }
+
+  .market-table thead {
+    display: none;
+  }
+
+  .market-table tr {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .market-table td,
+  .market-table tbody th {
+    padding: 6px 4px;
+    border: none;
+  }
+
+  .market-table td:first-child,
+  .market-table td[colspan],
+  .market-table tbody th {
+    grid-column: 1 / -1;
+  }
+
+  .market-table td:first-child {
+    font-weight: 700;
+  }
+
+  .market-table td:not(:first-child) {
+    text-align: left;
+  }
+
+  .market-table .is-empty {
+    display: none;
+  }
+
+  .market-table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 4px;
+    font-family: var(--font-sans);
+    font-size: 0.76rem;
+    color: var(--text-muted);
+  }
+
+  .market-table a {
+    margin: 0;
+  }
 }

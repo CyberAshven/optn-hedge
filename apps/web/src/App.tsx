@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   EnrichedP2POffer,
   MatchedContract,
@@ -14,11 +14,12 @@ import { WizardConnectWallet, type WalletStatus } from './wallet/wizardConnect';
 import { ContractsPage } from './pages/ContractsPage';
 import { DocsPage } from './pages/DocsPage';
 import { LandingPage } from './pages/LandingPage';
+import { MarketPage } from './pages/MarketPage';
 import { OnchainOffersPage } from './pages/OnchainOffersPage';
 import { OptionsPage } from './pages/OptionsPage';
 import { OrderbookPage } from './pages/OrderbookPage';
 import { TradePage } from './pages/TradePage';
-import { tabOfHash, type PageTab } from './tabs';
+import { readLink, type PageTab } from './tabs';
 
 const STORAGE_IDENTITY_KEY = 'optn_hedge_identity_v1';
 const STORAGE_CANCEL_TOKENS_KEY = 'optn_hedge_cancel_tokens_v1';
@@ -29,7 +30,8 @@ const openTab = (tab: PageTab) => {
 };
 
 export function App() {
-  const [linkedTab, setLinkedTab] = useState<PageTab>(() => tabOfHash(window.location.hash));
+  const [hash, setHash] = useState(window.location.hash);
+  const { tab: linkedTab, wish } = useMemo(() => readLink(hash), [hash]);
   const [oracles, setOracles] = useState<OracleWithTick[]>([]);
   const [oracleStatus, setOracleStatus] = useState<OracleRelayStatusDto | null>(
     null,
@@ -105,7 +107,7 @@ export function App() {
   }, [refreshAll]);
 
   useEffect(() => {
-    const follow = () => setLinkedTab(tabOfHash(window.location.hash));
+    const follow = () => setHash(window.location.hash);
     window.addEventListener('hashchange', follow);
     return () => window.removeEventListener('hashchange', follow);
   }, []);
@@ -267,6 +269,7 @@ export function App() {
             onNavigate={openTab}
           />
         )}
+        {activeTab === 'market' && <MarketPage hasOptions={hasOptions} />}
         {activeTab === 'trade' && (
           <TradePage
             oracles={oracles}
@@ -279,6 +282,9 @@ export function App() {
         )}
         {activeTab === 'auction' && (
           <AuctionPage
+            key={hash}
+            wish={wish}
+            oracles={oracles}
             wallet={wallet}
             walletStatus={walletStatus}
             onOpenWallet={() => setWalletOpen(true)}
@@ -287,6 +293,8 @@ export function App() {
         )}
         {activeTab === 'offers' && (
           <OnchainOffersPage
+            key={hash}
+            wish={wish}
             oracles={oracles}
             wallet={wallet}
             walletStatus={walletStatus}
@@ -295,6 +303,8 @@ export function App() {
         )}
         {activeTab === 'options' && (
           <OptionsPage
+            key={hash}
+            wish={wish}
             oracles={oracles}
             network={network}
             wallet={wallet}
