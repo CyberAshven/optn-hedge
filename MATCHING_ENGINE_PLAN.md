@@ -160,7 +160,7 @@ Status (Phases 1 to 3: 2026-12-10; Phase 7: 2026-12-22):
 | **6** | Persistence/hardening (roadmap Phase 4), mainnet canary (roadmap Phase 5) with low size caps | 5 | |
 | **7** | **Offer covenants (on-chain intents)**: maker locks funds in a CashScript covenant that may only be spent into an AnyHedge v0.12 output whose parameters lie within the maker's signed bounds (series, premium, size, expiry), verifying the oracle start message with `checkDataSig` and recomputing the P2SH32 address in-script; maker can reclaim anytime with their key. Takers/solvers fill permissionlessly in one tx. Server becomes an indexer. **Output-reuse rule:** each offer input must be bound 1:1 to the output it checks (input index → output index, or a per-offer nonce in the contract), otherwise one taker output can satisfy two offers and steal from the second maker — the exact problem GP documented for calculated outputs (BCR topic 1423). | 6 | Removes free option and server trust in matching. **New contract → needs external audit.** Built 2026-12-22; the audit is still open. |
 | **8** | Solver auction for bundles over offer covenants; optional on-chain solver bond covenant | 7 | Only if volume justifies it |
-| **9** | **Option contract without an oracle** (§6.5): right to buy or sell BCH for a stablecoin token at a fixed strike, premium in BCH, writer offers it on chain like a Phase 7 offer | 7 | New contract, needs an external audit. Chipnet prototype first |
+| **9** | **Option contract without an oracle** (§6.5): right to buy or sell BCH for a stablecoin token at a fixed strike, premium in BCH, writer offers it on chain like a Phase 7 offer | 7 | On chipnet since 2026-12-23 ([docs/options.md](docs/options.md)). New contract, needs an external audit |
 
 **One-month demo = Phases 0, 2 and a minimal 3 on chipnet.**
 
@@ -243,7 +243,7 @@ The team asked whether prices from our own order book could start liquidations, 
 
 So the order book only brings traders together. What does remove the oracle is a contract that needs no price: an **option settled by swapping coins** at a fixed strike. No oracle, no liquidation, nothing for OPTN to answer for. The writer locks BCH or stablecoin tokens, the holder pays a premium in BCH and may swap until the end, and after it anybody can send the coins back to the writer. [docs/contracts.md](docs/contracts.md) compares it with today's contract.
 
-Both stay. The hedge contract is the only one that pays out dollars from BCH alone, so it launches with small limits and says plainly that an outside oracle settles it. The option contract is next: a chipnet prototype with a test token, then the choice of stablecoins, then an audit.
+Both stay. The hedge contract is the only one that pays out dollars from BCH alone, so it launches with small limits and says plainly that an outside oracle settles it. The option contract runs on chipnet with a test token ([docs/options.md](docs/options.md)). Next are the choice of stablecoins and an audit.
 
 ### 6.6 Research: BCH hashrate as a price reference
 
