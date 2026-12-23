@@ -39,6 +39,12 @@ An option that is worth nothing is not worth settling, and goes home after the 1
 
 The market maker bot in [crates/optn-mm](../crates/optn-mm) settles options too. It does not wait for the least: it gives the holder the whole gain at the current price, less 0.5% of the strike and about 2,000 sats for its costs. The price it goes by is the signed one of the dollar series, and without one from the last ten minutes it waits. It pays at most 1 BCH a day for the strikes of puts, unless whoever runs it sets another limit. It runs next to this server on chipnet, and anybody can run another one.
 
+## Who writes them
+
+Anybody who has the coins to lock. The form on the page starts with a price and a date that many writers use, so that their options can be compared and bought together: a round price near the one of now, and 12:00 UTC as the end, from a week on always on a Friday. The premium it starts with is about fair if BCH moves by 70% in a year, with 1% on top. All of that can be changed.
+
+The bot can do it too. If whoever runs it names some days, it keeps rights to sell and rights to buy on offer around the price of now, and puts new ones in the place of the old when BCH moves. On chipnet ours does. What it asks, what limits it and what it can lose is in [crates/optn-mm](../crates/optn-mm/README.md#options-on-offer). The premium is all that a writer earns, and what a sold option costs them when BCH moves far is limited only by the coins they locked.
+
 ## What it cannot guarantee
 
 - **That somebody settles.** The contract makes it pay, but somebody has to do it. If nobody does within the 12 hours, the coins go back to the writer and the holder gets nothing. Where only one bot is watching, it could also wait until the share is small. A bot has only so much to pay with, too, and anybody can use that up with options of their own, the writer included. A holder with a lot at stake should use the right by hand before the end.
@@ -105,7 +111,9 @@ The list of dollar tokens is part of the code of the page and the server ([crate
 | POST | `/api/v1/chain/utxos` | Coins of `{ "addresses", "tokens": true }`, with those that carry fungible tokens |
 | POST | `/api/v1/test-dollars` | Broadcast a claim of test dollars, on chipnet only: `{ "signedTransactionHex" }` |
 
-A list has at most 2,000 options. When there are more, those that one of the `publicKeys` has bought stay, and after them the largest, with room for both kinds. So filling the book never hides an option from whoever bought it, and pushing out an offer takes a thousand others that each lock more.
+A list has at most 2,000 options. When there are more, those stay that one of the `publicKeys` has bought or signed as the writer, and after them the largest, with room for both kinds. So filling the book never hides an option from whoever bought it or wrote it, and pushing out an offer takes a thousand others that each lock more. An offer that nobody bought leaves the list for good a week after its end.
+
+`signedByWriter` says whether the key of the writer signed the transaction that made the offer. Anybody can make one in the name of somebody else, and give away their own coins with it. A bot that keeps count of its options has to count those only that it signed.
 
 The status is `open`, `bought`, `exercised`, `settled` (with `payout`, what the holder got), `expired`, `cancelled`, `refunded` (nobody bought it) or `dropped` (the network does not show its transaction, or did not answer when it was sent; it is `open` again if it turns up). The WebSocket sends `{ "type": "option_updated", "option" }` on every change.
 

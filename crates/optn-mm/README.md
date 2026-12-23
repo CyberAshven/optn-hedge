@@ -1,6 +1,6 @@
 # optn-mm
 
-Reference market maker for OPTN Hedge. It keeps one short and one long order open in each configured series, priced `mid ± half_spread` basis points, each backed by one of its own coins. When an order is matched it commits that coin to the contract's funding and signs its inputs, so its fills fund without a person. It also takes on-chain offers whose premium is at least as good as its own quote, and pays out options that have ended, so that a holder has nothing to do. It is an ordinary trader with its own key: it never holds anyone else's funds.
+Reference market maker for OPTN Hedge. It keeps one short and one long order open in each configured series, priced `mid ± half_spread` basis points, each backed by one of its own coins. When an order is matched it commits that coin to the contract's funding and signs its inputs, so its fills fund without a person. It also takes on-chain offers whose premium is at least as good as its own quote, and pays out options that have ended, so that a holder has nothing to do. If you name some days, it keeps options of its own on offer as well. It is an ordinary trader with its own key: it never holds anyone else's funds.
 
 ```bash
 cargo build --release --locked -p optn-mm
@@ -22,8 +22,15 @@ optn-mm run        # loop
 | `MM_MAX_FEE_BPS` | `100` | Largest settlement fee the bot accepts in a prepared take |
 | `MM_SETTLE_MARGIN_BPS` | `50` | What settling an ended option has to earn, as a part of its strike; `none` settles none |
 | `MM_SETTLE_DAILY_SATS` | `100000000` | Most BCH to pay for the strikes of ended options in 24 hours, in sats |
+| `MM_OPTION_DAYS` | none | Options to keep on offer: for how many days they run at least, for example `1,7,30`. Each number makes one end date |
+| `MM_OPTION_SATS` | `1000000` | BCH that one option is about, in sats |
+| `MM_OPTION_LOTS` | `5` | Equal options at each price, 20 at most |
+| `MM_OPTION_PRICES` | `3` | Prices for selling and as many for buying at each end date, 20 at most |
+| `MM_OPTION_VOLATILITY` | `70` | How far BCH moves in a year, in percent. The more it moves, the more an option is worth |
+| `MM_OPTION_MARGIN_BPS` | `100` | What the bot asks above that worth, as a part of the BCH, 20 at least |
+| `MM_OPTION_MAX_SATS` | `100000000` | Most BCH that its rights to sell are about, and the same again for its rights to buy |
 | `MM_POLL_SECONDS` | `5` | Funding check interval (must be well under the server's signing window) |
-| `MM_REQUOTE_SECONDS` | `30` | Quote refresh interval |
+| `MM_REQUOTE_SECONDS` | `30` | How often quotes and options are looked at |
 
 Coins: each open quote reserves one coin that covers the order (`/api/v1/series/:id/required-funds`), so fund the bot with several coins rather than one large one. A partly filled order is cancelled and re-quoted with a fresh coin. Add the bot's IP to `RATE_LIMIT_EXEMPT_IPS` on the server.
 
@@ -34,6 +41,20 @@ Ended options: when an option is over, anybody may do the swap for its holder an
 The contract knows no price, but this bot goes by one: the signed price of the dollar series. Without one from the last ten minutes it settles nothing.
 
 It pays with BCH for puts and with dollar tokens for calls, from coins that no quote and no matched contract of it needs, the largest first. `MM_SETTLE_DAILY_SATS` limits the BCH. With real dollars a settlement is a trade at the market price, and the limit says how much BCH the bot turns into dollars in a day. On chipnet it is what protects the bot: test dollars are free, so anybody can lock some of them, ask for a lot of BCH and let the bot pay. There the bot also fetches the dollars it needs itself. The bot counts from its start, so a restart begins a new day.
+
+## Options on offer
+
+With `MM_OPTION_DAYS` the bot writes options ([`contracts/option.cash`](../../contracts/option.cash)): rights to sell BCH and rights to buy it, so that the market for them has two sides.
+
+- **Prices and dates.** The first price is the nearest round one at which the right is worth something now, and the others are farther away. While BCH costs 182.55 dollars that is 185, 180 and 175 for selling, and 180, 185 and 190 for buying. All of them end at 12:00 UTC, and those that run for a week or longer on a Friday. The page suggests the same prices and dates to everybody who writes an option by hand, so the offers of many writers can be compared, and bought together.
+- **Premium.** What the right is about worth by the formula of Black and Scholes with `MM_OPTION_VOLATILITY`, and `MM_OPTION_MARGIN_BPS` on top. The price of now is the signed one of the dollar series.
+- **When BCH moves.** An offer stays while it earns between half of the margin and twice the margin. Otherwise a new one takes its place in the same transaction. Offers stand for six hours at most and are written anew 90 minutes before that. If the last signed price is older than ten minutes, the bot takes all of them back.
+- **Limit.** `MM_OPTION_MAX_SATS` counts what is on offer, what is sold, and what was used within a day after it was written. Only options that the bot signed itself count. Anybody can write one in its name, which costs the bot nothing.
+- **Coins.** Rights to buy lock BCH, and rights to sell lock dollar tokens, from coins that no quote needs. With the defaults and `1,7,30` that is up to 0.45 BCH and about 80 dollars. On chipnet the bot fetches the dollars itself.
+
+**What it can lose.** The premium is all that a writer earns. When BCH moves far, a sold option costs the bot everything the swap gains for the holder, and nothing limits that but the coins it locked. The bot does not protect itself against this with other trades. It also looks at the price only every `MM_REQUOTE_SECONDS`, so somebody who is faster can buy what has just become too cheap. Start with a low limit.
+
+## Checks before it signs
 
 Matched orders: before the bot commits a coin or signs, it checks its own signature on the order the server matched, that the contract has the terms of the order's series, starts at a price the oracle signed that is within 1% of the current one, is no larger than the order and pays out to the bot's key, and that the funding transaction puts the exact amount into that contract and costs the bot no more than the order allows. If anything differs it signs nothing and says so in the log.
 

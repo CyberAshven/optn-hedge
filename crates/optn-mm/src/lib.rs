@@ -226,6 +226,21 @@ impl Resting {
     }
 }
 
+/// The last price of an oracle in what the server knows, if it is signed and recent.
+fn price_in(oracles: &Value, oracle: &Oracle, now_seconds: i64) -> Result<i64, String> {
+    let entries = oracles["oracles"].as_array().into_iter().flatten();
+    let tick = entries
+        .filter(|entry| entry["publicKey"] == oracle.public_key.as_str())
+        .map(|entry| &entry["latestTick"])
+        .next()
+        .ok_or("the server has no price of this oracle")?;
+    let signed = SignedPrice {
+        message_hex: read(&tick["rawMessageHex"], "price message")?,
+        signature_hex: read(&tick["signatureHex"], "price signature")?,
+    };
+    Ok(check_signed_price(&signed, &oracle.public_key, now_seconds)?.price)
+}
+
 fn read<T: DeserializeOwned>(value: &Value, what: &str) -> Result<T, String> {
     T::deserialize(value).map_err(|e| format!("{what}: {e}"))
 }
@@ -417,19 +432,12 @@ impl Bot {
 
     /// The latest price the server has, if the oracle signed it a short while ago.
     fn current_price(&self, oracle: &Oracle, now_seconds: i64) -> Result<i64, String> {
-        let value = self.call("GET", "/api/v1/oracles", None)?;
-        let tick = value["oracles"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|entry| entry["publicKey"] == oracle.public_key.as_str())
-            .map(|entry| &entry["latestTick"])
-            .ok_or("the server has no price of this oracle")?;
-        let signed = SignedPrice {
-            message_hex: read(&tick["rawMessageHex"], "price message")?,
-            signature_hex: read(&tick["signatureHex"], "price signature")?,
-        };
-        Ok(check_signed_price(&signed, &oracle.public_key, now_seconds)?.price)
+        price_in(&self.oracles()?, oracle, now_seconds)
+    }
+
+    /// What the server knows about each oracle.
+    fn oracles(&self) -> Result<Value, String> {
+        self.call("GET", "/api/v1/oracles", None)
     }
 
     fn coins(&self) -> Result<Vec<Coin>, String> {

@@ -985,10 +985,15 @@ impl Writer {
 
     async fn round_at(&self, time: i64, price: i64) -> Vec<String> {
         self.world.price_at(time, price);
+        self.round_without_news(time).await.unwrap()
+    }
+
+    /// One round with the last price that the server has.
+    async fn round_without_news(&self, time: i64) -> Result<Vec<String>, String> {
         let oracle = self.world.app.prices.catalog[0].clone();
         let bot = self.bot.clone();
         let round = move || bot.lock().unwrap().write_options(&oracle, time);
-        tokio::task::spawn_blocking(round).await.unwrap().unwrap()
+        tokio::task::spawn_blocking(round).await.unwrap()
     }
 
     fn options(&self, status: OptionStatus) -> Vec<OptionRecord> {
@@ -1137,6 +1142,27 @@ async fn an_offer_of_the_bot_ends_by_itself_and_is_written_anew_before() {
     let offers = writer.options(OptionStatus::Open);
     assert_eq!(offers.len(), 4);
     assert!(offers.iter().all(|o| o.terms.offer_end == end + 16_201));
+}
+
+/// Whoever knows the price could take what is too cheap by now.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_bot_offers_nothing_without_a_price() {
+    let writer = Writer::new(small_shelf()).await;
+    let time = writer.world.next_price(40_000).message.timestamp;
+    let count = |status| writer.options(status).len();
+    writer.round_at(time, 40_000).await;
+    assert_eq!(count(OptionStatus::Open), 4);
+    // A price counts for ten minutes.
+    let log = writer.round_without_news(time + 600).await;
+    assert_eq!(log.unwrap(), [""; 0]);
+    let log = writer.round_without_news(time + 601).await.unwrap();
+    assert_eq!(log.len(), 3, "{log:?}");
+    assert!(log[0].starts_with("nothing is on offer without a price"));
+    assert!(all_begin_with(&log[1..], "took back 2 options"), "{log:?}");
+    assert_eq!(count(OptionStatus::Cancelled), 4);
+    assert!(writer.round_without_news(time + 602).await.is_err());
+    writer.round_at(time + 660, 40_000).await;
+    assert_eq!(count(OptionStatus::Open), 4);
 }
 
 /// A buyer who uses every option at once could take all BCH of the bot for free test dollars.

@@ -10,7 +10,7 @@ A public test deployment on BCH chipnet (test coins, no real value): the server,
    MM_WALLET_FILE=/abs/path/mm-wallet.json   # bot key: bare WIF or JSON with "wif"; mode 600
    ```
 
-2. Fund the bot's address (`optn-mm address`) with several chipnet coins, about 0.15 tBCH each. It needs one for every quote and a few more to replace those that are filled. To settle options that have ended, add one larger coin: the bot pays up to 0.3 tBCH a day for them (`MM_SETTLE_DAILY_SATS`), and takes the largest coin first. It fetches test dollars itself.
+2. Fund the bot's address (`optn-mm address`) with about 16 chipnet coins of 0.15 tBCH each. It needs one for each of its twelve quotes and a few more to replace those that are filled. Add a larger one of about 1 tBCH for the options: those on offer lock up to 0.45 tBCH, and the bot pays up to 0.3 tBCH a day for the ones that have ended (`MM_SETTLE_DAILY_SATS`). It fetches test dollars itself. With `MM_OPTION_DAYS=` in `.env` it writes no options.
 3. `docker compose -f deploy/chipnet-demo/compose.yml up -d --build`
 4. Publish it over HTTPS, for example with Tailscale Funnel (anyone can open the link; no Tailscale account needed to visit):
 

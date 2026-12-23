@@ -4,8 +4,8 @@
 //!
 //! It asks what a right is about worth, and a margin. When BCH moves, an offer
 //! becomes too cheap or too dear, and a new one takes its place in the same
-//! transaction. Without the bot all of them end within hours, so nobody can take
-//! one at the price of yesterday.
+//! transaction. Without a price the bot takes all of them back, and without the
+//! bot they end within hours, so nobody can take one at the price of yesterday.
 //!
 //! The premium is all that a writer can earn. For a sold option they give up what
 //! the swap gains for its holder, and that has no limit but the collateral. The
@@ -13,7 +13,7 @@
 //! about.
 
 use crate::keeper::in_token_units;
-use crate::{read, Bot};
+use crate::{price_in, read, Bot};
 use optn_core::draft::{Holding, WalletCoin, TOKEN_OUTPUT_SATOSHIS};
 use optn_core::option::{
     build_cancel, build_offers, OptionCoin, OptionKind, OptionTerms, MAX_LOTS, MIN_SATOSHIS,
@@ -267,7 +267,8 @@ impl Shelf {
 
 impl Bot {
     /// Keeps the shelf filled: takes back what is too cheap, too dear or about to
-    /// end, and writes what is missing. `oracle` signs the price the bot goes by.
+    /// end, and writes what is missing. `oracle` signs the price the bot goes by,
+    /// and while there is none the shelf is empty.
     pub fn write_options(
         &mut self,
         oracle: &Oracle,
@@ -279,11 +280,25 @@ impl Bot {
         };
         let dollar = dollar_tokens(self.config.network).first();
         let dollar = dollar.ok_or("options need a dollar token, and this network has none")?;
-        let price = in_token_units(self.current_price(oracle, now_seconds)?, oracle, dollar);
+        let oracles = self.oracles()?;
         let offers = self.own_options("open")?.into_iter();
-        let offers = offers.map(|option| option.held).collect();
-        let sold = self.sold_options(now_seconds)?;
-        let chores = shelf.chores(offers, &sold, dollar, price, now_seconds);
+        let offers: Vec<_> = offers.map(|option| option.held).collect();
+        let (price, chores) = match price_in(&oracles, oracle, now_seconds) {
+            Ok(price) => {
+                let price = in_token_units(price, oracle, dollar);
+                let sold = self.sold_options(now_seconds)?;
+                let chores = shelf.chores(offers, &sold, dollar, price, now_seconds);
+                (price, chores)
+            }
+            Err(e) if offers.is_empty() => return Err(e),
+            // Somebody else may know the price, and take what is too cheap by now.
+            Err(e) => {
+                log.push(format!("nothing is on offer without a price: {e}"));
+                let missing = Vec::new();
+                let stale = offers;
+                (0, Chores { stale, missing })
+            }
+        };
         let Chores { mut stale, missing } = chores;
         let is_resting = |coin: &Holding| self.resting.contains(&coin.outpoint(), now_seconds);
         stale.retain(|offer| !is_resting(&offer.coin));
