@@ -3,7 +3,6 @@ WORKDIR /app
 
 COPY package.json package-lock.json* tsconfig.base.json ./
 COPY packages/shared/package.json packages/shared/
-COPY apps/server/package.json apps/server/
 COPY apps/oracle/package.json apps/oracle/
 COPY apps/web/package.json apps/web/
 COPY vendor vendor

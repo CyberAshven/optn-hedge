@@ -38,6 +38,11 @@ function timeLeft(seconds: number): string {
   return `${Math.floor(seconds / (24 * HOUR))} days left`;
 }
 
+/** The server opens no contract unless the price check says the prices agree. */
+function isPaused(guard: PriceGuardStatusDto | null): boolean {
+  return guard !== null && guard.enabled && guard.status !== 'agrees';
+}
+
 function GuardLine({ guard }: { guard: PriceGuardStatusDto | null }) {
   if (!guard?.enabled) return null;
   const reference = guard.referencePriceUsd === null ? '' : ` (${guard.referencePriceUsd.toFixed(2)} USD)`;
@@ -49,11 +54,17 @@ function GuardLine({ guard }: { guard: PriceGuardStatusDto | null }) {
       </div>
     );
   }
+  if (guard.status === 'unverified') {
+    return (
+      <div className="alert alert-error">
+        No new contracts right now: the Chainlink BCH/USD feed that start prices are checked against cannot be
+        reached. Offers stay open, and open contracts settle as usual.
+      </div>
+    );
+  }
   return (
     <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', marginTop: 0 }}>
-      {guard.status === 'agrees'
-        ? `Start prices are checked against the Chainlink BCH/USD feed${reference}. They agree.`
-        : 'The Chainlink feed that start prices are checked against cannot be reached right now.'}
+      Start prices are checked against the Chainlink BCH/USD feed{reference}. They agree.
     </p>
   );
 }
@@ -199,7 +210,7 @@ export function OnchainOffersPage({ oracles, wallet, walletStatus, onOpenWallet 
             <button
               type="button"
               className="btn btn-sm btn-primary"
-              disabled={busy || !sizeOk || guard?.status === 'deviates'}
+              disabled={busy || !sizeOk || isPaused(guard)}
               onClick={() =>
                 void run(async () => {
                   const taken = await takeOnchainOffer(wallet, offer, wanted, tick);

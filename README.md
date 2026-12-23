@@ -2,18 +2,30 @@
 
 Non-custodial, peer-to-peer derivatives for **Bitcoin Cash**. Open hedged positions, leveraged longs, and leveraged shorts directly against other traders — with a self-hosted web app, interactive contract simulator, live P2P orderbook, self-hosted price oracle service, and automated on-chain settlement watcher.
 
+## Two contracts: with an oracle, and without one
+
+| | 1. Hedge contract | 2. Option contract |
+| --- | --- | --- |
+| Uses an oracle | **Yes.** An outside oracle signs the price that decides the payout | **No.** The two sides swap coins at a price fixed on the first day |
+| Liquidation | Yes, when the price crosses a limit | None |
+| The most you can lose | Everything you locked | Holder: the premium. Writer: what the swap costs compared with the market |
+| Status | **Works on chipnet** | **Designed, not built yet** |
+
+[docs/contracts.md](docs/contracts.md) compares them in full, says what can go wrong with each, and how to try them on chipnet. The order book only brings traders together: it never decides a payout and never starts a liquidation.
+
 ## Highlights
 
 - **Pure P2P Counterparty Model (Zero LP Liability):** Peers post and match Hedge (1x Short), Leveraged Long, and Leveraged Short offers directly against each other. OPTN Labs takes **zero counterparty balance-sheet risk**.
 - **100% Self-Contained Repository:** All AnyHedge v0.12 contracts, SDKs, PriceOracle libraries, whitepaper, and audit PDFs are vendored inside `vendor/` and `docs/archive/` so OPTN Hedge builds and runs with zero dependency on external repositories.
 - **100% Local Settlement Fee Schedule:** Duration-based settlement fees (`~0.04%` at 2h up to `~1.11%` at 180d, configurable via `.env`) are computed locally with zero external fee-estimation API calls and split across configured payout recipients on-chain.
-- **Primary → Fallback Price Oracle Redundancy:** Includes a self-hosted Price Oracle service (`apps/oracle`) supporting both persistent relay mirroring and independent Schnorr price signing. `apps/server` automatically tries `PRIMARY_ORACLE_RELAY_URL` first, fails over to `FALLBACK_ORACLE_RELAY_URL` if primary is unset or unreachable, and recovers automatically when primary returns.
+- **Several Oracle Relays:** Hedge contracts settle on prices signed by an outside oracle that OPTN does not run. The server reads them from `PRIMARY_ORACLE_RELAY_URL`, then `BACKUP_ORACLE_RELAY_URL`, then `FALLBACK_ORACLE_RELAY_URL`, checks every signature, and goes back to the first one when it answers again. More relays help when a relay is down. They do not help against a wrong price, because they all pass on the messages of the same oracle. `apps/oracle` can run a relay of your own.
 - **On-Chain Funding Checks and Automatic Settlement:** The settlement watcher finds each contract's funding transaction through Fulcrum/Electrum, checks the exact contract amount and every fee output, then scans signed oracle prices in order and broadcasts the liquidation or maturity payout itself. Contracts closed some other way (for example by both traders agreeing to an early close) are detected and marked settled.
-- **Settle Without OPTN:** `npm --workspace @optn-hedge/server run settle -- /abs/path/contract.json --broadcast` settles a contract from its saved file ("Save contract file" on the Contracts page, or `GET /api/v1/contracts/:address`) using any Electrum server and oracle relay, so traders never depend on OPTN's server to get paid.
+- **Settle Without OPTN:** `optn-server settle contract.json --broadcast` pays out a contract from its saved file ("Save contract file" on the Contracts page, or `GET /api/v1/contracts/:address`) using any Electrum server and oracle relay, so traders never depend on OPTN's server to get paid. Build it with `cargo build --locked --release -p optn-server`.
+- **Rust Server (`crates/optn-server`):** One small binary with the API, the order books, contract funding and settlement. The contract math, scripts and signatures are in `crates/optn-core`, which gives the same bytes as the vendored AnyHedge library.
 - **Rust Matching Engine (`crates/optn-match`):** Deterministic batch auction for premium series, cleared once per oracle price update. Anyone can re-run a published batch and get the same fills and hashes.
 - **Reference Market Maker (`crates/optn-mm`):** A Rust bot that quotes both sides of each series around a mid premium and funds its own fills automatically, so the book is never empty.
 - **On-Chain Offers:** Lock coins once with the terms you accept, then walk away. Anyone can fill the offer into a contract with exactly those terms, in full or in part, and nobody needs your signature again. Cancel at any time; an expired offer is sent back to you. See [docs/onchain-offers.md](docs/onchain-offers.md).
-- **Independent Start-Price Check:** New contracts stop when the settlement oracle's BCH/USD price is more than 2% away from Chainlink's. Contracts that are already open settle on their own oracle only.
+- **Independent Start-Price Check:** New contracts stop when the settlement oracle's BCH/USD price is more than 2% away from Chainlink's, or when Chainlink cannot be read. Contracts that are already open settle on their own oracle only.
 - **Signed Orders with Proof of Funds:** Orders are signed by the trader's key and must point at unspent coins locked to that key that cover the order. Each fill becomes its own contract, started at the oracle price published after the batch closed.
 - **Wallet Connection with WizardConnect:** Pair Paytaca, Selene or any WizardConnect wallet by QR code or `wiz://` link (Nostr relay, no account or API key). The wallet shares its public keys; it signs each order and funding transaction, and keys never leave it.
 - **One-Transaction Funding:** Both traders' coins fund a contract in a single transaction. The server builds it, each wallet signs only its own inputs (WalletConnect `bch_signTransaction`), and nothing is broadcast unless both signatures check out and the price stayed within `FUNDING_MAX_PRICE_MOVE_BPS`. A side that misses its deadline loses the match; the other side's order goes back on the book.
@@ -23,14 +35,16 @@ Non-custodial, peer-to-peer derivatives for **Bitcoin Cash**. Open hedged positi
 ```text
 optn-hedge/
 ├── packages/shared/          # Shared TypeScript contract math, 9-oracle catalog, local fee schedule & splitter
-├── apps/server/              # Express 5 + WebSocket P2P orderbook, AnyHedge v0.12 compiler, settlement watcher
 ├── apps/oracle/              # Self-hosted OPTN Price Oracle (relay mirror + independent Schnorr signer)
 ├── apps/web/                 # React/Vite website + interactive Hedge/Long/Short dApp
 ├── contracts/                # On-chain offer covenant (CashScript) and its pinned compiler
-├── crates/optn-match/        # Rust matching engine (library + `optn-match` CLI) with JSON test vectors
+├── crates/optn-server/       # The server: API, order books, contract funding, settlement (Rust)
+├── crates/optn-core/         # Contract math, scripts, transactions, signatures and checks (Rust)
+├── crates/optn-match/        # Matching engine (library + `optn-match` CLI) with JSON test vectors (Rust)
 ├── crates/optn-mm/           # Reference market maker bot (Rust)
 ├── deploy/chipnet-demo/      # Public chipnet deployment
 ├── vendor/                   # Vendored AnyHedge v0.12 contracts, SDKs, PriceOracle library, client & specs
+├── docs/contracts.md         # The two contracts compared: with an oracle, and without one
 ├── docs/onchain-offers.md    # On-chain offer format, rules and API for wallets, bots and matchers
 ├── docs/archive/             # AnyHedge Whitepaper PDF, Numerical Analysis Audit PDF, archived snapshots
 ├── MATCHING_ENGINE_PLAN.md   # Matching engine, no-LP liquidity model, oracle strategy, prior art
@@ -50,7 +64,7 @@ npm run check:vendor   # verifies all vendored dependencies resolve locally
 npm run build
 npm test
 npm run typecheck
-cargo test --locked     # Rust matching engine and market maker
+cargo test --locked --workspace   # server, contract core, matching engine and market maker
 ```
 
 `prebuild` and `pretest` run `check:vendor` automatically so nothing drifts to external Git URLs.
@@ -58,7 +72,7 @@ cargo test --locked     # Rust matching engine and market maker
 Start services in separate terminals:
 
 ```bash
-npm run dev:server   # API + WebSocket + Settlement Watcher on :8080
+npm run dev:server   # API + WebSocket + settlement on :8080 (cargo run -p optn-server)
 npm run dev:web      # Vite UI on :5173 (proxies /api, /ws, /docs/archive to :8080)
 npm run dev:oracle   # Optional self-hosted Price Oracle on :7080
 ```
@@ -86,7 +100,7 @@ Signing digests (`orderSigningDigest`, `cancelSigningDigest`, `fundingInputsSign
 
 - hex Schnorr or DER over the digest (bots and SDKs);
 - a base64 signed message of the digest's hex (`bch_signMessage`);
-- `proof:<tx hex>` for wallets that only sign transactions (WizardConnect): a transaction spending the order's coins (the first on the trader key) to an `OP_RETURN` of `OPTN-HEDGE-PROOF` + digest, change back to the trader key, locktime 2100-01-01 and non-final sequences, so it can never be mined. See `packages/shared/src/proof.ts`; the server checks every input in the BCH VM and requires `SIGHASH_ALL`. A proof may spend coins on several keys of one wallet.
+- `proof:<tx hex>` for wallets that only sign transactions (WizardConnect): a transaction spending the order's coins (the first on the trader key) to an `OP_RETURN` of `OPTN-HEDGE-PROOF` + digest, change back to the trader key, locktime 2100-01-01 and non-final sequences, so it can never be mined. See `packages/shared/src/proof.ts`; the server checks the signature of every input and requires `SIGHASH_ALL`. A proof may spend coins on several keys of one wallet.
 
 Supporting endpoints: `GET /api/v1/series/:id/required-funds` and `POST /api/v1/chain/utxos` (unspent plain-BCH coins for up to 60 addresses).
 
@@ -105,7 +119,7 @@ There are two ways to trade. Batch auction orders cost nothing to place, and bot
 
 ## Server Deployment (Docker Compose)
 
-### 1. Standard deployment (uses fallback oracle relay until OPTN hosts its own)
+### 1. Standard deployment
 
 ```bash
 cp .env.example .env
@@ -129,7 +143,7 @@ Stop it with `docker compose down` in the `optn-hedge` folder.
 
 A public chipnet test deployment (server, web app and the reference market maker, each in a locked-down container) is described in [deploy/chipnet-demo](deploy/chipnet-demo/README.md).
 
-### 2. Full self-hosted deployment with OPTN Price Oracle + automatic fallback
+### 2. With an oracle relay of your own
 
 Set `PRIMARY_ORACLE_RELAY_URL=http://oracle:7080` in `.env` (and optionally `OPTN_ORACLE_PRIVATE_KEY_WIF` to sign OPTN's own BCH/USD feed), then run:
 
@@ -151,13 +165,13 @@ Caddy (`Caddyfile`) obtains and renews the certificate itself, redirects HTTP to
 
 ### 4. Check before you open
 
-`npm --workspace @optn-hedge/server run preflight` (with Docker: `docker compose run --rm server node apps/server/dist/cli/preflight.js`) reads the same settings as the server and reports what is wrong or missing: payout addresses and their network, every Electrum server's height, the oracle's price age and end date for each contract length, the Chainlink check, the matching engine, backups and the order size cap. It changes nothing and exits with an error while a check fails.
+`docker compose run --rm server optn-server preflight` (without Docker: `optn-server preflight`) reads the same settings as the server and reports what is wrong or missing: payout addresses and their network, every Electrum server's height, the oracle's price age and end date, the Chainlink check, the database, backups and the order size cap. It changes nothing and exits with an error while a check fails.
 
 For a first mainnet run set `MAX_ORDER_LOTS` (1 lot is 10 USD) and raise it after an audit of the offer covenant.
 
 ### Start-price check
 
-`CHAINLINK_BSC_RPC_URLS` lists the BNB Chain endpoints used to read Chainlink's BCH/USD price (`off` disables the check) and `PRICE_GUARD_MAX_DEVIATION_BPS` sets the largest accepted difference (default 200). While the prices disagree, the server opens no new contracts. When Chainlink cannot be read, trading continues and `/api/v1/health` shows the check as unverified.
+`CHAINLINK_BSC_RPC_URLS` lists the BNB Chain endpoints used to read Chainlink's BCH/USD price (`off` disables the check) and `PRICE_GUARD_MAX_DEVIATION_BPS` sets the largest accepted difference (default 200). While the prices disagree, or while Chainlink cannot be read, the server opens no new USD contracts, and `/api/v1/health` shows why. Orders and offers stay where they are, and open contracts settle as usual.
 
 ### Abuse limits
 
@@ -165,13 +179,18 @@ Each client IP gets a token bucket per class of request: reads 600/min, writes 6
 
 ### Data and backups
 
-The server keeps all state in one SQLite database, `DATA_DIR/optn-hedge.db`, using Node's built-in `node:sqlite` (Node 22.16 or later; no extra package). Every change is written in a transaction with `synchronous=FULL` before the API answers, and a cleared batch is stored together with its orders, contracts and series state or not at all. On first start, a `optn-hedge-state.json` from an older version is imported once and renamed to `optn-hedge-state.json.imported`.
+The server keeps all state in one SQLite database, `DATA_DIR/optn-hedge.db`. A database of the earlier TypeScript server opens as it is. Every change is written in a transaction with `synchronous=FULL` before the API answers, and a cleared batch is stored together with its orders, contracts and series state or not at all.
 
 A consistent online copy is written to `BACKUP_DIR` (default `DATA_DIR/backups`) at start-up and every `BACKUP_INTERVAL_MS` (default 6 hours); the newest `BACKUP_KEEP` copies (default 28) are kept. To restore, stop the server and copy a backup over `optn-hedge.db`. Copy the backup directory to another machine as well.
 
-### Single-process Node hosting (without Nginx)
+### Without Docker
+
+The server can also serve the web app itself:
 
 ```bash
 npm run build
-SERVE_WEB_DIST=true npm start
+cargo build --locked --release -p optn-server
+SERVE_WEB_DIST=true ./target/release/optn-server
 ```
+
+Every setting is an environment variable; [.env.example](.env.example) lists them. A value the server cannot read stops it at the start, with the name of the setting.

@@ -142,9 +142,9 @@ What OPTN explicitly will **not** do: run a house market maker, seed a pool with
 ### 5.2 Phases
 
 Status (Phases 1 to 3: 2026-12-10; Phase 7: 2026-12-22):
-- Phase 7 built, not audited: `contracts/offer.template.cash` (768 bytes of code, cashc 0.14.0), transaction builders and signer-side checks in `packages/shared`, the indexer and matcher in `apps/server` (`OnchainOfferService`), a web page, and takes by the reference market maker. Partial fills are included. Run on chipnet: a two-offer match with a partial fill (`4e517473…eab1`), a take by the bot of the rest (`293001a3…be64`), a partial take of a 2x long and a cancel (`b912cfa9…88af`, `33560247…d58f`), a refund of an expired offer by the server (`50ee9bde…6012`), and a contract opened by the covenant and settled at maturity (`dab47fd3…324c`, `90df3995…f72d`). Format and rules for other wallets and matchers: `docs/onchain-offers.md`.
-- Phase 1 done in `apps/server`: on-chain funding check, ordered oracle scan, automatic payout broadcast, external-spend detection, standalone `settle` command.
-- Phase 2 done: `crates/optn-match` engine, wired into the server (`BatchAuctionService`) with signed orders, Fulcrum proof of funds, per-tick batches and published transcripts.
+- Phase 7 built, not audited: `contracts/offer.template.cash` (768 bytes of code, cashc 0.14.0), transaction builders and signer-side checks in `packages/shared`, the indexer and matcher in the server (`crates/optn-server/src/offers.rs`), a web page, and takes by the reference market maker. Partial fills are included. Run on chipnet: a two-offer match with a partial fill (`4e517473…eab1`), a take by the bot of the rest (`293001a3…be64`), a partial take of a 2x long and a cancel (`b912cfa9…88af`, `33560247…d58f`), a refund of an expired offer by the server (`50ee9bde…6012`), and a contract opened by the covenant and settled at maturity (`dab47fd3…324c`, `90df3995…f72d`). Format and rules for other wallets and matchers: `docs/onchain-offers.md`.
+- Phase 1 done: on-chain funding check, ordered oracle scan, automatic payout broadcast, external-spend detection, standalone `settle` command.
+- Phase 2 done: `crates/optn-match` engine, wired into the server (`crates/optn-server/src/auction.rs`) with signed orders, Fulcrum proof of funds, per-tick batches and published transcripts.
 - Phase 3 done: one-transaction funding (signing window, price-move guard, default handling, per-key reliability counters) and the web client over WizardConnect (`@wizardconnect/core` 0.2.11, `@wizardconnect/dapp` 0.2.8). Orders, cancels and coin commitments are authorised with never-mined proof transactions, since WizardConnect signs transactions only. Checked end to end against Riften Labs' wallet package over the live relay. Still to do: a run with real wallets (Paytaca/Selene) on chipnet, and CashConnect (see below).
 - CashConnect (`cashconnect-v1`) runs over the same transport but the wallet builds transactions from dapp-supplied templates; one transaction funded by two wallets needs a template design (likely each side signing its inputs with ANYONECANPAY over fixed outputs). Not built yet.
 - Choices made where the plan was open: HEDGE uses low liquidation 0.50; LONG series use high liquidation 10; SHORT_2X uses low liquidation 0.50; 1 lot = 10 units of the oracle currency; premium is in bps of the contract's nominal value at the start price; marginal orders are rationed by time priority (not pro-rata); a key is suspended at 3 funding defaults when it has more defaults than completed fundings.
@@ -160,6 +160,7 @@ Status (Phases 1 to 3: 2026-12-10; Phase 7: 2026-12-22):
 | **6** | Persistence/hardening (roadmap Phase 4), mainnet canary (roadmap Phase 5) with low size caps | 5 | |
 | **7** | **Offer covenants (on-chain intents)**: maker locks funds in a CashScript covenant that may only be spent into an AnyHedge v0.12 output whose parameters lie within the maker's signed bounds (series, premium, size, expiry), verifying the oracle start message with `checkDataSig` and recomputing the P2SH32 address in-script; maker can reclaim anytime with their key. Takers/solvers fill permissionlessly in one tx. Server becomes an indexer. **Output-reuse rule:** each offer input must be bound 1:1 to the output it checks (input index → output index, or a per-offer nonce in the contract), otherwise one taker output can satisfy two offers and steal from the second maker — the exact problem GP documented for calculated outputs (BCR topic 1423). | 6 | Removes free option and server trust in matching. **New contract → needs external audit.** Built 2026-12-22; the audit is still open. |
 | **8** | Solver auction for bundles over offer covenants; optional on-chain solver bond covenant | 7 | Only if volume justifies it |
+| **9** | **Option contract without an oracle** (§6.5): right to buy or sell BCH for a stablecoin token at a fixed strike, premium in BCH, writer offers it on chain like a Phase 7 offer | 7 | New contract, needs an external audit. Chipnet prototype first |
 
 **One-month demo = Phases 0, 2 and a minimal 3 on chipnet.**
 
@@ -181,7 +182,7 @@ Changed:
 
 1. **Missing core piece added.** The old roadmap has no matching engine — only "post offer / take offer". This plan makes it Phase 2.
 2. **Free option and stale-oracle sniping added.** Neither was addressed.
-3. **Rust sequencing.** The old plan rewrites everything in Rust before launch, including re-implementing AnyHedge contract compilation. Re-implementing an audited library adds risk before there are users. Proposal: write the **matching engine core in Rust from day one** (`crates/optn-match`: pure, deterministic, no I/O — exactly what Rust is best at), keep contract compilation on the vendored GP TypeScript library until a Rust port is proven byte-identical against its test vectors, then port the rest.
+3. **Rust sequencing.** The old plan rewrites everything in Rust before launch, including re-implementing AnyHedge contract compilation. Re-implementing an audited library adds risk before there are users. Proposal: write the **matching engine core in Rust from day one** (`crates/optn-match`: pure, deterministic, no I/O — exactly what Rust is best at), keep contract compilation on the vendored GP TypeScript library until a Rust port is proven byte-identical against its test vectors, then port the rest. Done 2026-12-23: `crates/optn-core` gives the same bytes as the library on its test vectors and on 300 random contracts, and the server is Rust.
 4. **Oracle expiry** is a launch blocker the old plan did not mention.
 
 ---
@@ -208,7 +209,7 @@ Oracles cannot be made trustless; the goal is to make oracle risk **bounded, dis
 
 **Oracle failover for new contracts (implemented):** priority is OPTN primary key → OPTN backup key (a separate signer instance on another host with its own key) → GP's public oracle. When an offer is taken, the server uses the first oracle of the offer's unit with a fresh, signature-checked price whose ending date leaves room for the contract, and locks the contract to that key. Config: `OPTN_ORACLE_PUBLIC_KEYS`, `OPTN_ORACLE_ENDING_TIMESTAMP`, `BACKUP_ORACLE_RELAY_URL`. **Production keeps `OPTN_ORACLE_PUBLIC_KEYS` empty (§1.0), so every contract locks to GP's key;** the OPTN-key path stays for chipnet testing and a future threshold key.
 
-**Start-price check (implemented 2026-12-22, `apps/server/src/services/priceGuard.ts`):** the server compares the settlement oracle's BCH/USD price with Chainlink's (BNB Chain feed, read over `eth_call`) and opens no new contracts while they differ by more than 2% (`PRICE_GUARD_MAX_DEVIATION_BPS`). If Chainlink cannot be read, trading continues and `/api/v1/health` reports the check as unverified. Open contracts are not affected.
+**Start-price check (implemented 2026-12-22, `crates/optn-server/src/guard.rs`):** the server compares the settlement oracle's BCH/USD price with Chainlink's (BNB Chain feed, read over `eth_call`) and opens no new contracts while they differ by more than 2% (`PRICE_GUARD_MAX_DEVIATION_BPS`). Since 2026-12-23 it also opens none while Chainlink cannot be read: a check that is skipped when it fails is no check. `/api/v1/health` shows the state. Open contracts are not affected.
 
 Not done yet:
 - Outage backfill by linear interpolation, plus spec notification messages.
@@ -232,7 +233,19 @@ It does not fit AnyHedge v0.12, which only accepts prices signed with one key. U
 
 Needed from Riften before starting: the v3 token category, the layout of its commitment, the source, and whether outside contracts may rely on it.
 
-### 6.5 Research: BCH hashrate as a price reference
+### 6.5 No liquidation from the order book, and a contract without an oracle (decided 2026-12-22)
+
+The team asked whether prices from our own order book could start liquidations, so that contracts would not depend on an oracle. No:
+
+- A book price is moved by whoever trades in it. With a thin book that costs less than the contracts it would close. Moving the BCH side of the largest BCH stablecoin pool by 5% took about 13 BCH when we measured it.
+- Venues that priced collateral from their own book have paid for it: Mango Markets lost over 100 million USD in 2022, and Binance paid out 283 million USD in October 2025.
+- OPTN would then decide liquidations, which is the exact role the team does not want (§1.0).
+
+So the order book only brings traders together. What does remove the oracle is a contract that needs no price: an **option settled by swapping coins** at a fixed strike. No oracle, no liquidation, nothing for OPTN to answer for. The writer locks BCH or stablecoin tokens, the holder pays a premium in BCH and may swap until the end, and after it anybody can send the coins back to the writer. [docs/contracts.md](docs/contracts.md) compares it with today's contract.
+
+Both stay. The hedge contract is the only one that pays out dollars from BCH alone, so it launches with small limits and says plainly that an outside oracle settles it. The option contract is next: a chipnet prototype with a test token, then the choice of stablecoins, then an audit.
+
+### 6.6 Research: BCH hashrate as a price reference
 
 bitcoincashautist's research (BCR topic 1426) derives a native "price in hashes" from difficulty and block reward, and with a fitted ASIC-efficiency model a BCH price in **MWh**; a USD figure needs a further energy-price index. It is coarse, energy-denominated and lagging, so it cannot *settle* contracts. The BCH VM cannot read block headers directly; BCA's WIP has headers supplied to a contract and written to an NFT commitment. Realistic use for OPTN: an off-chain **plausibility band** in the §6.1 circuit breaker; revisit if the on-chain version ships. See §7.
 
@@ -296,4 +309,5 @@ Research done 2026-12-08. Every entry links a page that was opened; anything not
 4. Fee schedule split between taker fee and future maker rebate.
 5. Which external makers can we line up for chipnet (target 3)?
 6. Phase 7 offer covenant is written; who audits it, and on what budget? Until then mainnet runs capped (`MAX_ORDER_LOTS`).
-7. Oracle path after GP (signed end 2028-04-15): 6.3 (threshold, no contract change) or 6.4 (new contract, with Delphi v3 and Chainlink reports as the candidate)?
+7. Which stablecoin tokens may the option contract (§6.5) be written in on mainnet, and who audits it together with the offer covenant?
+8. Oracle path after GP (signed end 2028-04-15): 6.3 (threshold, no contract change) or 6.4 (new contract, with Delphi v3 and Chainlink reports as the candidate)?
