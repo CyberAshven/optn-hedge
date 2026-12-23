@@ -247,6 +247,23 @@ async fn a_round_without_a_price_signs_nothing() {
 }
 
 #[tokio::test]
+async fn a_signer_that_has_stopped_says_so_and_stays_stopped() {
+    let world = world(&OWN_ORACLE, &[]).await;
+    world.service.sign().await;
+    assert_eq!(world.get("health").await["ok"], true);
+    let signer = world.service.signer.as_ref().unwrap();
+    assert!(signer.check_not_behind(8).is_err());
+    world.clock.fetch_add(30_000, Ordering::Relaxed);
+    world.service.sign().await;
+    let health = world.get("health").await;
+    assert_eq!(health["ok"], false);
+    let halted = health["signerHalted"].as_str().unwrap();
+    assert!(halted.contains("a relay holds message 8"), "{halted}");
+    assert_eq!(health["lastSignerTickMs"], NOW);
+    assert_eq!(world.get("prices").await["signer"]["priceSequence"], 1);
+}
+
+#[tokio::test]
 async fn the_public_oracle_and_the_work_in_the_blocks_are_asked_as_well() {
     let node = [
         ("BCHN_RPC_URL", "node"),
@@ -301,11 +318,13 @@ async fn new_prices_take_one_question_and_missing_ones_a_second() {
 
     // A page that did not come is asked for again.
     *world.relay.is_slow.lock().unwrap() = true;
+    world.clock.fetch_add(30_000, Ordering::Relaxed);
     service.mirror().await;
     let second_page = "count=500&minDataSequence=501&maxDataSequence=1000";
     assert_eq!(world.relay.questions(), ["count=5", second_page]);
-    let error = world.get("health").await["lastUpstreamError"].clone();
-    assert_eq!(error, "timeout");
+    let health = world.get("health").await;
+    assert_eq!(health["lastUpstreamError"], "timeout");
+    assert_eq!(health["lastUpstreamSyncMs"], NOW);
     *world.relay.is_slow.lock().unwrap() = false;
     service.mirror().await;
     assert_eq!(world.relay.questions(), ["count=5", second_page]);
@@ -323,10 +342,25 @@ async fn new_prices_take_one_question_and_missing_ones_a_second() {
     assert_eq!(world.kept()[..3], [1_303, 1_301, 1_300]);
     let health = world.get("health").await;
     assert_eq!(health["lastUpstreamError"], Value::Null);
+    assert_eq!(health["lastUpstreamSyncMs"], NOW + 30_000);
     assert_eq!(
         (&health["mode"], &health["cachedOracles"]),
         (&json!("relay"), &json!(1))
     );
+}
+
+#[tokio::test]
+async fn after_a_pause_only_what_was_missed_is_asked_for() {
+    let world = mirror(&[1]).await;
+    world.service.mirror().await;
+    world.relay.publish(&[2, 3, 4, 5, 6]);
+    world.service.mirror().await;
+    world.relay.publish(&[7, 8, 9, 10, 11, 12]);
+    world.service.mirror().await;
+    let missed = "count=500&minDataSequence=7&maxDataSequence=12";
+    let asked = ["count=5", "count=5", "count=5", missed];
+    assert_eq!(world.relay.questions(), asked);
+    assert_eq!(world.kept(), (1..=12).rev().collect::<Vec<_>>());
 }
 
 #[tokio::test]
