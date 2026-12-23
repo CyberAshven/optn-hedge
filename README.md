@@ -19,10 +19,10 @@ Non-custodial, peer-to-peer derivatives for **Bitcoin Cash**. Open hedged positi
 - **Pure P2P Counterparty Model (Zero LP Liability):** Peers post and match Hedge (1x Short), Leveraged Long, and Leveraged Short offers directly against each other. OPTN Labs takes **zero counterparty balance-sheet risk**.
 - **100% Self-Contained Repository:** All AnyHedge v0.12 contracts, SDKs, PriceOracle libraries, whitepaper, and audit PDFs are vendored inside `vendor/` and `docs/archive/` so OPTN Hedge builds and runs with zero dependency on external repositories.
 - **100% Local Settlement Fee Schedule:** Duration-based settlement fees (`~0.04%` at 2h up to `~1.11%` at 180d, configurable via `.env`) are computed locally with zero external fee-estimation API calls and split across configured payout recipients on-chain.
-- **Several Oracle Relays:** Hedge contracts settle on prices signed by an outside oracle that OPTN does not run. The server reads them from `PRIMARY_ORACLE_RELAY_URL`, then `BACKUP_ORACLE_RELAY_URL`, then `FALLBACK_ORACLE_RELAY_URL`, checks every signature, and goes back to the first one when it answers again. More relays help when a relay is down. They do not help against a wrong price, because they all pass on the messages of the same oracle. `apps/oracle` can run a relay of your own.
+- **Several Oracle Relays:** Hedge contracts settle on prices signed by an outside oracle that OPTN does not run. The server reads them from `PRIMARY_ORACLE_RELAY_URL`, then `BACKUP_ORACLE_RELAY_URL`, then `FALLBACK_ORACLE_RELAY_URL`, checks every signature, and goes back to the first one when it answers again. More relays help when a relay is down. They do not help against a wrong price, because they all pass on the messages of the same oracle. `optn-server oracle` is a relay of your own.
 - **On-Chain Funding Checks and Automatic Settlement:** The settlement watcher finds each contract's funding transaction through Fulcrum/Electrum, checks the exact contract amount and every fee output, then scans signed oracle prices in order and broadcasts the liquidation or maturity payout itself. Contracts closed some other way (for example by both traders agreeing to an early close) are detected and marked settled.
 - **Settle Without OPTN:** `optn-server settle contract.json --broadcast` pays out a contract from its saved file ("Save contract file" on the Contracts page, or `GET /api/v1/contracts/:address`) using any Electrum server and oracle relay, so traders never depend on OPTN's server to get paid. Build it with `cargo build --locked --release -p optn-server`.
-- **Rust Server (`crates/optn-server`):** One small binary with the API, the order books, contract funding and settlement. The contract math, scripts and signatures are in `crates/optn-core`, which gives the same bytes as the vendored AnyHedge library.
+- **Rust Server (`crates/optn-server`):** One small binary with the API, the order books, contract funding and settlement, and an oracle relay. Everything behind the page is Rust. The contract math, scripts and signatures are in `crates/optn-core`, which gives the same bytes as the vendored AnyHedge library.
 - **Rust Matching Engine (`crates/optn-match`):** Deterministic batch auction for premium series, cleared once per oracle price update. Anyone can re-run a published batch and get the same fills and hashes.
 - **Reference Market Maker (`crates/optn-mm`):** A Rust bot that quotes both sides of each series around a mid premium and funds its own fills automatically, so the book is never empty. It also keeps options of both kinds on offer around the price of now, and settles those that have ended.
 - **On-Chain Offers:** Lock coins once with the terms you accept, then walk away. Anyone can fill the offer into a contract with exactly those terms, in full or in part, and nobody needs your signature again. Cancel at any time; an expired offer is sent back to you. See [docs/onchain-offers.md](docs/onchain-offers.md).
@@ -37,10 +37,9 @@ Non-custodial, peer-to-peer derivatives for **Bitcoin Cash**. Open hedged positi
 
 ```text
 optn-hedge/
-├── apps/oracle/              # Self-hosted OPTN Price Oracle (relay mirror + independent Schnorr signer)
 ├── apps/web/                 # React/Vite website + interactive Hedge/Long/Short dApp
 ├── contracts/                # On-chain offer and option covenants (CashScript) and their pinned compiler
-├── crates/optn-server/       # The server: API, order books, contract funding, settlement (Rust)
+├── crates/optn-server/       # The server: API, order books, contract funding, settlement; and the oracle relay (Rust)
 ├── crates/optn-core/         # Contract math, scripts, transactions, signatures and checks (Rust)
 ├── crates/optn-wasm/         # optn-core for the website, as WebAssembly (Rust)
 ├── crates/optn-match/        # Matching engine (library + `optn-match` CLI) with JSON test vectors (Rust)
@@ -55,8 +54,8 @@ optn-hedge/
 ├── MATCHING_ENGINE_PLAN.md   # Matching engine, no-LP liquidity model, oracle strategy, prior art
 ├── PRODUCTION_ROADMAP.md     # Mainnet production roadmap (Rust-first architecture)
 ├── Dockerfile.server
-├── Dockerfile.oracle
 ├── Dockerfile.web
+├── Dockerfile.mm
 ├── nginx.conf
 └── docker-compose.yml
 ```
@@ -80,7 +79,7 @@ Start services in separate terminals:
 ```bash
 npm run dev:server   # API + WebSocket + settlement on :8080 (cargo run -p optn-server)
 npm run dev:web      # Vite UI on :5173 (proxies /api, /ws, /docs/archive to :8080)
-npm run dev:oracle   # Optional self-hosted Price Oracle on :7080
+npm run dev:oracle   # Optional: an oracle relay of your own on :7080 (cargo run -p optn-server -- oracle)
 ```
 
 ## Trading API (batch auction)
@@ -152,13 +151,22 @@ A public chipnet test deployment (server, web app and the reference market maker
 
 ### 2. With an oracle relay of your own
 
-Set `PRIMARY_ORACLE_RELAY_URL=http://oracle:7080` in `.env` (and optionally `OPTN_ORACLE_PRIVATE_KEY_WIF` to sign OPTN's own BCH/USD feed), then run:
+Set `PRIMARY_ORACLE_RELAY_URL=http://oracle:7080` in `.env`, then run:
 
 ```bash
 docker compose --profile oracle up -d --build
 ```
 
-If `oracle` ever goes down, `server` automatically fails over to `FALLBACK_ORACLE_RELAY_URL` and automatically switches back once `oracle` recovers.
+This runs `optn-server oracle` next to the server. Every 30 seconds it reads what the public oracles have signed, checks the signatures and keeps the prices of two weeks. Other programs can read it like the public relay: `/api/v1/oracleMessages?publicKey=&count=&minDataSequence=&maxDataSequence=`, with `/api/v1/oracles` for the newest price of each oracle and `/api/v1/health` for its state. If it goes down, the server reads `FALLBACK_ORACLE_RELAY_URL`, and goes back to it once it answers again.
+
+With a key (`OPTN_ORACLE_PRIVATE_KEY_WIF` and `ORACLE_ENDING_TIMESTAMP`) it is an oracle as well. Every minute it signs a BCH/USD price: the median of what the dollar books of exchanges say, what their USDT books say, and what Chainlink and the public oracle say. When too few of them answer, or when they do not agree, it signs nothing, and `/api/v1/health` says why. No contract uses that price unless a server names the key in `OPTN_ORACLE_PUBLIC_KEYS`. OPTN leaves that empty and does not sign the prices that contracts settle on.
+
+A contract accepts any two signed prices with consecutive numbers. A key that signs two different prices under one number lets a trader choose between them, so:
+
+- run one service for each key, never two;
+- set `ORACLE_SIGNER_ALLOW_FRESH_START=true` only for the first start of a new key;
+- never bring back an older copy of `oracle.db` for a key that has signed since then, and take a new key instead;
+- name the relays that pass on its prices in `ORACLE_SEQUENCE_CHECK_URLS`, and the service refuses to start when one of them has newer messages than it has itself.
 
 ### 3. With a bot
 

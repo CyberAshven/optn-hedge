@@ -1,22 +1,41 @@
 services:
+  # A relay of your own for the prices that the public oracles sign. With a key it signs BCH/USD
+  # prices too. An empty value below is the default of the program.
   oracle:
     profiles: ["oracle"]
     build:
       context: .
-      dockerfile: Dockerfile.oracle
+      dockerfile: Dockerfile.server
+    command: ["optn-server", "oracle"]
     restart: unless-stopped
     environment:
       ORACLE_PORT: "7080"
       ORACLE_HOST: "0.0.0.0"
-      ORACLE_DATA_DIR: "/data/oracle"
+      ORACLE_DATA_DIR: "/data"
       ORACLE_MODE: "${ORACLE_MODE:-}"
+      UPSTREAM_ORACLE_RELAY_URL: "${UPSTREAM_ORACLE_RELAY_URL:-}"
+      ORACLE_POLL_MS: "${ORACLE_POLL_MS:-}"
+      TRUST_PROXY: "${TRUST_PROXY:-}"
+      RATE_LIMIT_READ_PER_MIN: "${RATE_LIMIT_READ_PER_MIN:-}"
+      RATE_LIMIT_EXEMPT_IPS: "${RATE_LIMIT_EXEMPT_IPS:-}"
+      # For an oracle of your own.
       OPTN_ORACLE_PRIVATE_KEY_WIF: "${OPTN_ORACLE_PRIVATE_KEY_WIF:-}"
-      UPSTREAM_ORACLE_RELAY_URL: "${UPSTREAM_ORACLE_RELAY_URL:-https://oracles.generalprotocols.com}"
-      ORACLE_POLL_MS: "${ORACLE_POLL_MS:-30000}"
-      ORACLE_OPERATOR_NAME: "${ORACLE_OPERATOR_NAME:-OPTN Labs}"
-      ORACLE_OPERATOR_WEBSITE: "${ORACLE_OPERATOR_WEBSITE:-https://optnhedge.com}"
+      ORACLE_ENDING_TIMESTAMP: "${ORACLE_ENDING_TIMESTAMP:-}"
+      ORACLE_SIGNER_ALLOW_FRESH_START: "${ORACLE_SIGNER_ALLOW_FRESH_START:-}"
+      ORACLE_SEQUENCE_CHECK_URLS: "${ORACLE_SEQUENCE_CHECK_URLS:-}"
+      ORACLE_PUBLIC_RELAY_URL: "${ORACLE_PUBLIC_RELAY_URL:-}"
+      ORACLE_OPERATOR_NAME: "${ORACLE_OPERATOR_NAME:-}"
+      ORACLE_OPERATOR_WEBSITE: "${ORACLE_OPERATOR_WEBSITE:-}"
+      ORACLE_BASKET_INCLUDE_PUBLIC_ORACLE: "${ORACLE_BASKET_INCLUDE_PUBLIC_ORACLE:-}"
+      ORACLE_BASKET_INCLUDE_STABLECOINS: "${ORACLE_BASKET_INCLUDE_STABLECOINS:-}"
+      CHAINLINK_BSC_RPC_URLS: "${CHAINLINK_BSC_RPC_URLS:-}"
+      BCHN_RPC_URL: "${BCHN_RPC_URL:-}"
+      BCHN_RPC_USER: "${BCHN_RPC_USER:-}"
+      BCHN_RPC_PASSWORD: "${BCHN_RPC_PASSWORD:-}"
+      DIFFICULTY_REF_USD_PER_MWH: "${DIFFICULTY_REF_USD_PER_MWH:-}"
+      DIFFICULTY_REF_REFRESH_MS: "${DIFFICULTY_REF_REFRESH_MS:-}"
     volumes:
-      - optn_oracle_data:/data/oracle
+      - optn_oracle_data:/data
     ports:
       - "${ORACLE_EXTERNAL_PORT:-7080}:7080"
 

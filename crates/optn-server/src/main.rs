@@ -1,5 +1,6 @@
 //! The OPTN Hedge server. It matches offers and orders, follows contracts on
-//! chain and pays them out. It holds no keys and no money.
+//! chain and pays them out. It holds no keys and no money. `optn-server oracle`
+//! is another service in the same program, and only that one can sign prices.
 
 mod api;
 mod app;
@@ -53,7 +54,7 @@ Usage: optn-server                                run the server
        optn-server preflight                      check the settings and every outside service
        optn-server settle <contract.json> [...]   pay a contract out without the server
 
-Settings are environment variables; README.md lists them.";
+Settings are environment variables; .env.example lists them.";
 
 /// Docker kills the process 10 seconds after it asks it to stop.
 const STOP_WITHIN: Duration = Duration::from_secs(8);

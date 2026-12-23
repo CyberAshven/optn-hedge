@@ -3,7 +3,7 @@
 Local sources read (repo `CyberAshven/optn-hedge`, vendored copies at commit `cfdec5f`, 2026-12-08):
 - Contract: `vendor/anyhedge-contracts/contracts/v0.12/contract.cash` (cited below as **[v0.12 L<n>]**, n = line number)
 - PriceOracle spec: `vendor/priceoracle-specification/README.md` (cited as **[Spec]**; upstream: [gitlab.com/GeneralProtocols/priceoracle/specification](https://gitlab.com/GeneralProtocols/priceoracle/specification), which returned HTTP 200 on 2026-12-08)
-- Signer: `apps/oracle/src/signer.ts` (cited as **[signer.ts L<n>]**)
+- Signer: `apps/oracle/src/signer.ts` as it was at that commit (cited as **[signer.ts L<n>]**). The bugs listed below were fixed on the same day, and `crates/optn-server/src/oracle/signer.rs` took its place on 2026-12-24.
 - AnyHedge whitepaper: `vendor/anyhedge-whitepaper/anyhedge.md` (cited as **[WP L<n>]**)
 - libauth type docs: `node_modules/@cashscript/utils/node_modules/@bitauth/libauth/build/lib/crypto/secp256k1-types.d.ts` (cited as **[libauth d.ts]**)
 - GP PriceOracle library/client signing code: `vendor/priceoracle-library/lib/data.ts` L526-545, `vendor/priceoracle-client/src/oracle-packed-message.ts` L85, L104-128
