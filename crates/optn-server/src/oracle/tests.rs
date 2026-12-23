@@ -7,7 +7,7 @@ use crate::testing::{serve, sign_price};
 use optn_core::oracle::catalog_with;
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 /// The key of 32 times 42, which signs in the tests.
 const WIF: &str = "Kxdg27EKNFosNXEqeLQqx7Ayaa3Uaf54e8yph8ECAb3v6fQjJ6tV";
@@ -37,6 +37,26 @@ struct World {
     /// What one BCH costs on every exchange; 0 when none of them answers.
     dollars: Arc<AtomicI64>,
     relay: Arc<Relay>,
+    node: Arc<FakeNode>,
+}
+
+#[derive(Default)]
+struct FakeNode {
+    /// How often it was asked for its height.
+    asked: AtomicI64,
+    is_down: AtomicBool,
+}
+
+impl FakeNode {
+    fn answer(&self, body: &str) -> Result<String> {
+        if body.contains("getblockcount") {
+            self.asked.fetch_add(1, Ordering::Relaxed);
+        }
+        if self.is_down.load(Ordering::Relaxed) {
+            bail!("timeout");
+        }
+        Ok(difficulty::tests::answer(body))
+    }
 }
 
 /// The relay above: what it holds of one oracle, and what it was asked.
@@ -94,11 +114,13 @@ async fn try_world(settings: &[(&str, &str)], published: &[i64]) -> Result<World
     });
     relay.publish(published);
     let (clock, dollars) = (Arc::new(AtomicI64::new(NOW)), Arc::new(AtomicI64::new(183)));
+    let node = Arc::new(FakeNode::default());
     let (above, price, time) = (relay.clone(), dollars.clone(), clock.clone());
+    let bchn = node.clone();
     let http = Http::Fake(Arc::new(move |url, body| {
         match price.load(Ordering::Relaxed) {
             _ if url.starts_with("relay/") => above.answer(url),
-            _ if url == "node" => Ok(difficulty::tests::answer(body.unwrap())),
+            _ if url == "node" => bchn.answer(body.unwrap()),
             0 => bail!("no answer"),
             dollars => feeds::tests::answer(url, body, dollars as f64),
         }
@@ -114,6 +136,7 @@ async fn try_world(settings: &[(&str, &str)], published: &[i64]) -> Result<World
         clock,
         dollars,
         relay,
+        node,
     })
 }
 
@@ -280,6 +303,38 @@ async fn the_public_oracle_and_the_work_in_the_blocks_are_asked_as_well() {
     let rejected = health["lastSkippedReasons"].as_array().unwrap();
     let expected = json!({"source": "public oracle", "reason": "no prices"});
     assert_eq!(rejected, &[expected]);
+}
+
+#[tokio::test]
+async fn the_price_can_do_without_the_public_oracle() {
+    let without = [
+        ("ORACLE_BASKET_INCLUDE_PUBLIC_ORACLE", "false"),
+        ("UPSTREAM_ORACLE_RELAY_URL", "relay"),
+    ];
+    let world = world(&[&without[..], &OWN_ORACLE[..5]].concat(), &[]).await;
+    world.service.sign().await;
+    let health = world.get("health").await;
+    assert_eq!(health["lastBasket"]["rejected"], json!([]));
+    assert!(world.relay.questions().is_empty());
+}
+
+#[tokio::test]
+async fn the_node_is_asked_again_after_a_while() {
+    let node = [
+        ("BCHN_RPC_URL", "node"),
+        ("DIFFICULTY_REF_REFRESH_MS", "10000"),
+        ("DIFFICULTY_REF_USD_PER_MWH", "1"),
+    ];
+    let world = world(&[&node[..], &OWN_ORACLE].concat(), &[]).await;
+    for (seconds, is_down, asked) in [(0, false, 1), (9, false, 1), (10, false, 2), (20, true, 3)] {
+        world.clock.store(NOW + seconds * 1_000, Ordering::Relaxed);
+        world.node.is_down.store(is_down, Ordering::Relaxed);
+        world.service.sign().await;
+        assert_eq!(world.node.asked.load(Ordering::Relaxed), asked);
+        // What it said last still holds when it does not answer.
+        let error = world.get("health").await["lastError"].to_string();
+        assert!(error.contains("the work in the blocks"), "{error}");
+    }
 }
 
 #[tokio::test]

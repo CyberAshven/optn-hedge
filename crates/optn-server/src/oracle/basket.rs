@@ -391,9 +391,10 @@ mod tests {
     #[test]
     fn a_large_step_needs_two_groups() {
         assert_eq!(after(three_at(110.0), 100.0), Ok(110.0));
-        let refused = after(three_at(111.0), 100.0).unwrap_err();
-        assert!(refused.contains("a step of 11.0%"), "{refused}");
-        assert!(after(three_at(89.0), 100.0).is_err());
+        let refused = after(three_at(110.01), 100.0).unwrap_err();
+        assert!(refused.contains("a step of 10.0%"), "{refused}");
+        assert_eq!(after(three_at(90.0), 100.0), Ok(90.0));
+        assert!(after(three_at(89.99), 100.0).is_err());
         let mut confirmed = three_at(111.0);
         confirmed.push(oracle("x", 111.0));
         assert_eq!(after(confirmed, 100.0), Ok(111.0));

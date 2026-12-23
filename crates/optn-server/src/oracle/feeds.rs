@@ -273,6 +273,8 @@ pub mod tests {
             let age = NOW - observation.observed_at_ms;
             assert!((0..10_000).contains(&age), "{observation:?}");
         }
+        // The feed is written every 15 minutes when the price stands still.
+        assert_eq!(inputs.observations.last().unwrap().max_age_ms, 960_000);
         assert_eq!(inputs.usdt.len(), 3);
         assert!(inputs
             .usdt
