@@ -103,6 +103,9 @@ pub fn start(app: &Arc<App>, stop: &Stop) -> JoinSet<()> {
                 if let Err(error) = this.reclaim_ended_options().await {
                     eprintln!("Ended options not sent home: {error}");
                 }
+                if let Err(error) = this.forget_unsold_options() {
+                    eprintln!("Old offers not forgotten: {error}");
+                }
             }
         });
     }
@@ -150,7 +153,8 @@ mod tests {
     const PATIENCE: Duration = Duration::from_secs(20);
 
     /// With nobody asking for anything, the server clears the auction, matches
-    /// offers, settles, sends expired offers and options home and writes backups.
+    /// offers, settles, sends expired offers and options home, forgets them after
+    /// a while and writes backups.
     #[tokio::test]
     async fn the_server_works_by_itself_until_it_is_stopped() {
         let dir = TempDir::new();
@@ -216,6 +220,16 @@ mod tests {
         world.set_clock(end * 1_000);
         let refunded = || app.store.option(&option.id).unwrap().option.status;
         wait_for(&|| refunded() == OptionStatus::Refunded).await;
+        let closed_by = app
+            .store
+            .option(&option.id)
+            .unwrap()
+            .option
+            .closed_txid
+            .clone();
+        world.chain.confirm(&closed_by.unwrap());
+        world.set_clock((end + WEEK) * 1_000);
+        wait_for(&|| app.store.option(&option.id).is_none()).await;
         wait_for(&|| std::fs::read_dir(&backups).is_ok_and(|mut files| files.next().is_some()))
             .await;
         let mut kinds = Vec::new();

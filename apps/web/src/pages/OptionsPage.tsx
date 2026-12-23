@@ -8,10 +8,10 @@ import {
   MAX_AT_ONCE,
   MAX_LOTS,
   STATUS,
-  USUAL_OFFER_HOURS,
   bchText,
   buyPrompt,
   carrierText,
+  completeForm,
   dollarText,
   gainAt,
   groupText,
@@ -25,12 +25,9 @@ import {
   rightText,
   sidesText,
   strikePrice,
-  timeField,
   timeText,
   timesOf,
   usePrompt,
-  usualEnd,
-  usualPremium,
   type Group,
   type OptionForm,
   type Plan,
@@ -339,15 +336,10 @@ function GroupRow({ group, token, price, now, busy, run }: Shared & { group: Gro
 }
 
 function WriteCard({ connected, ...shared }: Shared & { connected: boolean }) {
-  const { token, price, now, busy, run } = shared;
+  const { core, token, price, now, busy, run } = shared;
   const [kind, setKind] = useState<Swap['kind']>('put');
   const [typed, setTyped] = useState<Partial<OptionForm>>({});
-  // A price a little away from the market, and what that is about worth, until the writer types their own.
-  const suggested = price === null ? '' : Math.round(price * (kind === 'put' ? 0.95 : 1.05)).toString();
-  const { size = '0.01', strike = suggested, end = timeField(usualEnd(now)) } = typed;
-  const { premium = usualPremium({ kind, size, strike, end }, price, now) } = typed;
-  const { offerHours = `${USUAL_OFFER_HOURS}`, lots = '5' } = typed;
-  const form: OptionForm = { kind, size, strike, premium, offerHours, end, lots };
+  const form = completeForm(core, kind, typed, price, token, now);
   const read = readForm(form, token, now);
   return (
     <div className="card">

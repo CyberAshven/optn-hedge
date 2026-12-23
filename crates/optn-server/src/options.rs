@@ -25,6 +25,8 @@ use std::sync::Arc;
 pub const MAX_LISTED_OPTIONS: usize = 2_000;
 /// The longest an option may run. The writer's coins are locked for that long.
 const MAX_OPTION_SECONDS: i64 = 366 * 86_400;
+/// How long an offer that nobody bought stays listed for its writer after its end.
+const UNSOLD_KEPT_SECONDS: i64 = 7 * 86_400;
 /// Transactions read in one look. Anybody can pay to the script of an option,
 /// and every payment is one more to read. The next look goes on from there.
 const MAX_READS: usize = 200;
@@ -178,6 +180,14 @@ impl StoredOption {
             status if status.is_over() => self.confirmed_txid != self.option.closed_txid,
             _ => true,
         }
+    }
+
+    /// Whether it has become of no use to anybody: an offer that nobody bought,
+    /// long over, about which the chain cannot tell anything new.
+    fn is_forgettable(&self, now_seconds: i64) -> bool {
+        let is_unsold = self.option.holder_pubkey.is_none();
+        let is_old = self.option.terms.offer_end <= now_seconds - UNSOLD_KEPT_SECONDS;
+        is_unsold && is_old && !self.is_watched(now_seconds)
     }
 }
 
@@ -740,6 +750,20 @@ impl App {
             }
         }
         Ok(reclaimed)
+    }
+
+    /// Forgets old offers that nobody bought. A writer who follows the price makes many.
+    pub fn forget_unsold_options(&self) -> Result<()> {
+        let mut unsold = self.store.options();
+        unsold.retain(|stored| stored.is_forgettable(self.now_seconds()));
+        if unsold.is_empty() {
+            return Ok(());
+        }
+        let ids = unsold.iter().map(|stored| stored.option.id.clone());
+        self.store.save(Changes {
+            forgotten_options: ids.collect(),
+            ..Changes::default()
+        })
     }
 
     async fn reclaim_option(&self, stored: StoredOption) -> Result<()> {

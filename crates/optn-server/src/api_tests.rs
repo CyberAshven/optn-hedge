@@ -6,8 +6,8 @@ use crate::http::Http;
 use crate::records::{OptionRecord, OptionStatus};
 use crate::store::Store;
 use crate::testing::{
-    dollars, funding_of, option_coins, option_collateral, payment_of, TempDir, Trader, World, COIN,
-    SERIES, WEEK,
+    dollars, funding_of, option_coins, option_collateral, payment_of, spending, TempDir, Trader,
+    World, COIN, SERIES, WEEK,
 };
 use optn_core::address::Network;
 use optn_core::draft::{Holding, WalletCoin};
@@ -1096,6 +1096,31 @@ async fn new_offers_follow_the_price_in_the_place_of_the_old_ones() {
     assert!((0..12_000).contains(&(before.0 - after.0)), "{after:?}");
     // A small move is not worth a fee.
     assert_eq!(writer.round(41_250).await, [""; 0]);
+}
+
+/// The dollars of old puts pay for the new ones. The faucet only gives what is missing.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_bot_asks_for_no_more_test_dollars_than_it_needs() {
+    let writer = Writer::new(small_shelf()).await;
+    let world = &writer.world;
+    let faucet = || {
+        let coins = world.chain.utxos(&faucet_locking_bytecode()).unwrap();
+        coins[0].token.as_ref().unwrap().amount
+    };
+    let full = faucet();
+    writer.round(40_000).await;
+    assert_eq!(faucet(), full - TEST_DOLLARS_PER_CLAIM);
+    let wallet = world.wallet(&writer.owner);
+    let dollars = wallet.iter().find(|c| c.coin.assets.token.is_some());
+    let Holding { txid, vout, .. } = &dollars.unwrap().coin;
+    world.chain.add(spending(txid, *vout));
+    // Two puts of 4.00 become two of 3.60, and then two of 4.40.
+    for (price, claims) in [(36_000, 1), (44_000, 2)] {
+        let log = writer.round(price).await;
+        assert_eq!(log.len(), 2, "{log:?}");
+        assert!(all_begin_with(&log, "wrote 2 options"), "{log:?}");
+        assert_eq!(faucet(), full - claims * TEST_DOLLARS_PER_CLAIM);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

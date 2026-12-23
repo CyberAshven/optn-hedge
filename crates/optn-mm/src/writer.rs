@@ -20,7 +20,7 @@ use optn_core::option::{
     PUT_SATOSHIS,
 };
 use optn_core::oracle::Oracle;
-use optn_core::premium::{fair_share, premium, usual_end};
+use optn_core::premium::{fair_share, premium, round_prices, usual_end};
 use optn_core::tokens::{dollar_tokens, DollarToken};
 use optn_core::tx::{Assets, TokenAmount};
 use optn_core::SATS_PER_BCH;
@@ -89,31 +89,6 @@ fn satoshis_of(option: &OptionCoin) -> i64 {
         OptionKind::Put => option.terms.strike.satoshis,
         OptionKind::Call => option.coin.assets.satoshis,
     }
-}
-
-/// Prices of options are multiples of this: 1, 2 or 5 and zeros, and at least 2%
-/// of what BCH costs. Whoever writes at round prices meets others there.
-fn price_step(price: i64) -> i64 {
-    let mut unit = 1;
-    loop {
-        let steps = [unit, 2 * unit, 5 * unit];
-        if let Some(step) = steps.into_iter().find(|step| step * 50 >= price) {
-            return step;
-        }
-        unit *= 10;
-    }
-}
-
-/// The round prices a kind is written at. The first is the nearest one at which
-/// the right is worth something now, and the others are farther and farther away.
-pub fn round_prices(kind: OptionKind, price: i64, count: usize) -> Vec<i64> {
-    let step = price_step(price);
-    let nth = |n: i64| match kind {
-        OptionKind::Put => ((price + step - 1) / step - n) * step,
-        OptionKind::Call => (price / step + n) * step,
-    };
-    let prices = (0..count as i64).map(nth);
-    prices.filter(|price| *price > 0).collect()
 }
 
 impl Shelf {
@@ -488,36 +463,6 @@ mod tests {
 
     fn chores(shelf: &Shelf, offers: Vec<OptionCoin>, sold: &[OptionCoin]) -> Chores {
         shelf.chores(offers, sold, dollar(), PRICE, NOW)
-    }
-
-    #[test]
-    fn prices_are_round_and_near_the_one_of_now() {
-        let puts = |price, count| round_prices(OptionKind::Put, price, count);
-        let calls = |price, count| round_prices(OptionKind::Call, price, count);
-        assert_eq!(puts(18_255, 3), [18_500, 18_000, 17_500]);
-        assert_eq!(calls(18_255, 3), [18_000, 18_500, 19_000]);
-        // On a round price both begin there, and beside it one of them moves on.
-        for (price, put, call) in [
-            (17_999, 18_000, 17_500),
-            (18_000, 18_000, 18_000),
-            (18_001, 18_500, 18_000),
-        ] {
-            assert_eq!((puts(price, 1), calls(price, 1)), (vec![put], vec![call]));
-        }
-        // The distance is 1, 2 or 5 with zeros, and 2% of the price at least.
-        for (price, step) in [
-            (10_000, 200),
-            (10_001, 500),
-            (25_000, 500),
-            (25_001, 1_000),
-            (50_000, 1_000),
-            (50_001, 2_000),
-        ] {
-            let calls = calls(price, 2);
-            assert_eq!(calls[1] - calls[0], step, "{price}");
-        }
-        // Nobody sells BCH for nothing.
-        assert_eq!(puts(2, 5), [2, 1]);
     }
 
     #[test]

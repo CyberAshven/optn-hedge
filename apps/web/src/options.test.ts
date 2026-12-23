@@ -1,5 +1,7 @@
+import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { OptionRecord } from './api';
+import { startCore } from './core/core';
 import {
   MAX_AT_ONCE,
   USUAL_DAYS,
@@ -9,8 +11,8 @@ import {
   bchText,
   buyPrompt,
   carrierText,
+  completeForm,
   dollarsAt,
-  fairShare,
   formatAmount,
   gainAt,
   groupText,
@@ -27,12 +29,11 @@ import {
   timeField,
   timeText,
   usePrompt,
-  usualEnd,
-  usualPremium,
   type OptionForm,
   type Swap,
 } from './options';
 
+const core = await startCore(fs.readFileSync(new URL('./core/optn.wasm', import.meta.url)));
 const token = { category: 'ab'.repeat(32), symbol: 'TEST-USD', name: 'Test dollar', decimals: 2 };
 const put: Swap = { kind: 'put', satoshis: 1_000_000n, dollars: 380n };
 const call: Swap = { kind: 'call', satoshis: 1_000_000n, dollars: 420n };
@@ -113,8 +114,9 @@ describe('an option', () => {
   });
 });
 
+const NOW = 1_999_987_200;
+
 describe('the form', () => {
-  const NOW = 1_999_987_200;
   const form: OptionForm = {
     kind: 'put',
     size: '0.01',
@@ -156,29 +158,63 @@ describe('the form', () => {
     expect(problem({ lots: '21' })).toContain('1 to 20');
   });
 
-  it('starts from the same end for everybody who opens it on one day', () => {
-    const noon = Date.UTC(2030, 4, 8, 12) / 1000;
-    expect(usualEnd(noon - 8 * 86_400)).toBe(noon);
-    expect(usualEnd(noon - 8 * 86_400 + 1)).toBe(noon + 86_400);
+  it('shows a moment the way the field has it, in summer and in winter', () => {
     for (const month of [0, 6]) {
       const moment = Date.UTC(2030, month, 8, 12, 34) / 1000;
       expect(new Date(timeField(moment)).getTime()).toBe(moment * 1000);
     }
   });
+});
+
+describe('what the writer has not typed', () => {
+  const complete = (typed: Partial<OptionForm>, market: number | null = 400, kind: Swap['kind'] = 'put', now = NOW) =>
+    completeForm(core, kind, typed, market, token, now);
+  const usualEnd = (now: number) => new Date(complete({}, null, 'put', now).end).getTime() / 1000;
+
+  it('starts from a round price a little away from the market', () => {
+    expect(complete({}, 182.55).strike).toBe('175');
+    expect(complete({}, 182.55, 'call').strike).toBe('190');
+    expect(complete({}, 0.83).strike).toBe('0.8');
+    expect(complete({}, null)).toMatchObject({ strike: '', premium: '' });
+    const dear = readForm(complete({}, 1_820), token, NOW);
+    expect(dear).toMatchObject({ lots: 5, swap: { satoshis: 1_000_000n, dollars: 1_750n } });
+  });
+
+  it('starts from the Friday that others choose too', () => {
+    const friday = Date.UTC(2030, 4, 10, 12) / 1000;
+    const longest = 7 * 86_400;
+    // The offer stands for a day, and then the option runs for a week.
+    expect(usualEnd(friday - 8 * 86_400)).toBe(friday);
+    expect(usualEnd(friday - 8 * 86_400 + 1)).toBe(friday + longest);
+    expect(usualEnd(friday - 8 * 86_400 - longest + 1)).toBe(friday);
+  });
 
   it('starts from a premium that is about fair', () => {
-    // Worked out with the error function of another language.
-    expect(fairShare('call', 1, 28 * 86_400)).toBeCloseTo(0.077226, 6);
-    expect(fairShare('put', 1, 28 * 86_400)).toBeCloseTo(0.077226, 6);
-    expect(fairShare('put', 0.95, 7 * 86_400)).toBeCloseTo(0.017843, 6);
-    expect(fairShare('call', 1.05, 7 * 86_400)).toBeCloseTo(0.019535, 6);
-    const typed = { kind: 'put', size: '0.01', strike: '380', end: timeField(NOW + 7 * 86_400) } as const;
-    expect(usualPremium(typed, 400, NOW)).toBe('0.000178');
+    const typed = { strike: '380', end: timeField(NOW + 7 * 86_400) };
+    expect(complete(typed).premium).toBe('0.000179');
     // Almost worthless, but the contract wants this much.
-    expect(usualPremium({ ...typed, strike: '100' }, 400, NOW)).toBe('0.00000546');
-    expect(usualPremium(typed, null, NOW)).toBe('');
-    for (const change of [{ size: '' }, { strike: '' }, { strike: '0' }, { end: '' }, { end: timeField(NOW - 60) }]) {
-      expect(usualPremium({ ...typed, ...change }, 400, NOW)).toBe('');
+    expect(complete({ ...typed, strike: '100' }).premium).toBe('0.00000546');
+    const nothing = [{ size: '' }, { strike: '' }, { strike: '0' }, { end: '' }, { end: timeField(NOW - 60) }];
+    for (const change of [...nothing, { size: '9'.repeat(20) }, { strike: '9'.repeat(30) }]) {
+      expect(complete({ ...typed, ...change }).premium).toBe('');
+    }
+  });
+
+  it('is never put in the place of what they typed', () => {
+    const typed = { size: '2', strike: '181.5', premium: '0.5', offerHours: '5', end: '2031-01-01T10:00', lots: '3' };
+    expect(complete(typed)).toEqual({ kind: 'put', ...typed });
+    expect(complete({ premium: '' }).premium).toBe('');
+  });
+
+  it('fits a buyer who typed nothing either', () => {
+    const wish = readWish('0.05', String(USUAL_DAYS));
+    for (const hour of [0, 11, 12, 13, 23]) {
+      const written = Date.UTC(2030, 4, 1, hour, 30) / 1000;
+      const market = Array.from({ length: 5 }, () => recordOf(put, { terms: { expiry: usualEnd(written) } }));
+      for (const now of [written, written + USUAL_OFFER_HOURS * 3_600]) {
+        const [plan] = plansFor(market, { kind: 'put', satoshis: wish.satoshis }, now + wish.seconds, token);
+        expect(plan.swap.satoshis).toBe(5_000_000n);
+      }
     }
   });
 });
@@ -291,19 +327,6 @@ describe('a purchase', () => {
       plansFor([...puts, ...calls], { kind, satoshis: 5_000_000n }, 0, token).map(({ price }) => price);
     expect(prices('put')).toEqual([380, 360]);
     expect(prices('call')).toEqual([420, 440]);
-  });
-
-  it('finds the offers of a writer who changed nothing for a buyer who changed nothing', () => {
-    const [bch, days] = [readWish('0.05', String(USUAL_DAYS)), 86_400];
-    for (const hour of [0, 11, 12, 13, 23]) {
-      const written = Date.UTC(2030, 4, 1, hour, 30) / 1000;
-      const offers = Array.from({ length: 5 }, () => offer(size(1_000_000n), 10_000, usualEnd(written)));
-      const lastMoment = written + USUAL_OFFER_HOURS * 3_600;
-      for (const now of [written, lastMoment]) {
-        expect(plan(offers, bch.satoshis, now + bch.seconds)[0].swap.satoshis).toBe(5_000_000n);
-      }
-      expect(usualEnd(written) - lastMoment).toBeLessThan((USUAL_DAYS + 1) * days);
-    }
   });
 
   it('starts from an amount and whole days, and from nothing else', () => {

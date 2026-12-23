@@ -1,7 +1,9 @@
 use super::*;
 use crate::records::Absence;
+use crate::store::Store;
 use crate::testing::{
-    dollars, option_coins, option_collateral, payment, payment_of, spending, Trader, World, DAY,
+    dollars, option_coins, option_collateral, payment, payment_of, spending, TempDir, Trader,
+    World, DAY,
 };
 use optn_core::address::{p2pkh_address, Network};
 use optn_core::option::{
@@ -927,6 +929,40 @@ async fn one_option_that_cannot_be_sent_home_does_not_hold_up_the_rest() {
     assert_eq!(status(&world, &stuck), OptionStatus::Open);
     look(&world).await;
     assert_eq!(status(&world, &stuck), OptionStatus::Bought);
+}
+
+/// A writer who follows the price makes many offers. What somebody bought stays for good.
+#[tokio::test]
+async fn offers_that_nobody_bought_are_forgotten_a_week_after_their_end() {
+    let dir = TempDir::new();
+    let world = World::with_store(Store::open(dir.path()).unwrap(), &[]);
+    let lots = world.offer_options(OptionKind::Put, 3).await;
+    let end = lots[0].terms.offer_end;
+    let taken_back = submit(&world.app, &signed_cancel(&world, &lots[0])).await;
+    buy(&world, &world.long, &lots[1]).await;
+    fill(&world, 1, &lots[0], |option| {
+        option.status = OptionStatus::Dropped
+    });
+    set_time(&world, end + 1);
+    assert_eq!(world.app.reclaim_ended_options().await, Ok(1));
+    let left_at = |seconds: i64| {
+        world.set_clock((end + seconds) * 1_000);
+        world.app.forget_unsold_options().unwrap();
+        world.app.store.options().len()
+    };
+    assert_eq!(left_at(7 * DAY - 1), 4);
+    // The two that were spent may still come back while no block has that. The dropped one has gone.
+    assert_eq!(left_at(7 * DAY), 3);
+    let refunded = now_on(&world.app, &lots[2]);
+    for option in [taken_back.unwrap(), refunded] {
+        world.chain.confirm(&option.closed_txid.unwrap());
+    }
+    world.app.refresh_options().await;
+    assert_eq!(left_at(7 * DAY - 1), 3);
+    assert_eq!(left_at(7 * DAY), 1);
+    let left = Store::open(dir.path()).unwrap().options();
+    assert_eq!((left.len(), &left[0].option.id), (1, &lots[1].id));
+    assert_eq!(left[0].option.status, OptionStatus::Bought);
 }
 
 // -- following the chain ----------------------------------------------------

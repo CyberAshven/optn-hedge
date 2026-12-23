@@ -175,6 +175,15 @@ interface Methods {
   hedgePrice: [{ deal: Deal; price: number; premiumBps: number }, number | null];
   /** The same for whoever buys these options together and uses them. */
   optionPrice: [{ offers: OptionCoin[] }, number | null];
+  /** Prices of one BCH at which others write options too, farther and farther away. */
+  roundPrices: [{ kind: 'call' | 'put'; price: number; count: number }, number[]];
+  /** When options end that run for at least so many days. */
+  usualEnd: [{ start: number; days: number }, number];
+  /** About what the right is worth to trade `satoshis` at `strike` for one BCH, while it costs `price`. */
+  usualPremium: [
+    { kind: 'call' | 'put'; satoshis: string; strike: number; price: number; seconds: number },
+    string,
+  ];
 }
 
 /** Asks the core. Throws with its reason when it refuses. */

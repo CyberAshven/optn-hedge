@@ -51,6 +51,8 @@ pub struct Changes {
     pub orders: Vec<SeriesOrder>,
     pub offers: Vec<StoredOffer>,
     pub options: Vec<StoredOption>,
+    /// The ids of options that are not kept any longer.
+    pub forgotten_options: Vec<String>,
     pub batch: Option<BatchRecord>,
     pub series_state: Option<SeriesState>,
     /// Keys that were to fund a contract, and whether they did.
@@ -244,6 +246,9 @@ impl Store {
         state
             .options
             .extend(by_key(changes.options, |o| &o.option.id));
+        for id in &changes.forgotten_options {
+            state.options.remove(id);
+        }
         state.reputations.extend(reputations);
         if let Some(series) = changes.series_state {
             state.series_states.insert(series.series_id.clone(), series);
@@ -403,6 +408,10 @@ fn write_changes(
                 option.option.status.as_str(),
                 &json(option),
             ])?;
+    }
+    for id in &changes.forgotten_options {
+        db.prepare_cached("DELETE FROM options WHERE id = ?1")?
+            .execute([id])?;
     }
     if let Some(batch) = &changes.batch {
         db.execute("INSERT INTO batches (body) VALUES (?1)", [json(batch)])?;
