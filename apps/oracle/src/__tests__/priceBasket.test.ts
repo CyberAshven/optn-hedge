@@ -3,10 +3,10 @@ import {
   BasketError,
   DEFAULT_BASKET_POLICY,
   aggregateBasket,
-  decodeLatestRoundData,
   type PriceObservation,
   type StablecoinQuote,
 } from '../priceFeeds.js';
+import { decodeLatestRoundData } from '../chainlink.js';
 
 const NOW = 1_796_682_300_000;
 

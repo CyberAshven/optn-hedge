@@ -10,3 +10,4 @@ data/*.json
 .DS_Store
 target/
 apps/web/src/core/optn.wasm
+apps/web/src/core/offer-cases.json

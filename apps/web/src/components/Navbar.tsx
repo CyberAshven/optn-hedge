@@ -1,5 +1,5 @@
 import { Wallet, ShieldCheck } from 'lucide-react';
-import type { OracleRelayStatusDto } from '@optn-hedge/shared';
+import type { OracleRelayStatusDto } from '../types';
 import type { OracleWithTick } from '../api';
 import type { PageTab } from '../tabs';
 

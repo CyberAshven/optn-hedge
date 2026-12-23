@@ -1,19 +1,15 @@
 import { useEffect, useState } from 'react';
-import {
-  USD_ORACLE_PUBLIC_KEY,
-  longLeverageToLowMultiplier,
-  protectionToLowMultiplier,
-  shortLeverageToHighMultiplier,
-  type ContractMode,
-  type ContractSide,
-  type EnrichedP2POffer,
-  type MatchedContract,
-  type SimulationResponse,
-} from '@optn-hedge/shared';
 import { api, type OracleWithTick } from '../api';
 import { FeeBreakdown } from '../components/FeeBreakdown';
 import type { UserIdentity } from '../components/Navbar';
 import { PayoutChart } from '../components/PayoutChart';
+import type {
+  ContractMode,
+  ContractSide,
+  EnrichedP2POffer,
+  MatchedContract,
+  SimulationResponse,
+} from '../types';
 
 interface TradePageProps {
   oracles: OracleWithTick[];
@@ -34,6 +30,10 @@ const DURATION_PRESETS = [
   { label: '90 Days', seconds: 7_776_000 },
 ];
 
+/** Where the price has to fall or rise to, as a share of the start price, for a side with this leverage to lose it all. */
+const lowestOf = (leverage: number): number => Number((1 - 1 / leverage).toFixed(6));
+const highestOf = (leverage: number): number => Number((1 + 1 / (leverage - 1)).toFixed(6));
+
 export function TradePage({
   oracles,
   offers,
@@ -42,7 +42,8 @@ export function TradePage({
   onOfferCreated,
   onContractMatched,
 }: TradePageProps) {
-  const [oraclePublicKey, setOraclePublicKey] = useState(USD_ORACLE_PUBLIC_KEY);
+  const [chosenOracle, setOraclePublicKey] = useState<string | null>(null);
+  const oraclePublicKey = chosenOracle ?? oracles.find(({ unitCode }) => unitCode === 'USD')?.publicKey;
   const [mode, setMode] = useState<ContractMode>('hedge');
   const [collateralBch, setCollateralBch] = useState('1');
   const [protectionPct, setProtectionPct] = useState(25);
@@ -57,17 +58,16 @@ export function TradePage({
   const side: ContractSide = mode === 'long' ? 'long' : 'short';
   const lowMult =
     mode === 'hedge'
-      ? protectionToLowMultiplier(protectionPct / 100)
+      ? Number((1 - protectionPct / 100).toFixed(6))
       : mode === 'long'
-        ? longLeverageToLowMultiplier(leverage)
+        ? lowestOf(leverage)
         : 0.75;
-  const highMult =
-    mode === 'short' ? shortLeverageToHighMultiplier(leverage) : 10;
+  const highMult = mode === 'short' ? highestOf(leverage) : 10;
 
   useEffect(() => {
     let active = true;
     const bchNum = Number(collateralBch);
-    if (!Number.isFinite(bchNum) || bchNum <= 0) return;
+    if (!oraclePublicKey || !Number.isFinite(bchNum) || bchNum <= 0) return;
 
     const timer = setTimeout(() => {
       api
@@ -115,6 +115,7 @@ export function TradePage({
       return;
     }
     const bchNum = Number(collateralBch);
+    if (!oraclePublicKey) return;
     if (!Number.isFinite(bchNum) || bchNum <= 0.0005) {
       setSimError('Enter at least 0.001 BCH collateral.');
       return;
@@ -170,7 +171,7 @@ export function TradePage({
   const counterSide: ContractSide = side === 'short' ? 'long' : 'short';
   const matchingCounterOffers = offers.filter(
     (o) =>
-      o.oraclePublicKey.toLowerCase() === oraclePublicKey.toLowerCase() &&
+      o.oraclePublicKey === oraclePublicKey &&
       o.takerSide === side,
   );
 
@@ -215,7 +216,7 @@ export function TradePage({
             <select
               id="oracle-select"
               className="select"
-              value={oraclePublicKey}
+              value={oraclePublicKey ?? ''}
               onChange={(e) => setOraclePublicKey(e.target.value)}
             >
               {oracles.map((o) => (

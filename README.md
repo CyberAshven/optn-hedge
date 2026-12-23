@@ -36,7 +36,6 @@ Non-custodial, peer-to-peer derivatives for **Bitcoin Cash**. Open hedged positi
 
 ```text
 optn-hedge/
-├── packages/shared/          # Shared TypeScript contract math, 9-oracle catalog, local fee schedule & splitter
 ├── apps/oracle/              # Self-hosted OPTN Price Oracle (relay mirror + independent Schnorr signer)
 ├── apps/web/                 # React/Vite website + interactive Hedge/Long/Short dApp
 ├── contracts/                # On-chain offer and option covenants (CashScript) and their pinned compiler
@@ -101,11 +100,11 @@ On-chain offers have their own routes under `/api/v1/onchain-offers`, listed in 
 | GET | `/api/v1/contracts/:address/mutual-close/preview` | Terms and unsigned tx for an early close (`kind=early_maturation` or `refund`, optional `settlementPrice`) |
 | POST | `/api/v1/contracts/:address/mutual-close` | Propose an early close (with `kind`) or sign the open one; broadcasts once both sides signed |
 
-Signing digests (`orderSigningDigest`, `cancelSigningDigest`, `fundingInputsSigningDigest`) are in `packages/shared/src/series.ts` and match `crates/optn-match`. A signature can be:
+The signing digests are `order_signing_digest` and `cancel_signing_digest` in `crates/optn-match/src/digest.rs` and `funding_inputs_signing_digest` in `crates/optn-core/src/series.rs`. A signature can be:
 
 - hex Schnorr or DER over the digest (bots and SDKs);
 - a base64 signed message of the digest's hex (`bch_signMessage`);
-- `proof:<tx hex>` for wallets that only sign transactions (WizardConnect): a transaction spending the order's coins (the first on the trader key) to an `OP_RETURN` of `OPTN-HEDGE-PROOF` + digest, change back to the trader key, locktime 2100-01-01 and non-final sequences, so it can never be mined. See `packages/shared/src/proof.ts`; the server checks the signature of every input and requires `SIGHASH_ALL`. A proof may spend coins on several keys of one wallet.
+- `proof:<tx hex>` for wallets that only sign transactions (WizardConnect): a transaction spending the order's coins (the first on the trader key) to an `OP_RETURN` of `OPTN-HEDGE-PROOF` + digest, change back to the trader key, locktime 2100-01-01 and non-final sequences, so it can never be mined. See `crates/optn-core/src/proof.rs`; the server checks the signature of every input and requires `SIGHASH_ALL`. A proof may spend coins on several keys of one wallet.
 
 Supporting endpoints: `GET /api/v1/series/:id/required-funds` and `POST /api/v1/chain/utxos` (unspent plain-BCH coins for up to 60 addresses; with `"tokens": true` also coins that carry fungible tokens).
 
@@ -114,7 +113,7 @@ Supporting endpoints: `GET /api/v1/series/:id/required-funds` and `POST /api/v1/
 The order book is public and the API allows any origin (CORS), so any wallet, dashboard or bot can use it without asking:
 
 - **Read** every open order with its signature and funding coins from `GET /api/v1/orders`, the book levels from `GET /api/v1/series`, and live updates from the `/ws` WebSocket.
-- **Post** orders signed by the trader's own key with `POST /api/v1/orders`; the signing digests are in `packages/shared/src/series.ts`.
+- **Post** orders signed by the trader's own key with `POST /api/v1/orders`; the signing digests are in `crates/optn-match/src/digest.rs`.
 - **Check** every match: `GET /api/v1/batches` returns each batch's exact input and result, and running the input through `crates/optn-match` must give the same fills and hashes.
 - **Settle** without this server: the `settle` command above pays out any contract from its JSON.
 

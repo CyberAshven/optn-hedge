@@ -1,6 +1,6 @@
 import { hexToBin } from '@bitauth/libauth';
 import { OracleData } from '@generalprotocols/price-oracle';
-import { CHAINLINK_BSC_HEARTBEAT_MS, fetchChainlinkPrice } from '@optn-hedge/shared';
+import { CHAINLINK_BSC_HEARTBEAT_MS, fetchChainlinkPrice } from './chainlink.js';
 import { isWithinReferenceBand, type ReferenceBand } from './difficultyReference.js';
 
 /**
@@ -382,8 +382,6 @@ export const USDT_USD_FETCHERS: ObservationFetcher[] = [
     return { source: 'bitstamp-usdt', group: 'usd_exchange', priceUsd: mid, observedAtMs: Date.now() };
   },
 ];
-
-export { CHAINLINK_BSC_BCH_USD_PROXY, decodeLatestRoundData } from '@optn-hedge/shared';
 
 export function makeChainlinkFetcher(opts: {
   rpcUrls: string[];

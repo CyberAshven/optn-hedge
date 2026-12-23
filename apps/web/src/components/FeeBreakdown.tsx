@@ -1,4 +1,4 @@
-import type { FeeOutputDto } from '@optn-hedge/shared';
+import type { FeeOutputDto } from '../types';
 
 interface FeeBreakdownProps {
   outputs: FeeOutputDto[];

@@ -1,6 +1,5 @@
 **/node_modules
 apps/*/dist
-packages/*/dist
 target
 data
 .env

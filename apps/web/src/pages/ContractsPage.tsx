@@ -1,16 +1,21 @@
 import { useEffect, useState, type JSX } from 'react';
 import QRCode from 'qrcode';
-import { expectedContractOutputSatoshis, type MatchedContract } from '@optn-hedge/shared';
 import { api } from '../api';
 import { FeeBreakdown } from '../components/FeeBreakdown';
+import type { UserIdentity } from '../components/Navbar';
+import { sortContracts } from '../contracts';
+import { useCore } from '../core/useCore';
+import type { MatchedContract } from '../types';
 import {
+  acceptClose,
   commitFundingInputs,
   loadOrderRecords,
-  mySide,
+  myOrder,
+  planClose,
+  proposeClose,
   signFunding,
-  signMutualClose,
   walletSideForContract,
-} from '../wallet/walletActions';
+} from '../wallet/orderActions';
 import type { WalletStatus, WizardConnectWallet } from '../wallet/wizardConnect';
 
 interface ContractsPageProps {
@@ -18,6 +23,7 @@ interface ContractsPageProps {
   selectedAddress: string | null;
   onSelectAddress: (address: string) => void;
   onContractUpdated: (contract: MatchedContract) => void;
+  identity: UserIdentity | null;
   wallet: WizardConnectWallet | null;
   walletStatus: WalletStatus;
   onOpenWallet: () => void;
@@ -38,9 +44,9 @@ function WalletFunding({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const mine = mySide(contract, loadOrderRecords());
-  if (!mine) return null;
-  const { side, record } = mine;
+  const record = myOrder(contract, loadOrderRecords());
+  if (!record) return null;
+  const { side } = record;
   const other = side === 'short' ? 'long' : 'short';
   const session = contract.fundingSession;
   const connected = walletStatus.state === 'connected' && wallet !== null;
@@ -78,7 +84,7 @@ function WalletFunding({
         type="button"
         className="btn btn-primary btn-sm"
         disabled={busy}
-        onClick={() => void run(() => commitFundingInputs(wallet!, contract, side, record))}
+        onClick={() => void run(() => commitFundingInputs(wallet!, contract, record))}
       >
         Step 1: commit my coins
       </button>
@@ -96,7 +102,7 @@ function WalletFunding({
         type="button"
         className="btn btn-primary btn-sm"
         disabled={busy}
-        onClick={() => void run(() => signFunding(wallet!, contract, side, record))}
+        onClick={() => void run(() => signFunding(wallet!, contract, record))}
       >
         Step 2: sign the funding transaction
       </button>
@@ -125,8 +131,7 @@ function WalletFunding({
   );
 }
 
-const satsToBch = (sats: string | undefined): string =>
-  sats === undefined ? '—' : `${(Number(sats) / 1e8).toFixed(8)} BCH`;
+const satsToBch = (sats: string): string => `${(Number(sats) / 1e8).toFixed(8)} BCH`;
 
 function MutualClose({
   contract,
@@ -143,16 +148,27 @@ function MutualClose({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { core, problem } = useCore();
   const close = contract.mutualClose;
   const live = contract.status === 'funded' || contract.status === 'settlement_ready';
   if (!live && close?.status !== 'broadcast') return null;
 
   const connected = walletStatus.state === 'connected' && wallet !== null;
-  const mine = connected ? walletSideForContract(wallet!, contract) : null;
+  const side = connected ? walletSideForContract(wallet!, contract) : null;
   const open = close?.status === 'collecting_signatures' && close.expiresAtMs > Date.now() ? close : undefined;
   const priceScale = Number(contract.startPrice) > 0 ? contract.humanStartPrice / Number(contract.startPrice) : 0;
   const humanPrice = (raw?: string) =>
     raw === undefined ? '' : ` at ${(Number(raw) * priceScale).toFixed(2)} ${contract.unitCode}`;
+
+  let plan: ReturnType<typeof planClose> | undefined;
+  let refusal = problem;
+  if (core && side && open) {
+    try {
+      plan = planClose(core, contract, side, open);
+    } catch (err) {
+      refusal = `This proposal does not fit the contract. ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
 
   const run = async (action: () => Promise<MatchedContract>) => {
     setBusy(true);
@@ -179,16 +195,19 @@ function MutualClose({
         Connect the wallet that holds this contract&apos;s key
       </button>
     );
-  } else if (!mine) {
+  } else if (!side) {
     body = <div className="alert alert-info">This wallet is not a party to this contract.</div>;
-  } else if (open) {
-    const signedByMe = mine.side === 'short' ? open.shortSigned : open.longSigned;
+  } else if (refusal || !core) {
+    body = <div className={`alert alert-${refusal ? 'error' : 'info'}`}>{refusal ?? 'Loading.'}</div>;
+  } else if (open && plan) {
+    const accepted = plan;
+    const signedByMe = side === 'short' ? open.shortSigned : open.longSigned;
     body = (
       <>
         <div className="alert alert-info">
-          {open.proposedBy === mine.side ? 'You proposed' : `The ${open.proposedBy} side proposed`}{' '}
+          {open.proposedBy === side ? 'You proposed' : `The ${open.proposedBy} side proposed`}{' '}
           {open.kind === 'refund' ? 'a refund' : `an early close${humanPrice(open.settlementPrice)}`}: short receives{' '}
-          {satsToBch(open.shortPayoutSatoshis)}, long receives {satsToBch(open.longPayoutSatoshis)}. Open until{' '}
+          {satsToBch(plan.payouts.short)}, long receives {satsToBch(plan.payouts.long)}. Open until{' '}
           {new Date(open.expiresAtMs).toLocaleTimeString()}.
         </div>
         {signedByMe ? (
@@ -198,7 +217,7 @@ function MutualClose({
             type="button"
             className="btn btn-primary btn-sm"
             disabled={busy}
-            onClick={() => void run(() => signMutualClose(wallet!, contract))}
+            onClick={() => void run(() => acceptClose(wallet!, contract, side, accepted))}
           >
             Sign and close now
           </button>
@@ -213,7 +232,7 @@ function MutualClose({
           type="button"
           className="btn btn-primary btn-sm"
           disabled={busy}
-          onClick={() => void run(() => signMutualClose(wallet!, contract, { kind: 'early_maturation' }))}
+          onClick={() => void run(() => proposeClose(wallet!, contract, side, 'early_maturation'))}
         >
           Propose early close at the current price
         </button>
@@ -221,7 +240,7 @@ function MutualClose({
           type="button"
           className="btn btn-sm"
           disabled={busy}
-          onClick={() => void run(() => signMutualClose(wallet!, contract, { kind: 'refund' }))}
+          onClick={() => void run(() => proposeClose(wallet!, contract, side, 'refund'))}
         >
           Propose refund
         </button>
@@ -231,7 +250,7 @@ function MutualClose({
 
   return (
     <div className="card-subtle" style={{ marginTop: 16 }}>
-      <h4 style={{ margin: '0 0 6px' }}>Close early{mine ? ` (${mine.side} side)` : ''}</h4>
+      <h4 style={{ margin: '0 0 6px' }}>Close early{side ? ` (${side} side)` : ''}</h4>
       <p style={{ color: 'var(--text-muted)', fontSize: '0.84rem', marginTop: 0 }}>
         Both sides can agree to end the contract before maturity. One side proposes and signs, the other signs the
         same transaction, and it pays out immediately to both payout addresses.
@@ -252,18 +271,55 @@ function saveContractFile(contract: MatchedContract): void {
   URL.revokeObjectURL(url);
 }
 
+function ContractList({ title, contracts, selected, onSelect }: {
+  title: string;
+  contracts: MatchedContract[];
+  selected: MatchedContract | null;
+  onSelect: (address: string) => void;
+}) {
+  return (
+    <section className="contract-list">
+      <h3>{title}</h3>
+      {contracts.map(({ contractAddress, unitCode, mode, status }) => (
+        <button
+          key={contractAddress}
+          type="button"
+          aria-pressed={contractAddress === selected?.contractAddress}
+          onClick={() => onSelect(contractAddress)}
+        >
+          <span>
+            <strong>
+              {unitCode}/BCH ({mode.toUpperCase()})
+            </strong>
+            <span className="tag tag-sky">{status}</span>
+          </span>
+          <span className="mono">{contractAddress}</span>
+        </button>
+      ))}
+    </section>
+  );
+}
+
 export function ContractsPage({
   contracts,
   selectedAddress,
   onSelectAddress,
   onContractUpdated,
+  identity,
   wallet,
   walletStatus,
   onOpenWallet,
 }: ContractsPageProps) {
+  const records = loadOrderRecords();
+  const isMine = (contract: MatchedContract) =>
+    [contract.shortMutualRedeemPublicKey, contract.longMutualRedeemPublicKey].includes(identity?.publicKey ?? '') ||
+    myOrder(contract, records) !== undefined ||
+    (wallet !== null && walletSideForContract(wallet, contract) !== null);
+  const { mine, others } = sortContracts(contracts, isMine);
   const selected =
     contracts.find((c) => c.contractAddress === selectedAddress) ??
-    contracts[0] ??
+    mine[0] ??
+    others[0] ??
     null;
 
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
@@ -292,11 +348,7 @@ export function ContractsPage({
     setError(null);
     setMsg(null);
     try {
-      const res = await api.registerFunding(selected.contractAddress, {
-        fundingTxId: txIdInput.trim(),
-        fundingOutputIndex: 0,
-        fundingSatoshis: expectedContractOutputSatoshis(selected).toString(),
-      });
+      const res = await api.registerFunding(selected.contractAddress, { fundingTxId: txIdInput.trim() });
       onContractUpdated(res.contract);
       setMsg('Funding confirmed on-chain. The settlement watcher is now tracking this contract.');
     } catch (err) {
@@ -368,52 +420,17 @@ export function ContractsPage({
       ) : (
         <div className="grid-trade">
           <div className="card">
-            <h3 style={{ marginTop: 0 }}>Contract History ({contracts.length})</h3>
-            <div style={{ display: 'grid', gap: 8 }}>
-              {contracts.map((c) => (
-                <button
-                  key={c.contractAddress}
-                  type="button"
-                  onClick={() => onSelectAddress(c.contractAddress)}
-                  style={{
-                    textAlign: 'left',
-                    padding: '10px 12px',
-                    borderRadius: 9,
-                    border:
-                      selected?.contractAddress === c.contractAddress
-                        ? '1px solid var(--emerald)'
-                        : '1px solid var(--border)',
-                    background: 'var(--bg-input)',
-                    color: 'var(--text)',
-                    cursor: 'pointer',
-                  }}
-                >
-                  <div
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      gap: 8,
-                    }}
-                  >
-                    <strong>
-                      {c.unitCode}/BCH ({c.mode.toUpperCase()})
-                    </strong>
-                    <span className="tag tag-sky">{c.status}</span>
-                  </div>
-                  <div
-                    className="mono"
-                    style={{
-                      fontSize: '0.76rem',
-                      color: 'var(--text-muted)',
-                      marginTop: 4,
-                      wordBreak: 'break-all',
-                    }}
-                  >
-                    {c.contractAddress}
-                  </div>
-                </button>
-              ))}
-            </div>
+            {mine.length > 0 && (
+              <ContractList title={`Yours (${mine.length})`} contracts={mine} selected={selected} onSelect={onSelectAddress} />
+            )}
+            {others.length > 0 && (
+              <ContractList
+                title={mine.length > 0 ? `Everybody else (${others.length})` : `All contracts (${others.length})`}
+                contracts={others}
+                selected={selected}
+                onSelect={onSelectAddress}
+              />
+            )}
           </div>
 
           {selected && (

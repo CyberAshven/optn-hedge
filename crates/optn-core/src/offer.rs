@@ -11,6 +11,7 @@ use crate::script::{
 };
 use crate::tx::{parse_txid, varint_size, Transaction, TxInput, TxOutput, SEQUENCE_FINAL};
 use crate::types::{other_side, Side};
+use crate::wallet_connect::ContractCall;
 use crate::{bail, Error, Result, ANYHEDGE_DUST, SATS_PER_BCH};
 use serde::{Deserialize, Serialize};
 
@@ -1110,6 +1111,13 @@ fn send_back(
     unsigned.transaction.outputs[0].value = value as u64;
     Ok(unsigned)
 }
+
+/// What the owner's wallet signs to cancel an offer.
+pub const CANCEL_CALL: ContractCall = ContractCall {
+    contract_name: "OptnHedgeOffer",
+    function: "cancel",
+    signature_arguments: &["ownerSignature"],
+};
 
 /// Sends an offer's coins back to the owner's address; the unlocking script
 /// holds a placeholder until the owner signs.

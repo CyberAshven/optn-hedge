@@ -2,7 +2,7 @@
 //! to spend and to pay; coins of the wallet make up the difference.
 
 use crate::crypto::{hash160, parse_public_key};
-use crate::offer::{Unsigned, CHANGE_DUST, P2PKH_INPUT_BYTES, P2PKH_OUTPUT_BYTES};
+use crate::offer::{Coin, Unsigned, CHANGE_DUST, P2PKH_INPUT_BYTES, P2PKH_OUTPUT_BYTES};
 use crate::script::p2pkh_locking_bytecode;
 use crate::tx::{parse_txid, Assets, TokenAmount, TxInput, TxOutput, SEQUENCE_FINAL};
 use crate::wallet_connect::{sign_request, ContractCall};
@@ -42,6 +42,18 @@ pub struct WalletCoin {
     pub coin: Holding,
 }
 
+impl WalletCoin {
+    /// The same coin with its script instead of its key.
+    pub fn locked(&self) -> Result<Coin> {
+        Ok(Coin {
+            txid: self.coin.txid.clone(),
+            vout: self.coin.vout,
+            satoshis: self.coin.assets.satoshis,
+            locking_bytecode: locking_bytecode_of_key(&self.public_key)?,
+        })
+    }
+}
+
 /// The P2PKH locking script of a compressed public key.
 pub fn locking_bytecode_of_key(public_key: &str) -> Result<Vec<u8>> {
     Ok(p2pkh_locking_bytecode(&hash160(&parse_public_key(
@@ -70,6 +82,21 @@ pub struct Draft {
 }
 
 impl Draft {
+    /// A whole transaction, in which the wallet signs for `coins`.
+    pub fn of(unsigned: Unsigned, coins: &[WalletCoin]) -> Draft {
+        let mut signers = Vec::new();
+        for (index, input) in unsigned.transaction.inputs.iter().enumerate() {
+            let outpoint = input.outpoint();
+            let own = coins.iter().find(|coin| coin.coin.outpoint() == outpoint);
+            signers.extend(own.map(|coin| (index, coin.public_key.clone())));
+        }
+        Draft {
+            unsigned,
+            signers,
+            call: None,
+        }
+    }
+
     pub(crate) fn new(locktime: u32) -> Draft {
         Draft {
             unsigned: Unsigned::new(Vec::new(), Vec::new(), locktime),

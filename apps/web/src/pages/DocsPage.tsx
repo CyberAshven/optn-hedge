@@ -1,4 +1,4 @@
-import type { OracleRelayStatusDto } from '@optn-hedge/shared';
+import type { OracleRelayStatusDto } from '../types';
 import type { OracleWithTick } from '../api';
 
 interface DocsPageProps {

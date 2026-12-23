@@ -1,5 +1,7 @@
 //! Keys, addresses, digests and signatures against libauth, and real takes of
-//! on-chain offers that the 2026 VM accepted when the vectors were made.
+//! on-chain offers that the 2026 VM accepted when the vectors were made. The
+//! TypeScript code that made them is gone (it is in the history up to `c393947`),
+//! so the vectors stay as they are.
 
 use optn_core::address::p2pkh_address;
 use optn_core::checks::{check_prepared_take, TakeCheck, MAX_FEE_BPS};

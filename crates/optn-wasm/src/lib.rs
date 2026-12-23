@@ -2,16 +2,28 @@
 //! got from `optn_alloc`, `optn_call` answers it with JSON, and `optn_free`
 //! takes both back. `apps/web/src/core/core.ts` is the other end.
 
+mod hedge;
+#[cfg(test)]
+mod hedge_tests;
+
+use hedge::{
+    cancel_offer, choose_coins, close_contract, offer_limits, prove_cancel, prove_order,
+    signed_price, take_funds, Matched, NewOrder, OfferForm, Take, Tick,
+};
 use optn_core::address::{locking_bytecode_to_address, Network};
 use optn_core::draft::{Draft, Holding, WalletCoin};
+use optn_core::offer::OfferTerms;
+use optn_core::offer_series::OnchainOffer;
 use optn_core::option::{
     build_cancel, build_exercise, build_offers, build_reclaim, build_settle, build_take,
     OptionCoin, OptionTerms,
 };
+use optn_core::series::Side;
 use optn_core::tokens::{
     build_claim, dollar_tokens, faucet_locking_bytecode, TEST_DOLLARS_PER_CLAIM,
 };
 use optn_core::tx::Assets;
+use optn_core::types::{Contract, MutualCloseKind};
 use optn_core::{bail, Error, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -79,6 +91,57 @@ enum Request {
         terms: OptionTerms,
         holder: Option<String>,
         coin: Holding,
+    },
+    /// Coins that hold `satoshis` together, the largest first.
+    ChooseCoins {
+        wallet: Vec<WalletCoin>,
+        #[serde(with = "optn_core::number::text")]
+        satoshis: i64,
+    },
+    OfferLimits {
+        series_id: String,
+    },
+    OfferFunds {
+        form: OfferForm,
+        price: i64,
+        now: i64,
+    },
+    PostOffer {
+        form: OfferForm,
+        tick: Tick,
+        wallet: Vec<WalletCoin>,
+        now: i64,
+    },
+    TakeFunds {
+        terms: OfferTerms,
+        price: i64,
+        lots: i64,
+    },
+    TakeOffer(Box<Take>),
+    CancelOffer {
+        offer: OnchainOffer,
+    },
+    ProveOrder {
+        order: NewOrder,
+        coins: Vec<WalletCoin>,
+    },
+    ProveCancel {
+        order_id: String,
+        coins: Vec<WalletCoin>,
+    },
+    CommitCoins(Box<Matched>),
+    FundContract(Box<Matched>),
+    SignedPrice {
+        oracle_public_key: String,
+        tick: Tick,
+        now: i64,
+    },
+    CloseContract {
+        contract: Box<Contract>,
+        kind: MutualCloseKind,
+        #[serde(default, with = "optn_core::number::option_text")]
+        settlement_price: Option<i64>,
+        side: Side,
     },
 }
 
@@ -150,6 +213,39 @@ impl Request {
                 build_reclaim(&terms, holder.as_deref(), &coin)?,
                 String::new(),
             ),
+            Request::ChooseCoins { wallet, satoshis } => {
+                return Ok(json!(choose_coins(&wallet, satoshis.into())?))
+            }
+            Request::OfferLimits { series_id } => return offer_limits(&series_id),
+            Request::OfferFunds { form, price, now } => {
+                return Ok(json!(form.funds(price, now)?.to_string()))
+            }
+            Request::PostOffer {
+                form,
+                tick,
+                wallet,
+                now,
+            } => return form.post(&tick, &wallet, now),
+            Request::TakeFunds { terms, price, lots } => {
+                return Ok(json!(take_funds(&terms, price, lots).to_string()))
+            }
+            Request::TakeOffer(take) => return take.check(),
+            Request::CancelOffer { offer } => return cancel_offer(&offer),
+            Request::ProveOrder { order, coins } => return prove_order(order, &coins),
+            Request::ProveCancel { order_id, coins } => return prove_cancel(&order_id, &coins),
+            Request::CommitCoins(matched) => return matched.commit(),
+            Request::FundContract(matched) => return matched.fund(),
+            Request::SignedPrice {
+                oracle_public_key,
+                tick,
+                now,
+            } => return Ok(json!(signed_price(&oracle_public_key, &tick, now)?)),
+            Request::CloseContract {
+                contract,
+                kind,
+                settlement_price,
+                side,
+            } => return close_contract(&contract, kind, settlement_price, side),
         };
         to_sign(&draft, &prompt)
     }

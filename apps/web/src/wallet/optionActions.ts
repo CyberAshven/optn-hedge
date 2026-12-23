@@ -1,45 +1,13 @@
 import { api, type OptionRecord } from '../api';
-import { loadCore, type DollarToken, type Draft, type Holding, type Network, type OwnedCoin } from '../core/core';
+import { loadCore, type DollarToken, type Draft, type Network } from '../core/core';
 import { assetsOf, dollarText, sidesText, timeText, type ReadForm } from '../options';
-import type { HdPathName, WizardConnectWallet } from './wizardConnect';
+import { holding, sign, walletCoins } from './sign';
+import type { WizardConnectWallet } from './wizardConnect';
 
 /**
  * Writing, buying, using and cancelling options, several with one signature. This page builds every transaction itself,
  * from the terms it shows. If a server lies about an option, the network refuses the transaction and nobody loses a coin.
  */
-
-const holding = ({ txid, vout, satoshis, token }: Holding): Holding => ({ txid, vout, satoshis, ...(token && { token }) });
-
-/** Every BCH and token coin on the wallet's addresses. */
-export async function walletCoins(wallet: WizardConnectWallet): Promise<OwnedCoin[]> {
-  const keys = new Map(wallet.addresses().map(({ address, publicKeyHex }) => [address, publicKeyHex]));
-  const { utxos } = await api.chainUtxos([...keys.keys()], true);
-  return utxos.flatMap((coin) => {
-    const publicKey = keys.get(coin.address);
-    return publicKey === undefined ? [] : [{ ...holding(coin), publicKey }];
-  });
-}
-
-async function sign(wallet: WizardConnectWallet, draft: Draft): Promise<string> {
-  const { parseExtendedJson } = await import('@wizardconnect/core');
-  const request = parseExtendedJson(draft.request) as {
-    transaction: string;
-    sourceOutputs: Array<Record<string, unknown>>;
-    userPrompt: string;
-  };
-  const addresses = wallet.addresses();
-  const inputPaths = draft.signers.map(([index, publicKey]): [number, HdPathName, number] => {
-    const owner = addresses.find(({ publicKeyHex }) => publicKeyHex === publicKey);
-    if (!owner) throw new Error('This wallet does not hold the key of this option.');
-    return [index, owner.path, owner.index];
-  });
-  return wallet.signTransaction({
-    transactionHex: request.transaction,
-    sourceOutputs: request.sourceOutputs,
-    inputPaths,
-    userPrompt: request.userPrompt,
-  });
-}
 
 /** Locks the collateral of one or more equal options and lists them. */
 export async function writeOptions(

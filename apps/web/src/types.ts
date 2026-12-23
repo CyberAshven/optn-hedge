@@ -1,3 +1,5 @@
+/** What the server's API takes and answers (`crates/optn-server`). */
+
 /** Supported trading modes in the OPTN Hedge UI and orderbook. */
 export type ContractMode = 'hedge' | 'long' | 'short';
 
@@ -215,7 +217,7 @@ export interface SubmitFundingInputsRequest {
   /** "txid:vout" list of P2PKH coins the side's wallet will sign. */
   outpoints: string[];
   changeAddress: string;
-  /** Over fundingInputsSigningDigest() by the side's mutual-redeem key. */
+  /** By the side's key, over the contract address, the side, the change address and the coins. */
   signature: string;
 }
 
@@ -358,12 +360,6 @@ export interface MatchedContract {
   mutualClose?: MutualCloseState;
 }
 
-export interface RegisterFundingRequest {
-  fundingTxId: string;
-  fundingOutputIndex: number;
-  fundingSatoshis: string;
-}
-
 /** Independent check of the start price; `unverified` means no fresh reference was available. */
 export interface PriceGuardStatusDto {
   enabled: boolean;
@@ -372,4 +368,130 @@ export interface PriceGuardStatusDto {
   referenceUpdatedAtMs: number | null;
   maxDeviationBps: number;
   lastError: string | null;
+}
+
+/** An order as stored and returned by the server. */
+export interface SeriesOrder {
+  id: string;
+  seriesId: string;
+  side: ContractSide;
+  lots: number;
+  limitPremiumBps: number;
+  traderPubkey: string;
+  receivedAtMs: number;
+  seq: number;
+  fundingOutpoints: string[];
+  signature: string;
+  status: 'open' | 'filled' | 'cancelled' | 'rejected';
+  remainingLots: number;
+  filledLots: number;
+  rejectReason?: string;
+  contractAddresses: string[];
+}
+
+/** An order as its trader signs it. */
+export type NewOrder = Pick<
+  SeriesOrder,
+  'id' | 'seriesId' | 'side' | 'lots' | 'limitPremiumBps' | 'traderPubkey' | 'fundingOutpoints'
+>;
+
+/** Published transcript of one cleared batch; anyone can run it through `crates/optn-match` again. */
+export interface BatchRecord {
+  id: string;
+  seriesId: string;
+  result: { clearingPremiumBps: number | null; matchedLots: number; inputHash: string };
+  contractAddresses: string[];
+  clearedAtMs: number;
+}
+
+export interface SeriesBookLevel {
+  premiumBps: number;
+  lots: number;
+}
+
+export interface SeriesSummaryDto {
+  id: string;
+  unitCode: string;
+  product: string;
+  tenor: string;
+  oraclePublicKey: string;
+  lotCurrencyUnits: number;
+  shortLevels: SeriesBookLevel[];
+  longLevels: SeriesBookLevel[];
+  lastClearingPremiumBps: number | null;
+  lastClearedAtMs: number | null;
+}
+
+/** Terms a trader commits to on chain. Prices are oracle units, basis points are of the values named. */
+export interface OfferTerms {
+  /** Cancels the offer, receives change and payouts (P2PKH), co-signs early closes. */
+  ownerPubkey: string;
+  side: ContractSide;
+  oraclePublicKey: string;
+  /** Oracle units of one lot (currency units x attestation scaling). */
+  nominalUnitsPerLot: number;
+  /** Liquidation prices as basis points of the start price. */
+  lowLiquidationBps: number;
+  highLiquidationBps: number;
+  isSimpleHedge: boolean;
+  durationInSeconds: number;
+  /** Of the nominal value. Short pays at most this, long receives at least this. */
+  limitPremiumBps: number;
+  /** Most a filler may take from this side for fee outputs, of the nominal value. */
+  feeBps: number;
+  /** Most a filler may take from this side per fill on top: miner fees, contract dust. */
+  fixedCostSatoshis: number;
+  minStartPrice: number;
+  maxStartPrice: number;
+  /** Start message timestamp window (unix seconds). */
+  validFrom: number;
+  validUntil: number;
+  /** From this median time past on, anyone may send the coins back to the owner. */
+  refundTime: number;
+  minFillLots: number;
+  lots: number;
+}
+
+export type OnchainOfferStatus =
+  | 'open'
+  | 'filled'
+  | 'cancelled'
+  | 'refunded'
+  /** The funding transaction disappeared from the chain before it confirmed. */
+  | 'dropped';
+
+/** An on-chain offer as indexed by the server. Anyone can rebuild it from the funding transaction. */
+export interface OnchainOffer {
+  /** Funding outpoint "txid:vout"; stays the same across partial fills. */
+  id: string;
+  seriesId: string;
+  /** `terms.lots` is what is left. */
+  terms: OfferTerms;
+  originalLots: number;
+  status: OnchainOfferStatus;
+  /** The coin that holds the offer now. */
+  txid: string;
+  vout: number;
+  satoshis: string;
+  address: string;
+  /** Arrival order in this book (time priority). */
+  seq: number;
+  createdAtMs: number;
+  fills: Array<{
+    txid: string;
+    contractAddress: string;
+    lots: number;
+    startPrice: number;
+    premiumBps: number;
+    filledAtMs: number;
+  }>;
+  /** Transaction that closed the offer. */
+  closedTxid?: string;
+}
+
+export interface TakeOnchainOfferRequest {
+  takerPubkey: string;
+  lots: number;
+  fundingOutpoints: string[];
+  changeAddress: string;
 }

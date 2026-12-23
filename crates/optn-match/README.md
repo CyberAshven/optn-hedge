@@ -237,8 +237,8 @@ The binary reads stdin and writes stdout only.
 `tests/vectors/*.json` each hold `{ "name", "input", "expected" }`, where
 `input` is a `BatchInput` and `expected` the exact `BatchResult`. The Rust
 tests check every vector for exact equality and for independence from the
-order of `orders` and `cancels`. Other implementations (the TypeScript
-server) can use the same files.
+order of `orders` and `cancels`. Other implementations can use the same
+files.
 
 `tests/digest-vectors.json` holds order and cancel signing messages and
 digests.

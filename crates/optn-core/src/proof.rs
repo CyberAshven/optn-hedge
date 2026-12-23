@@ -15,7 +15,7 @@ const PROOF_SEQUENCE: u32 = 0xffff_fffe;
 const PROOF_TAG: &[u8] = b"OPTN-HEDGE-PROOF";
 /// Starts a signature that carries a proof: `proof:<transaction hex>`.
 pub const PROOF_PREFIX: &str = "proof:";
-const MAX_PROOF_INPUTS: usize = 20;
+pub const MAX_PROOF_INPUTS: usize = 20;
 
 fn commitment(digest: &[u8; 32]) -> Vec<u8> {
     let mut script = vec![OP_RETURN];

@@ -14,7 +14,6 @@ import {
   type TransactionCommon,
 } from '@bitauth/libauth';
 import { parseExtendedJson } from '@wizardconnect/core';
-import { createVirtualMachineBch2026 } from 'libauth-vm';
 import { describe, expect, it } from 'vitest';
 import {
   startCore,
@@ -25,17 +24,11 @@ import {
   type OptionTerms,
   type OwnedCoin,
 } from './core';
+import { artifactOf, runInput, verify } from './testing';
 
 const core = await startCore(fs.readFileSync(new URL('./optn.wasm', import.meta.url)));
-const vm = createVirtualMachineBch2026(true);
-
-interface Artifact {
-  debug: { requires: Array<{ ip: number; message?: string }> };
-}
-const [optionArtifact, faucetArtifact] = ['option', 'faucet'].map((name) => {
-  const url = new URL(`../../../../contracts/${name}.artifact.json`, import.meta.url);
-  return JSON.parse(fs.readFileSync(url, 'utf8')) as Artifact;
-});
+const optionArtifact = artifactOf('option');
+const faucetArtifact = artifactOf('faucet');
 
 interface Prepared {
   transaction: TransactionCommon;
@@ -45,22 +38,7 @@ interface Unsigned extends Prepared {
   signers: Draft['signers'];
 }
 
-/** Runs one input: 'ok', or the message of the `require` that failed (or the VM's own error). */
-function run({ transaction, sourceOutputs }: Prepared, artifact = optionArtifact, inputIndex = 0): string {
-  const states = vm.debug({ inputIndex, sourceOutputs, transaction } as never) as Array<{ ip: number; error?: string }>;
-  const verdict = vm.stateSuccess(states[states.length - 1] as never);
-  if (verdict === true) return 'ok';
-  const { requires } = artifact.debug;
-  const failed = states.find((state) => state.error !== undefined);
-  // A contract with one function leaves its last check on the stack.
-  if (!failed) return requires[requires.length - 1].message ?? String(verdict);
-  // The state that carries the error has already moved past the failing instruction.
-  const named = requires.find((entry) => entry.message && (entry.ip === failed.ip - 1 || entry.ip === failed.ip));
-  return named?.message ?? String(verdict);
-}
-
-/** The whole transaction: every script, every signature, token rules and standardness. */
-const verify = (prepared: Prepared) => vm.verify(prepared as never);
+const run = (prepared: Prepared, artifact = optionArtifact, inputIndex = 0) => runInput(prepared, artifact, inputIndex);
 
 const key = (seed: number) => {
   const priv = new Uint8Array(32).fill(seed);
