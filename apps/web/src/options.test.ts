@@ -206,6 +206,10 @@ describe('a purchase', () => {
     const fair = eight(enough, 10_000);
     expect(plan([...eight(enough, 9_000), ...fair], 8_000_000n)[0].premium).toBe(72_000n);
     expect(plan([...eight(less, 9_000), ...fair], 8_000_000n)[0].offers).toEqual(fair);
+    // A larger one that is a little dearer only comes in where it is needed for that.
+    const large = offer(size(2_000_000n), 20_000);
+    expect(plan([large, ...eight(enough, 9_000)], 8_000_000n)[0].offers).not.toContain(large);
+    expect(plan([large, ...eight(less, 9_000)], 8_000_000n)[0].offers).toContain(large);
     // Without anything larger they are better than nothing, the largest first.
     const small = [offer(size(300_000n), 3_000), offer(size(400_000n), 4_000), offer(size(500_000n), 5_000)];
     expect(plan([...small, ...eight(100_000n, 900)], 8_000_000n)[0].offers.slice(0, 3)).toEqual([

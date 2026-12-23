@@ -250,9 +250,9 @@ function fill(
 const largestOf = (fitting: Candidate[]): Candidate =>
   fitting.reduce((best, one) => (one.swap.satoshis > best.swap.satoshis ? one : best));
 
-/** The first, but not one so small that the places run out before the amount does. */
+/** The first, but if it can be helped not one so small that the places run out before the amount does. */
 const firstOf = (fitting: Candidate[], rest: bigint, places: number): Candidate =>
-  fitting.find(({ swap }) => swap.satoshis * BigInt(places) >= rest) ?? largestOf(fitting);
+  fitting.find(({ swap }) => swap.satoshis * BigInt(places) >= rest) ?? fitting[0];
 
 /**
  * The offers for one purchase. Anybody can offer anything, so very dear offers must not hide in a total, and tiny ones
