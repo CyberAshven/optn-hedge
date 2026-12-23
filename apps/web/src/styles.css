@@ -371,6 +371,10 @@ a:hover {
   font-size: 0.94rem;
 }
 
+/* The browser draws the calendar button. */
+.input[type='datetime-local'] {
+  color-scheme: dark;
+}
 .input:focus,
 .select:focus {
   outline: none;

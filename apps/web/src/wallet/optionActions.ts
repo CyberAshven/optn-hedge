@@ -1,11 +1,11 @@
 import { api, type OptionRecord } from '../api';
 import { loadCore, type DollarToken, type Draft, type Holding, type Network, type OwnedCoin } from '../core/core';
-import { assetsOf, buyPrompt, dollarText, sidesText, timeText, usePrompt, type ReadForm, type Swap } from '../options';
+import { assetsOf, dollarText, sidesText, timeText, type ReadForm } from '../options';
 import type { HdPathName, WizardConnectWallet } from './wizardConnect';
 
 /**
- * Writing, buying, using and cancelling options. This page builds every transaction itself, from the terms it shows.
- * If a server lies about an option, the network refuses the transaction and nobody loses a coin.
+ * Writing, buying, using and cancelling options, several with one signature. This page builds every transaction itself,
+ * from the terms it shows. If a server lies about an option, the network refuses the transaction and nobody loses a coin.
  */
 
 const holding = ({ txid, vout, satoshis, token }: Holding): Holding => ({ txid, vout, satoshis, ...(token && { token }) });
@@ -44,68 +44,64 @@ async function sign(wallet: WizardConnectWallet, draft: Draft): Promise<string> 
 /** Locks the collateral of one or more equal options and lists them. */
 export async function writeOptions(
   wallet: WizardConnectWallet,
-  { swap, premium, offerSeconds, holdSeconds, lots }: Exclude<ReadForm, { problem: string }>,
+  { swap, premium, offerEnd, expiry, lots }: Exclude<ReadForm, { problem: string }>,
   token: DollarToken,
 ): Promise<OptionRecord[]> {
   const [core, coins] = await Promise.all([loadCore(), walletCoins(wallet)]);
   const { collateral, strike } = assetsOf(swap, token);
-  const now = Math.floor(Date.now() / 1000);
   const { locked, paid } = sidesText(swap, token);
   const draft = core('offerOption', {
     terms: {
       writerPubkey: wallet.identity().publicKeyHex,
       premiumSatoshis: premium.toString(),
-      offerEnd: now + offerSeconds,
-      expiry: now + holdSeconds,
+      offerEnd,
+      expiry,
       strike,
     },
     collateral,
     lots,
     wallet: coins,
-    prompt: `Lock ${locked} in ${lots === 1 ? 'an option' : `each of ${lots} options`}. Until ${timeText(now + holdSeconds)} a buyer may pay you ${paid} for it.`,
+    prompt: `Lock ${locked} in ${lots === 1 ? 'an option' : `each of ${lots} options`}. Until ${timeText(expiry)} a buyer may pay you ${paid} for it.`,
   });
   return (await api.submitOptions({ transactionHex: await sign(wallet, draft) })).options;
 }
 
-async function spend(wallet: WizardConnectWallet, option: OptionRecord, draft: Draft): Promise<OptionRecord> {
-  return (await api.submitOptionSpend(option.id, await sign(wallet, draft))).option;
+async function spend(wallet: WizardConnectWallet, draft: Draft): Promise<OptionRecord[]> {
+  return (await api.submitOptionSpends(await sign(wallet, draft))).options;
 }
 
-export async function buyOption(
+export async function buyOptions(
   wallet: WizardConnectWallet,
-  option: OptionRecord,
-  swap: Swap,
-  token: DollarToken,
-): Promise<OptionRecord> {
+  offers: OptionRecord[],
+  prompt: string,
+): Promise<OptionRecord[]> {
   const [core, coins] = await Promise.all([loadCore(), walletCoins(wallet)]);
-  const { terms, coin } = option;
-  const prompt = buyPrompt(terms, swap, token);
-  return spend(wallet, option, core('takeOption', { terms, coin, wallet: coins, prompt }));
+  const terms = offers.map(({ terms, coin }) => ({ terms, coin }));
+  return spend(wallet, core('takeOptions', { offers: terms, wallet: coins, prompt }));
 }
 
-export async function exerciseOption(
+/** Options of one holder. */
+export async function exerciseOptions(
   wallet: WizardConnectWallet,
-  option: OptionRecord,
-  swap: Swap,
-  token: DollarToken,
-): Promise<OptionRecord> {
+  options: OptionRecord[],
+  prompt: string,
+): Promise<OptionRecord[]> {
   const [core, coins] = await Promise.all([loadCore(), walletCoins(wallet)]);
-  const { terms, coin, holderPubkey: holder } = option;
+  const holder = options[0]?.holderPubkey;
   if (!holder) throw new Error('Nobody has bought this option.');
-  const prompt = usePrompt(swap, token);
-  return spend(wallet, option, core('exerciseOption', { terms, holder, coin, wallet: coins, prompt }));
+  const held = options.map(({ terms, coin }) => ({ terms, coin }));
+  return spend(wallet, core('exerciseOptions', { options: held, holder, wallet: coins, prompt }));
 }
 
-export async function cancelOption(
+/** Offers with the same terms. */
+export async function cancelOptions(
   wallet: WizardConnectWallet,
-  option: OptionRecord,
-  swap: Swap,
-  token: DollarToken,
-): Promise<OptionRecord> {
+  offers: OptionRecord[],
+  prompt: string,
+): Promise<OptionRecord[]> {
   const core = await loadCore();
-  const { terms, coin } = option;
-  const prompt = `Take back your option offer with ${sidesText(swap, token).locked}`;
-  return spend(wallet, option, core('cancelOption', { terms, coin, prompt }));
+  const [{ terms }] = offers;
+  return spend(wallet, core('cancelOptions', { terms, coins: offers.map(({ coin }) => coin), prompt }));
 }
 
 /** Takes one share out of the faucet for test dollars. Returns how many that were. */

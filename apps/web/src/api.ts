@@ -24,7 +24,7 @@ import type {
   SimulationResponse,
   TakeOfferRequest,
 } from '@optn-hedge/shared';
-import type { Holding, OptionTerms } from './core/core';
+import type { Assets, Holding, OptionTerms } from './core/core';
 
 export type OracleWithTick = OracleCatalogEntry & {
   latestTick: OraclePriceTick | null;
@@ -49,10 +49,12 @@ export interface OptionRecord {
   id: string;
   kind: 'call' | 'put';
   terms: OptionTerms;
-  status: 'open' | 'bought' | 'exercised' | 'expired' | 'cancelled' | 'refunded' | 'dropped';
+  status: 'open' | 'bought' | 'exercised' | 'settled' | 'expired' | 'cancelled' | 'refunded' | 'dropped';
   /** Where the collateral is, or was last. */
   coin: Holding;
   holderPubkey?: string;
+  /** What the holder got when somebody settled the option after its end. */
+  payout?: Assets;
   boughtTxid?: string;
   closedTxid?: string;
   createdAtMs: number;
@@ -184,8 +186,8 @@ export const api = {
     ),
   submitOptions: (body: { transactionHex: string } | { txid: string }) =>
     jsonFetch<{ options: OptionRecord[] }>('/api/v1/options', { method: 'POST', body: JSON.stringify(body) }),
-  submitOptionSpend: (id: string, signedTransactionHex: string) =>
-    jsonFetch<{ option: OptionRecord }>(`/api/v1/options/${encodeURIComponent(id)}/submit`, {
+  submitOptionSpends: (signedTransactionHex: string) =>
+    jsonFetch<{ options: OptionRecord[] }>('/api/v1/options/submit', {
       method: 'POST',
       body: JSON.stringify({ signedTransactionHex }),
     }),
