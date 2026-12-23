@@ -6,6 +6,8 @@ import {
   MAX_AT_ONCE,
   MAX_LOTS,
   STATUS,
+  USUAL_DAYS,
+  USUAL_OFFER_HOURS,
   bchText,
   buyPrompt,
   carrierText,
@@ -18,6 +20,7 @@ import {
   parseAmount,
   plansFor,
   readForm,
+  readWish,
   rightText,
   sidesText,
   strikePrice,
@@ -172,9 +175,8 @@ function BuyCard({ market, ...shared }: Shared & { market: OptionRecord[] }) {
   const { token, now } = shared;
   const [kind, setKind] = useState<Swap['kind']>('put');
   const [amount, setAmount] = useState('0.05');
-  const [days, setDays] = useState('7');
-  const satoshis = parseAmount(amount, BCH_DECIMALS) ?? 0n;
-  const seconds = Number(parseAmount(days, 0) ?? 0n) * 86_400;
+  const [days, setDays] = useState(`${USUAL_DAYS}`);
+  const { satoshis, seconds, problem } = readWish(amount, days);
   const plans = plansFor(market, { kind, satoshis }, now + seconds, token);
   return (
     <div className="card">
@@ -184,7 +186,7 @@ function BuyCard({ market, ...shared }: Shared & { market: OptionRecord[] }) {
         <Field id="buy-amount" label={kind === 'put' ? 'BCH to protect' : 'For this much BCH'} value={amount} onChange={setAmount} />
         <Field id="buy-days" label="For at least (days)" value={days} onChange={setDays} />
       </div>
-      {plans.length === 0 && <p style={{ color: 'var(--text-muted)' }}>{noPlanText(market, kind, token)}</p>}
+      {plans.length === 0 && <p style={{ color: 'var(--text-muted)' }}>{problem ?? noPlanText(market, kind, token)}</p>}
       {plans.map((plan) => (
         <PlanRow key={plan.price} plan={plan} wanted={satoshis} {...shared} />
       ))}
@@ -319,8 +321,9 @@ function WriteCard({ connected, ...shared }: Shared & { connected: boolean }) {
   const [typed, setTyped] = useState<Partial<OptionForm>>({});
   // A price a little away from the market, and what that is about worth, until the writer types their own.
   const suggested = price === null ? '' : Math.round(price * (kind === 'put' ? 0.95 : 1.05)).toString();
-  const { size = '0.01', strike = suggested, end = timeField(usualEnd(now, 7)) } = typed;
-  const { premium = usualPremium({ kind, size, strike, end }, price, now), offerHours = '24', lots = '5' } = typed;
+  const { size = '0.01', strike = suggested, end = timeField(usualEnd(now)) } = typed;
+  const { premium = usualPremium({ kind, size, strike, end }, price, now) } = typed;
+  const { offerHours = `${USUAL_OFFER_HOURS}`, lots = '5' } = typed;
   const form: OptionForm = { kind, size, strike, premium, offerHours, end, lots };
   const read = readForm(form, token, now);
   return (
@@ -414,13 +417,14 @@ function HowItWorks() {
         </li>
         <li>You can use a right whenever you like. Then you get the whole swap.</li>
         <li>
-          If you do nothing, a bot can do the swap for you after the end, and has to pay you a share of the locked coins.
-          The share starts at everything and falls to nothing within 12 hours, so bots that want to earn have to be quick
-          and pay you well. We run one on chipnet, and anybody can run another.
+          If you do nothing, anybody may do the swap for you after the end, and has to pay you a share of the locked
+          coins. The share starts at everything and falls to nothing within 12 hours, so whoever wants to earn from it
+          has to be quick and pay you well. What nobody has settled by then goes back to the writer.
         </li>
         <li>
-          What nobody has settled after those 12 hours goes back to the writer. If a lot is at stake, do not wait for a
-          bot: use your right yourself before the end.
+          On chipnet our bot does it, and anybody can run another. A bot goes by a market price, and it has only so much
+          to pay with. If its price is missing or wrong, or its coins are used up, you may get less or nothing. So if a
+          lot is at stake, use your right yourself before the end. That needs no bot and no price.
         </li>
         <li>The contract goes by the clock of the blocks, which is up to an hour or so behind.</li>
       </ul>
@@ -522,8 +526,8 @@ export function OptionsPage({ oracles, network, wallet, walletStatus, onOpenWall
       <h2 style={{ marginTop: 0, marginBottom: 6 }}>Options without an oracle</h2>
       <p style={{ color: 'var(--text-muted)', marginTop: 0 }}>
         Protect your BCH against a falling price, or gain from a rising one. You pay a premium once, with one signature.
-        That is the most you can lose. At the end a bot pays out what your right is worth, so you do not have to come
-        back for it.
+        That is the most you can lose. If your right is worth something at the end, our bot normally pays that out to
+        you, so you do not have to come back for it.
       </p>
       {network === 'chipnet' && (
         <div className="alert alert-info" style={{ ...spread, flexWrap: 'nowrap', alignItems: 'center', marginBottom: 14 }}>

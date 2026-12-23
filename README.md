@@ -8,7 +8,7 @@ Non-custodial, peer-to-peer derivatives for **Bitcoin Cash**. Open hedged positi
 | --- | --- | --- |
 | Uses an oracle | **Yes.** An outside oracle signs the price that decides the payout | **No.** The two sides swap coins at a price fixed on the first day |
 | Liquidation | Yes, when the price crosses a limit | None |
-| At the end | The signed price pays both sides | A bot swaps for the holder and pays them, without any price from outside |
+| At the end | The signed price pays both sides | The holder swaps, or a bot does it for them and pays them. The bot looks at a market price, the contract does not |
 | The most you can lose | Everything you locked | Holder: the premium. Writer: what the swap costs compared with the market |
 | Status | **Works on chipnet** | **Works on chipnet**, with a free test dollar. No outside audit yet |
 
@@ -26,7 +26,7 @@ Non-custodial, peer-to-peer derivatives for **Bitcoin Cash**. Open hedged positi
 - **Rust Matching Engine (`crates/optn-match`):** Deterministic batch auction for premium series, cleared once per oracle price update. Anyone can re-run a published batch and get the same fills and hashes.
 - **Reference Market Maker (`crates/optn-mm`):** A Rust bot that quotes both sides of each series around a mid premium and funds its own fills automatically, so the book is never empty. It also settles options that have ended.
 - **On-Chain Offers:** Lock coins once with the terms you accept, then walk away. Anyone can fill the offer into a contract with exactly those terms, in full or in part, and nobody needs your signature again. Cancel at any time; an expired offer is sent back to you. See [docs/onchain-offers.md](docs/onchain-offers.md).
-- **Options Without an Oracle:** The writer locks BCH or dollar tokens, the buyer pays a premium for the right to swap at a fixed price until a fixed date. A holder who does nothing is paid out all the same: after the end anybody may swap for them, and has to give them a share that starts at everything and falls until it pays somebody to do it. The contract never reads a price, so nothing can be liquidated. On chipnet only until it is audited. See [docs/options.md](docs/options.md).
+- **Options Without an Oracle:** The writer locks BCH or dollar tokens, the buyer pays a premium for the right to swap at a fixed price until a fixed date. A holder who does nothing is normally paid out too: after the end anybody may swap for them, and has to give them a share that starts at everything and falls until it pays somebody to do it. Our bot does, but nobody has to, so with a lot at stake the holder should swap before the end. The contract never reads a price, so nothing can be liquidated. On chipnet only until it is audited. See [docs/options.md](docs/options.md).
 - **Independent Start-Price Check:** New contracts stop when the settlement oracle's BCH/USD price is more than 2% away from Chainlink's, or when Chainlink cannot be read. Contracts that are already open settle on their own oracle only.
 - **Signed Orders with Proof of Funds:** Orders are signed by the trader's key and must point at unspent coins locked to that key that cover the order. Each fill becomes its own contract, started at the oracle price published after the batch closed.
 - **Wallet Connection with WizardConnect:** Pair Paytaca, Selene or any WizardConnect wallet by QR code or `wiz://` link (Nostr relay, no account or API key). The wallet shares its public keys; it signs each order and funding transaction, and keys never leave it.

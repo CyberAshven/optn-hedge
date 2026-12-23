@@ -109,8 +109,8 @@ export function LandingPage({
             <p style={{ color: 'var(--text-muted)', fontSize: '0.92rem' }}>
               The holder pays a premium for the right to swap BCH and
               stablecoins at a price fixed on the first day. No price enters
-              the contract, so nothing can be liquidated. What the right is
-              worth at the end is paid out without the holder.
+              the contract, so nothing can be liquidated. Whoever does nothing
+              is normally paid out by our bot after the end.
             </p>
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
               {hasOptions && (

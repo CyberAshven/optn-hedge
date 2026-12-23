@@ -31,8 +31,16 @@ const CONTRACTS = [
     'Everything you locked',
     'Holder: the premium. Writer: what the swap costs compared with the market',
   ],
-  ['Oracle signs a wrong price', 'The payout is wrong and nobody can correct it', 'Nothing changes'],
-  ['Oracle goes silent', 'Coins stay locked until both sides sign an early close', 'Nothing changes'],
+  [
+    'Oracle signs a wrong price',
+    'The payout is wrong and nobody can correct it',
+    'The contract does not change. Our bot goes by the same price, so use your right yourself before the end',
+  ],
+  [
+    'Oracle goes silent',
+    'Coins stay locked until both sides sign an early close',
+    'The contract does not change. Our bot waits for a price, so use your right yourself before the end',
+  ],
   ['What you rely on', 'The oracle', 'The issuer of the stablecoin token'],
 ];
 

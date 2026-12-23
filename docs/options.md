@@ -1,6 +1,6 @@
 # Options without an oracle
 
-An option is the right to swap BCH and dollars at a fixed price (the strike) until a fixed date. The writer locks everything they may have to hand over and asks a premium. Whoever pays the premium becomes the holder and may swap at any time until the end. A holder who does nothing is paid out by a bot after the end. No price enters the contract, so there is no oracle to trust and nothing that can be liquidated.
+An option is the right to swap BCH and dollars at a fixed price (the strike) until a fixed date. The writer locks everything they may have to hand over and asks a premium. Whoever pays the premium becomes the holder and may swap at any time until the end. A holder who does nothing is normally paid out by a bot after the end. No price enters the contract, so there is no oracle to trust and nothing that can be liquidated.
 
 The contract is [contracts/option.cash](../contracts/option.cash). Everything needed to write, buy, use, settle, cancel and send home an option without this server is in [crates/optn-core/src/option.rs](../crates/optn-core/src/option.rs): pure functions, no network and no keys. How it compares with the hedge contract, and how to try both, is in [contracts.md](contracts.md).
 
@@ -37,11 +37,11 @@ It starts at everything and falls to nothing. So nobody has to tell the contract
 
 An option that is worth nothing is not worth settling, and goes home after the 12 hours.
 
-The market maker bot in [crates/optn-mm](../crates/optn-mm) settles options too. It does not wait for the least: it gives the holder the whole gain at the current price, less 0.5% of the strike and 2,000 sats for its costs. It runs next to this server on chipnet, and anybody can run another one.
+The market maker bot in [crates/optn-mm](../crates/optn-mm) settles options too. It does not wait for the least: it gives the holder the whole gain at the current price, less 0.5% of the strike and about 2,000 sats for its costs. The price it goes by is the signed one of the dollar series, and without one from the last ten minutes it waits. It pays at most 1 BCH a day for the strikes of puts, unless whoever runs it sets another limit. It runs next to this server on chipnet, and anybody can run another one.
 
 ## What it cannot guarantee
 
-- **That somebody settles.** The contract makes it pay, but somebody has to do it. If nobody does within the 12 hours, the coins go back to the writer and the holder gets nothing. Where only one bot is watching, it could also wait until the share is small. A holder with a lot at stake should use the right by hand before the end.
+- **That somebody settles.** The contract makes it pay, but somebody has to do it. If nobody does within the 12 hours, the coins go back to the writer and the holder gets nothing. Where only one bot is watching, it could also wait until the share is small. A bot has only so much to pay with, too, and anybody can use that up with options of their own, the writer included. A holder with a lot at stake should use the right by hand before the end.
 - **The price at the end.** The holder gets what the swap gains when somebody settles, and BCH can move in those hours.
 - **A script can say "not before" but not "not after".** An offer can still be bought after its end. An option can still be used after its end, or settled for next to nothing after the 12 hours, until somebody has sent the coins home. The server does that as soon as the network allows it.
 - **The network is up to an hour or so behind.** It measures time as the median of the last 11 blocks, and every time in the contract follows that clock.
@@ -85,7 +85,7 @@ The transaction that makes an offer also carries its terms, so any indexer can r
 | 8 | strike: token amount, 0 for a put |
 | 32 | strike: token category in the byte order of the transaction, zeros for a put |
 
-`decode_announcement` reads it and refuses terms the contract could not honour. The offers are the outputs of the same transaction that are locked to `terms.locking_bytecode(None)`. What such an output holds is the collateral. (`OOO1` was a first version on chipnet that could not be settled. Nothing here reads it any more.)
+`decode_announcement` reads it and refuses terms the contract could not honour. The offers are the outputs of the same transaction that are locked to `terms.locking_bytecode(None)`. What such an output holds is the collateral. (`OOO1` was a first version on chipnet that could not be settled. Nothing here reads it any more, and a server that is updated removes those options from its list. So use them or take them back with the old version first.)
 
 ## Test dollars
 

@@ -20,6 +20,9 @@ export const MAX_AT_ONCE = 8;
 const MAX_DAYS = 365;
 const HOUR = 3_600;
 const DAY = 24 * HOUR;
+/** What a buyer and a writer start from. */
+export const USUAL_DAYS = 7;
+export const USUAL_OFFER_HOURS = 24;
 
 /** What changes hands when an option is used. A put is the right to sell BCH, a call the right to buy it. */
 export interface Swap {
@@ -72,8 +75,14 @@ export const dollarText = (dollars: bigint, token: DollarToken): string =>
 export const timeText = (seconds: number): string =>
   new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
-/** 12:00 UTC so many days from today. Offers that end at the same time can be bought together. */
-export const usualEnd = (now: number, days: number): number => (Math.floor(now / DAY) + days) * DAY + DAY / 2;
+/**
+ * Where a writer starts: the first 12:00 UTC that is late enough for a buyer who wants the usual number of days at any
+ * time while the offer stands. Offers that end at the same time can be bought together.
+ */
+export function usualEnd(now: number): number {
+  const earliest = now + USUAL_OFFER_HOURS * HOUR + USUAL_DAYS * DAY;
+  return Math.ceil((earliest - DAY / 2) / DAY) * DAY + DAY / 2;
+}
 
 /** What a `datetime-local` field shows for this moment. */
 export function timeField(seconds: number): string {
@@ -197,7 +206,78 @@ export function usualPremium(
   return formatAmount(hundreds * 100n > MIN_PREMIUM ? hundreds * 100n : MIN_PREMIUM, BCH_DECIMALS);
 }
 
-/** What a buyer gets for one signature: the cheapest offers at one price of BCH that fit in the amount. */
+/** What a buyer typed. With a problem, nothing fits: it is for no BCH at all. */
+export function readWish(amount: string, days: string): { satoshis: bigint; seconds: number; problem?: string } {
+  const [satoshis, whole] = [parseAmount(amount, BCH_DECIMALS), parseAmount(days, 0)];
+  if (!satoshis) return { satoshis: 0n, seconds: 0, problem: 'Enter how much BCH it is for.' };
+  if (whole === null) return { satoshis: 0n, seconds: 0, problem: 'Enter a whole number of days.' };
+  return { satoshis, seconds: Number(whole) * DAY };
+}
+
+/** An offer the way a buyer compares it. */
+interface Candidate {
+  offer: OptionRecord;
+  swap: Swap;
+  premium: bigint;
+  /** The premium as a part of the BCH it is for. */
+  cost: number;
+}
+
+/** Cheapest first, then the one that runs longer, then the larger one. */
+const byCost = (a: Candidate, b: Candidate): number =>
+  a.cost - b.cost || b.offer.terms.expiry - a.offer.terms.expiry || Number(b.swap.satoshis - a.swap.satoshis);
+
+const total = (amounts: bigint[]): bigint => amounts.reduce((sum, amount) => sum + amount, 0n);
+
+/** Offers for as much of an amount as one signature can cover: each time the one that `pick` chooses from those that fit. */
+function fill(
+  candidates: Candidate[],
+  satoshis: bigint,
+  pick: (fitting: Candidate[], rest: bigint, places: number) => Candidate,
+): Candidate[] {
+  const picked: Candidate[] = [];
+  let rest = satoshis;
+  for (let places = MAX_AT_ONCE; places > 0; places -= 1) {
+    const fitting = candidates.filter((one) => !picked.includes(one) && one.swap.satoshis <= rest);
+    if (fitting.length === 0) break;
+    const next = pick(fitting, rest, places);
+    picked.push(next);
+    rest -= next.swap.satoshis;
+  }
+  return picked;
+}
+
+const largestOf = (fitting: Candidate[]): Candidate =>
+  fitting.reduce((best, one) => (one.swap.satoshis > best.swap.satoshis ? one : best));
+
+/** The first, but not one so small that the places run out before the amount does. */
+const firstOf = (fitting: Candidate[], rest: bigint, places: number): Candidate =>
+  fitting.find(({ swap }) => swap.satoshis * BigInt(places) >= rest) ?? largestOf(fitting);
+
+/**
+ * The offers for one purchase. Anybody can offer anything, so very dear offers must not hide in a total, and tiny ones
+ * must not take the few places. An offer that is dearer than the others only comes in if it adds enough: twice the cost
+ * has to cover four times as much.
+ */
+function pickFrom(candidates: Candidate[], satoshis: bigint): Candidate[] {
+  const sorted = [...candidates].sort(byCost);
+  let [best, bestScore, limit]: [Candidate[], number, number] = [[], 0, 0];
+  for (const { cost } of sorted) {
+    if (cost <= limit) continue;
+    // Costs that are close together are looked at together.
+    limit = cost * 1.25;
+    const affordable = sorted.filter((one) => one.cost <= limit);
+    for (const pick of [firstOf, largestOf]) {
+      const picked = fill(affordable, satoshis, pick);
+      const covered = Number(total(picked.map(({ swap }) => swap.satoshis)));
+      const score = covered / (Number(total(picked.map(({ premium }) => premium))) / covered) ** 2;
+      if (score > bestScore) [best, bestScore] = [picked, score];
+    }
+  }
+  return best;
+}
+
+/** What a buyer gets for one signature: offers at one price of BCH that fit in the amount. */
 export interface Plan {
   /** Dollars for one whole BCH. */
   price: number;
@@ -216,30 +296,29 @@ export function plansFor(
   notBefore: number,
   token: DollarToken,
 ): Plan[] {
-  const levels = new Map<string, Array<{ offer: OptionRecord; swap: Swap; premium: bigint }>>();
+  const levels = new Map<string, Candidate[]>();
   for (const offer of market) {
     const swap = swapOf(offer, token);
     if (swap?.kind !== kind || offer.terms.expiry < notBefore || swap.satoshis > satoshis) continue;
     const level = strikePrice(swap, token).toFixed(2);
-    levels.set(level, [...(levels.get(level) ?? []), { offer, swap, premium: BigInt(offer.terms.premiumSatoshis) }]);
+    const premium = BigInt(offer.terms.premiumSatoshis);
+    const candidate = { offer, swap, premium, cost: Number(premium) / Number(swap.satoshis) };
+    levels.set(level, [...(levels.get(level) ?? []), candidate]);
   }
-  const plans = [...levels].map(([level, found]) => {
-    // Cheapest first for the same BCH, then the one that runs longer, then the larger one.
-    found.sort((a, b) => {
-      const [costA, costB] = [a.premium * b.swap.satoshis, b.premium * a.swap.satoshis];
-      if (costA !== costB) return costA < costB ? -1 : 1;
-      return b.offer.terms.expiry - a.offer.terms.expiry || Number(b.swap.satoshis - a.swap.satoshis);
-    });
-    const plan: Plan = { price: Number(level), offers: [], swap: { kind, satoshis: 0n, dollars: 0n }, premium: 0n, expiry: Infinity };
-    for (const { offer, swap, premium } of found) {
-      if (plan.offers.length === MAX_AT_ONCE || plan.swap.satoshis + swap.satoshis > satoshis) continue;
-      plan.offers.push(offer);
-      plan.swap.satoshis += swap.satoshis;
-      plan.swap.dollars += swap.dollars;
-      plan.premium += premium;
-      plan.expiry = Math.min(plan.expiry, offer.terms.expiry);
-    }
-    return plan;
+  const plans = [...levels].map(([level, candidates]): Plan => {
+    const picked = pickFrom(candidates, satoshis);
+    const swaps = picked.map(({ swap }) => swap);
+    return {
+      price: Number(level),
+      offers: picked.map(({ offer }) => offer),
+      swap: {
+        kind,
+        satoshis: total(swaps.map((swap) => swap.satoshis)),
+        dollars: total(swaps.map(({ dollars }) => dollars)),
+      },
+      premium: total(picked.map(({ premium }) => premium)),
+      expiry: Math.min(...picked.map(({ offer }) => offer.terms.expiry)),
+    };
   });
   // What helps soonest comes first.
   return plans.sort((a, b) => (kind === 'put' ? b.price - a.price : a.price - b.price));

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { OptionRecord } from './api';
 import {
   MAX_AT_ONCE,
+  USUAL_DAYS,
+  USUAL_OFFER_HOURS,
   STATUS,
   assetsOf,
   bchText,
@@ -18,6 +20,7 @@ import {
   parseAmount,
   plansFor,
   readForm,
+  readWish,
   rightText,
   strikePrice,
   swapOf,
@@ -155,9 +158,8 @@ describe('the form', () => {
 
   it('starts from the same end for everybody who opens it on one day', () => {
     const noon = Date.UTC(2030, 4, 8, 12) / 1000;
-    expect(usualEnd(Date.UTC(2030, 4, 1) / 1000, 7)).toBe(noon);
-    expect(usualEnd(Date.UTC(2030, 4, 1, 23, 59, 59) / 1000, 7)).toBe(noon);
-    expect(usualEnd(Date.UTC(2030, 4, 2) / 1000, 7)).toBe(noon + 86_400);
+    expect(usualEnd(noon - 8 * 86_400)).toBe(noon);
+    expect(usualEnd(noon - 8 * 86_400 + 1)).toBe(noon + 86_400);
     for (const month of [0, 6]) {
       const moment = Date.UTC(2030, month, 8, 12, 34) / 1000;
       expect(new Date(timeField(moment)).getTime()).toBe(moment * 1000);
@@ -196,6 +198,57 @@ describe('a purchase', () => {
     expect(found.swap).toEqual(size(3_000_000n));
   });
 
+  it('has no room for offers too small to cover the amount', () => {
+    // Eight of these cover it exactly.
+    const [enough, less] = [1_000_000n, 999_999n];
+    const eight = (satoshis: bigint, premium: number) =>
+      Array.from({ length: MAX_AT_ONCE }, () => offer(size(satoshis), premium));
+    const fair = eight(enough, 10_000);
+    expect(plan([...eight(enough, 9_000), ...fair], 8_000_000n)[0].premium).toBe(72_000n);
+    expect(plan([...eight(less, 9_000), ...fair], 8_000_000n)[0].offers).toEqual(fair);
+    // Without anything larger they are better than nothing, the largest first.
+    const small = [offer(size(300_000n), 3_000), offer(size(400_000n), 4_000), offer(size(500_000n), 5_000)];
+    expect(plan([...small, ...eight(100_000n, 900)], 8_000_000n)[0].offers.slice(0, 3)).toEqual([
+      small[2],
+      small[1],
+      small[0],
+    ]);
+  });
+
+  it('fills up what is left with small offers', () => {
+    const market = [offer(size(4_000_000n), 40_000), offer(size(100_000n), 1_050), offer(size(400_000n), 4_400)];
+    expect(plan(market, 4_600_000n)[0]).toMatchObject({ offers: market, premium: 45_450n });
+  });
+
+  it('takes a dearer offer only where it adds enough', () => {
+    // Twice the BCH may cost the root of two as much each: 1 and 1.8284 together.
+    const [cheap, dear, dearer] = [10_000, 18_284, 18_285].map((premium) => offer(size(1_000_000n), premium));
+    expect(plan([dear, cheap], 5_000_000n)[0].offers).toEqual([cheap, dear]);
+    expect(plan([dearer, cheap], 5_000_000n)[0].offers).toEqual([cheap]);
+    // Once the cheap one is gone, it stands there with its own price.
+    expect(plan([dearer], 5_000_000n)[0].premium).toBe(18_285n);
+  });
+
+  it('covers more rather than saving next to nothing', () => {
+    const [small, whole] = [offer(size(1_000_000n), 9_900), offer(size(5_000_000n), 50_000)];
+    expect(plan([small, whole], 5_000_000n)[0].offers).toEqual([whole]);
+    expect(plan([small, whole], 6_000_000n)[0].offers).toEqual([small, whole]);
+  });
+
+  it('cannot be spoiled by a few odd offers', () => {
+    const fair = Array.from({ length: 5 }, () => offer(size(1_000_000n), 17_800));
+    const tiny = Array.from({ length: 9 }, () => offer(size(50_000n), 546));
+    const bargain = offer(size(100_000n), 546);
+    const [dear, large] = [offer(size(1_000_000n), 90_000), offer(size(90_000_000n), 25_000_000)];
+    const market = [...tiny, bargain, dear, large, ...fair];
+    // Exactly the fair ones for the amount they cover, and for one they do not.
+    for (const satoshis of [5_000_000n, 100_000_000n]) {
+      const [{ offers, premium }] = plan(market, satoshis);
+      expect(offers.slice(0, 5)).toEqual(fair);
+      expect(premium).toBeLessThanOrEqual(BigInt(5 * 17_800 + 3 * 546));
+    }
+  });
+
   it('is never for more BCH than asked for', () => {
     const market = [offer(size(2_000_000n), 20_000), offer(size(1_000_000n), 12_000)];
     expect(plan(market, 2_999_999n)[0].offers).toEqual([market[0]]);
@@ -211,9 +264,9 @@ describe('a purchase', () => {
   });
 
   it('runs at least as long as asked for, and says when its first right ends', () => {
-    const market = [offer(size(1_000_000n), 10_000, EXPIRY), offer(size(1_000_000n), 20_000, EXPIRY + 60)];
-    expect(plan(market, 2_000_000n, EXPIRY)[0]).toMatchObject({ expiry: EXPIRY, premium: 30_000n });
-    expect(plan(market, 2_000_000n, EXPIRY + 1)[0]).toMatchObject({ expiry: EXPIRY + 60, premium: 20_000n });
+    const market = [offer(size(1_000_000n), 10_000, EXPIRY), offer(size(1_000_000n), 12_000, EXPIRY + 60)];
+    expect(plan(market, 2_000_000n, EXPIRY)[0]).toMatchObject({ expiry: EXPIRY, premium: 22_000n });
+    expect(plan(market, 2_000_000n, EXPIRY + 1)[0]).toMatchObject({ expiry: EXPIRY + 60, premium: 12_000n });
     expect(plan(market, 2_000_000n, EXPIRY + 61)).toEqual([]);
   });
 
@@ -234,6 +287,27 @@ describe('a purchase', () => {
       plansFor([...puts, ...calls], { kind, satoshis: 5_000_000n }, 0, token).map(({ price }) => price);
     expect(prices('put')).toEqual([380, 360]);
     expect(prices('call')).toEqual([420, 440]);
+  });
+
+  it('finds the offers of a writer who changed nothing for a buyer who changed nothing', () => {
+    const [bch, days] = [readWish('0.05', String(USUAL_DAYS)), 86_400];
+    for (const hour of [0, 11, 12, 13, 23]) {
+      const written = Date.UTC(2030, 4, 1, hour, 30) / 1000;
+      const offers = Array.from({ length: 5 }, () => offer(size(1_000_000n), 10_000, usualEnd(written)));
+      const lastMoment = written + USUAL_OFFER_HOURS * 3_600;
+      for (const now of [written, lastMoment]) {
+        expect(plan(offers, bch.satoshis, now + bch.seconds)[0].swap.satoshis).toBe(5_000_000n);
+      }
+      expect(usualEnd(written) - lastMoment).toBeLessThan((USUAL_DAYS + 1) * days);
+    }
+  });
+
+  it('starts from an amount and whole days, and from nothing else', () => {
+    expect(readWish('0.05', ' 7 ')).toEqual({ satoshis: 5_000_000n, seconds: 7 * 86_400 });
+    expect(readWish('0.05', '0')).toEqual({ satoshis: 5_000_000n, seconds: 0 });
+    for (const days of ['', '1.5', '7d', '-3', '1e2']) expect(readWish('0.05', days).problem).toMatch(/whole number of days/);
+    for (const amount of ['', '0', 'abc']) expect(readWish(amount, '7').problem).toMatch(/how much BCH/);
+    expect(plan([offer(size(1_000_000n), 10_000)], readWish('0.05', '1.5').satoshis)).toEqual([]);
   });
 
   it('says what there is when nothing fits', () => {
