@@ -41,7 +41,7 @@ The market maker bot in [crates/optn-mm](../crates/optn-mm) settles options too.
 
 ## Who writes them
 
-Anybody who has the coins to lock. The form on the page starts with a price and a date that many writers use, so that their options can be compared and bought together: a round price near the one of now, and 12:00 UTC as the end, from a week on always on a Friday. The premium it starts with is about fair if BCH moves by 70% in a year, with 1% on top. All of that can be changed.
+Anybody who has the coins to lock. The form on the page starts with a price and a date that many writers use, so that their options can be compared and bought together: a round price near the one of now, and 12:00 UTC as the end, from a week on always on a Friday. The premium it starts with is about what the option is worth if BCH moves by 70% in a year. Whoever wants to earn something for the risk asks for more. All of that can be changed.
 
 The bot can do it too. If whoever runs it names some days, it keeps rights to sell and rights to buy on offer around the price of now, and puts new ones in the place of the old when BCH moves. On chipnet ours does. What it asks, what limits it and what it can lose is in [crates/optn-mm](../crates/optn-mm/README.md#options-on-offer). The premium is all that a writer earns, and what a sold option costs them when BCH moves far is limited only by the coins they locked.
 
