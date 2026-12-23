@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/optn-core", "crates/optn-match", "crates/optn-mm", "crates/optn-server"]
+members = ["crates/optn-core", "crates/optn-match", "crates/optn-mm", "crates/optn-server", "crates/optn-wasm"]
 resolver = "2"
 
 [workspace.package]
@@ -9,3 +9,12 @@ publish = false
 
 [profile.release]
 overflow-checks = true
+
+# The core as the web page loads it: small rather than fast.
+[profile.web]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

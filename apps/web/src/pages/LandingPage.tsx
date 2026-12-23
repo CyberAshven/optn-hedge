@@ -6,6 +6,8 @@ interface LandingPageProps {
   oracles: OracleWithTick[];
   openOffersCount: number;
   contractsCount: number;
+  /** The option contract can be tried on this server. */
+  hasOptions: boolean;
   onNavigate: (tab: PageTab) => void;
 }
 
@@ -13,6 +15,7 @@ export function LandingPage({
   oracles,
   openOffersCount,
   contractsCount,
+  hasOptions,
   onNavigate,
 }: LandingPageProps) {
   const openFeeds = oracles.filter((oracle) => oracle.openForNewContracts);
@@ -99,16 +102,25 @@ export function LandingPage({
             </button>
           </div>
           <div className="card">
-            <span className="tag tag-amber">Designed, not built yet</span>
+            <span className={`tag ${hasOptions ? 'tag-green' : 'tag-amber'}`}>
+              {hasOptions ? 'Works on chipnet, not audited yet' : 'On chipnet only, until an audit'}
+            </span>
             <h3>2. Option contract, no oracle</h3>
             <p style={{ color: 'var(--text-muted)', fontSize: '0.92rem' }}>
               The holder pays a premium for the right to swap BCH and
               stablecoins at a price fixed on the first day. No price enters
               the contract, so nothing can be liquidated.
             </p>
-            <button type="button" className="btn btn-sm" onClick={() => onNavigate('docs')}>
-              Compare the two
-            </button>
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              {hasOptions && (
+                <button type="button" className="btn btn-sm btn-primary" onClick={() => onNavigate('options')}>
+                  Try it
+                </button>
+              )}
+              <button type="button" className="btn btn-sm" onClick={() => onNavigate('docs')}>
+                Compare the two
+              </button>
+            </div>
           </div>
         </div>
       </section>

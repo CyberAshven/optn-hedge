@@ -9,7 +9,7 @@ Non-custodial, peer-to-peer derivatives for **Bitcoin Cash**. Open hedged positi
 | Uses an oracle | **Yes.** An outside oracle signs the price that decides the payout | **No.** The two sides swap coins at a price fixed on the first day |
 | Liquidation | Yes, when the price crosses a limit | None |
 | The most you can lose | Everything you locked | Holder: the premium. Writer: what the swap costs compared with the market |
-| Status | **Works on chipnet** | **Designed, not built yet** |
+| Status | **Works on chipnet** | **Works on chipnet**, with a free test dollar. No outside audit yet |
 
 [docs/contracts.md](docs/contracts.md) compares them in full, says what can go wrong with each, and how to try them on chipnet. The order book only brings traders together: it never decides a payout and never starts a liquidation.
 
@@ -25,6 +25,7 @@ Non-custodial, peer-to-peer derivatives for **Bitcoin Cash**. Open hedged positi
 - **Rust Matching Engine (`crates/optn-match`):** Deterministic batch auction for premium series, cleared once per oracle price update. Anyone can re-run a published batch and get the same fills and hashes.
 - **Reference Market Maker (`crates/optn-mm`):** A Rust bot that quotes both sides of each series around a mid premium and funds its own fills automatically, so the book is never empty.
 - **On-Chain Offers:** Lock coins once with the terms you accept, then walk away. Anyone can fill the offer into a contract with exactly those terms, in full or in part, and nobody needs your signature again. Cancel at any time; an expired offer is sent back to you. See [docs/onchain-offers.md](docs/onchain-offers.md).
+- **Options Without an Oracle:** The writer locks BCH or dollar tokens, the buyer pays a premium for the right to swap at a fixed price until a fixed date. The contract never reads a price, so nothing can be liquidated. On chipnet only until it is audited. See [docs/options.md](docs/options.md).
 - **Independent Start-Price Check:** New contracts stop when the settlement oracle's BCH/USD price is more than 2% away from Chainlink's, or when Chainlink cannot be read. Contracts that are already open settle on their own oracle only.
 - **Signed Orders with Proof of Funds:** Orders are signed by the trader's key and must point at unspent coins locked to that key that cover the order. Each fill becomes its own contract, started at the oracle price published after the batch closed.
 - **Wallet Connection with WizardConnect:** Pair Paytaca, Selene or any WizardConnect wallet by QR code or `wiz://` link (Nostr relay, no account or API key). The wallet shares its public keys; it signs each order and funding transaction, and keys never leave it.
@@ -37,15 +38,17 @@ optn-hedge/
 ├── packages/shared/          # Shared TypeScript contract math, 9-oracle catalog, local fee schedule & splitter
 ├── apps/oracle/              # Self-hosted OPTN Price Oracle (relay mirror + independent Schnorr signer)
 ├── apps/web/                 # React/Vite website + interactive Hedge/Long/Short dApp
-├── contracts/                # On-chain offer covenant (CashScript) and its pinned compiler
+├── contracts/                # On-chain offer and option covenants (CashScript) and their pinned compiler
 ├── crates/optn-server/       # The server: API, order books, contract funding, settlement (Rust)
 ├── crates/optn-core/         # Contract math, scripts, transactions, signatures and checks (Rust)
+├── crates/optn-wasm/         # optn-core for the website, as WebAssembly (Rust)
 ├── crates/optn-match/        # Matching engine (library + `optn-match` CLI) with JSON test vectors (Rust)
 ├── crates/optn-mm/           # Reference market maker bot (Rust)
 ├── deploy/chipnet-demo/      # Public chipnet deployment
 ├── vendor/                   # Vendored AnyHedge v0.12 contracts, SDKs, PriceOracle library, client & specs
 ├── docs/contracts.md         # The two contracts compared: with an oracle, and without one
 ├── docs/onchain-offers.md    # On-chain offer format, rules and API for wallets, bots and matchers
+├── docs/options.md           # Options without an oracle: format, rules and API
 ├── docs/archive/             # AnyHedge Whitepaper PDF, Numerical Analysis Audit PDF, archived snapshots
 ├── MATCHING_ENGINE_PLAN.md   # Matching engine, no-LP liquidity model, oracle strategy, prior art
 ├── PRODUCTION_ROADMAP.md     # Mainnet production roadmap (Rust-first architecture)
@@ -59,6 +62,7 @@ optn-hedge/
 ## Quick Start (Local Development)
 
 ```bash
+rustup target add wasm32-unknown-unknown   # the website builds its core from Rust
 npm install --ignore-scripts
 npm run check:vendor   # verifies all vendored dependencies resolve locally
 npm run build
@@ -102,7 +106,7 @@ Signing digests (`orderSigningDigest`, `cancelSigningDigest`, `fundingInputsSign
 - a base64 signed message of the digest's hex (`bch_signMessage`);
 - `proof:<tx hex>` for wallets that only sign transactions (WizardConnect): a transaction spending the order's coins (the first on the trader key) to an `OP_RETURN` of `OPTN-HEDGE-PROOF` + digest, change back to the trader key, locktime 2100-01-01 and non-final sequences, so it can never be mined. See `packages/shared/src/proof.ts`; the server checks the signature of every input and requires `SIGHASH_ALL`. A proof may spend coins on several keys of one wallet.
 
-Supporting endpoints: `GET /api/v1/series/:id/required-funds` and `POST /api/v1/chain/utxos` (unspent plain-BCH coins for up to 60 addresses).
+Supporting endpoints: `GET /api/v1/series/:id/required-funds` and `POST /api/v1/chain/utxos` (unspent plain-BCH coins for up to 60 addresses; with `"tokens": true` also coins that carry fungible tokens).
 
 ### Open order book: build your own frontend, bot or checker
 
@@ -113,7 +117,7 @@ The order book is public and the API allows any origin (CORS), so any wallet, da
 - **Check** every match: `GET /api/v1/batches` returns each batch's exact input and result, and running the input through `crates/optn-match` must give the same fills and hashes.
 - **Settle** without this server: the `settle` command above pays out any contract from its JSON.
 
-- **Match** on-chain offers yourself: they carry their terms on chain, so any indexer can list them and anyone can fill them. The format, the transaction layout and the API are in [docs/onchain-offers.md](docs/onchain-offers.md).
+- **Match** on-chain offers yourself: they carry their terms on chain, so any indexer can list them and anyone can fill them. The format, the transaction layout and the API are in [docs/onchain-offers.md](docs/onchain-offers.md). The same goes for options, in [docs/options.md](docs/options.md).
 
 There are two ways to trade. Batch auction orders cost nothing to place, and both traders sign the funding transaction after a match. On-chain offers lock the coins first and need no further signature. The offer covenant has not had an outside audit yet, so keep sizes small (`MAX_ORDER_LOTS`).
 
@@ -175,7 +179,7 @@ For a first mainnet run set `MAX_ORDER_LOTS` (1 lot is 10 USD) and raise it afte
 
 ### Abuse limits
 
-Each client IP gets a token bucket per class of request: reads 600/min, writes 60/min, and 30/min for the endpoints that query the chain or run simulations (`/api/v1/chain/utxos`, `/api/v1/simulate`). Over the limit the API answers `429` with `Retry-After`. WebSocket connections are capped at 20 per IP. All limits are set in `.env` (`RATE_LIMIT_*`, `WS_MAX_PER_IP`; `0` turns one off), and `RATE_LIMIT_EXEMPT_IPS` lifts them for trusted bots such as a market maker running next to the server. The client IP comes from `X-Forwarded-For` only through proxies matched by `TRUST_PROXY` (default: loopback and private networks, which covers the bundled nginx and Caddy).
+Each client IP gets a token bucket per class of request: reads 600/min, writes 60/min, and 30/min for the endpoints that query the chain or run simulations (`/api/v1/chain/utxos`, `/api/v1/simulate`, and posting to `/api/v1/onchain-offers` or `/api/v1/options`). Over the limit the API answers `429` with `Retry-After`. WebSocket connections are capped at 20 per IP. All limits are set in `.env` (`RATE_LIMIT_*`, `WS_MAX_PER_IP`; `0` turns one off), and `RATE_LIMIT_EXEMPT_IPS` lifts them for trusted bots such as a market maker running next to the server. The client IP comes from `X-Forwarded-For` only through proxies matched by `TRUST_PROXY` (default: loopback and private networks, which covers the bundled nginx and Caddy).
 
 ### Data and backups
 

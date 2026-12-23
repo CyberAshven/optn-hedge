@@ -127,8 +127,8 @@ pub fn plan_mutual_close(
         sign_request(&with_placeholders, Some(&call), &prompt)
     };
     let wallet_requests = PerSide {
-        short: request(payouts.short),
-        long: request(payouts.long),
+        short: request(payouts.short)?,
+        long: request(payouts.long)?,
     };
     Ok(ClosePlan {
         kind,

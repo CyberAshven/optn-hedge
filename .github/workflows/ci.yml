@@ -39,6 +39,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+      - run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown && rustup default "$RUST_TOOLCHAIN"
       - run: npm ci --ignore-scripts
       - run: npm run build
       - run: npm run typecheck

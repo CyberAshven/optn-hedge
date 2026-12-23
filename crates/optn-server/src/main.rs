@@ -14,6 +14,7 @@ mod guard;
 mod http;
 mod limits;
 mod offers;
+mod options;
 mod orderbook;
 mod preflight;
 mod prices;

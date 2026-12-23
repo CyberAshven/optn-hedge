@@ -1,8 +1,10 @@
 //! What the server keeps besides contracts. The JSON written here is what
 //! earlier versions of the server wrote, so an existing database opens as is.
 
+use optn_core::draft::Holding;
 use optn_core::number;
 use optn_core::offer_series::OnchainOffer;
+use optn_core::option::{OptionKind, OptionTerms};
 use optn_core::types::{Mode, Side};
 use optn_match::{BatchInput, BatchResult, Order};
 use serde::{Deserialize, Serialize};
@@ -202,6 +204,83 @@ pub struct StoredOffer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed_txid: Option<String>,
     /// Set while the chain shows neither the offer's coin nor a spend of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub absent: Option<Absence>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OptionStatus {
+    /// On offer.
+    Open,
+    Bought,
+    Exercised,
+    /// Not used in time, and the collateral went home.
+    Expired,
+    /// Taken back by the writer before anybody bought it.
+    Cancelled,
+    /// Not bought in time, and the collateral went home.
+    Refunded,
+    /// Its transaction disappeared from the chain before it confirmed.
+    Dropped,
+}
+
+impl OptionStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            OptionStatus::Open => "open",
+            OptionStatus::Bought => "bought",
+            OptionStatus::Exercised => "exercised",
+            OptionStatus::Expired => "expired",
+            OptionStatus::Cancelled => "cancelled",
+            OptionStatus::Refunded => "refunded",
+            OptionStatus::Dropped => "dropped",
+        }
+    }
+
+    /// The collateral has left the contract.
+    pub fn is_over(self) -> bool {
+        match self {
+            OptionStatus::Open | OptionStatus::Bought | OptionStatus::Dropped => false,
+            OptionStatus::Exercised
+            | OptionStatus::Expired
+            | OptionStatus::Cancelled
+            | OptionStatus::Refunded => true,
+        }
+    }
+}
+
+/// An option from its offer to its end. Anyone can rebuild it from the chain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OptionRecord {
+    /// The coin of the offer, `txid:vout`. It names the option for good.
+    pub id: String,
+    pub kind: OptionKind,
+    pub terms: OptionTerms,
+    pub status: OptionStatus,
+    /// Holds the collateral, or held it last.
+    pub coin: Holding,
+    /// Who bought it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder_pubkey: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bought_txid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_txid: Option<String>,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredOption {
+    #[serde(flatten)]
+    pub option: OptionRecord,
+    /// The newest of its transactions that was seen in a block. That one and
+    /// those before it cannot disappear.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed_txid: Option<String>,
+    /// Set while the chain does not show what the record says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub absent: Option<Absence>,
 }

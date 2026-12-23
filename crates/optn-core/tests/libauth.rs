@@ -8,7 +8,7 @@ use optn_core::offer::{sign_coins, Coin, OfferTerms};
 use optn_core::offer_series::{series_of_shape, OnchainOffer};
 use optn_core::oracle::{public_oracles, Oracle};
 use optn_core::series::funding_inputs_signing_digest;
-use optn_core::tx::{Transaction, TxOutput, SIGHASH_ALL_FORKID};
+use optn_core::tx::{Assets, Transaction, TxOutput, SIGHASH_ALL_FORKID, SIGHASH_ALL_UTXOS_FORKID};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -96,6 +96,49 @@ fn own_inputs_are_signed_byte_for_byte_alike_and_no_others() {
     let mut foreign = coin("ab", 1, 150_000);
     foreign.locking_bytecode[5] ^= 1;
     assert!(sign(&[foreign]).is_err());
+}
+
+#[test]
+fn coins_with_tokens_are_signed_alike() {
+    let v = keys();
+    let own = bot().p2pkh_locking_bytecode();
+    let mut p2sh = vec![0xaa, 0x20];
+    p2sh.extend(optn_core::crypto::hash256(&[1]));
+    p2sh.push(0x87);
+    let held = Assets {
+        satoshis: 7_777,
+        token: serde_json::from_value(v["tokenOnInput2"].clone()).unwrap(),
+    };
+    let sources = [
+        TxOutput::new(150_000, own.clone()).unwrap(),
+        TxOutput::new(90_000, p2sh).unwrap(),
+        TxOutput::holding(&held, &own).unwrap(),
+    ];
+    let mut transaction = Transaction::decode_hex(&text(&v, "unsignedTxHex")).unwrap();
+    let token = &v["tokenOnInput2"];
+    for (kind, expected) in [
+        (SIGHASH_ALL_FORKID, "sighashHex"),
+        (SIGHASH_ALL_UTXOS_FORKID, "sighashUtxosHex"),
+    ] {
+        let digest = transaction.sighash(2, &own, &sources, kind).unwrap();
+        assert_eq!(hex::encode(digest), text(token, expected));
+    }
+    for index in [0, 2] {
+        let signed = transaction.sign_p2pkh_input(index, &bot(), &sources);
+        signed.unwrap();
+    }
+    assert_eq!(transaction.encode_hex(), text(token, "signedTxHex"));
+    assert!(transaction.verify_p2pkh_input(2, &sources).is_ok());
+
+    // The signature covers the tokens, and nobody signs for an NFT.
+    let mut poorer = sources.clone();
+    poorer[2] = TxOutput::new(7_777, own.clone()).unwrap();
+    assert!(transaction.verify_p2pkh_input(2, &poorer).is_err());
+    let mut unique = sources;
+    unique[2].locking_field[33] = 0x30;
+    assert!(transaction.verify_p2pkh_input(2, &unique).is_err());
+    let refused = transaction.sign_p2pkh_input(2, &bot(), &unique);
+    assert!(refused.is_err());
 }
 
 #[test]

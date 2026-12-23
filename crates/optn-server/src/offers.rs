@@ -4,6 +4,7 @@
 //! the same thing next to it.
 
 use crate::app::App;
+use crate::chain::Chain;
 use crate::funding::MAX_FUNDING_OUTPOINTS;
 use crate::orderbook::signed_price;
 use crate::records::{Absence, PendingSpend, PreviousCoin, StoredOffer};
@@ -42,7 +43,7 @@ const DAY: i64 = 86_400;
 const GONE_AFTER_MS: i64 = 10 * 60_000;
 const GONE_AFTER_LOOKS: i64 = 5;
 /// A dropped offer may still turn up, for example when a chain server was behind.
-const LOOK_FOR_DROPPED_SECONDS: i64 = 7 * DAY;
+pub const LOOK_FOR_DROPPED_SECONDS: i64 = 7 * DAY;
 /// An offer is listed while its price range comes within this factor of the current price.
 const MAX_PRICE_DISTANCE: i64 = 2;
 /// Engine runs per series and price that leave offers in for longer, before all strict ones are left out.
@@ -59,6 +60,23 @@ const BOOK: &str = "onchain-offers";
 pub struct SubmitOfferRequest {
     pub transaction_hex: Option<String>,
     pub txid: Option<String>,
+}
+
+impl SubmitOfferRequest {
+    /// The transaction, and whether it still has to be sent.
+    pub async fn transaction(self, chain: &Chain) -> Result<(Transaction, bool)> {
+        let known_txid = self.txid.map(|txid| txid.trim().to_lowercase());
+        let given_hex = self.transaction_hex.filter(|hex| !hex.trim().is_empty());
+        let transaction = match (&given_hex, &known_txid) {
+            (Some(hex), _) => Transaction::decode_hex(hex.trim())?,
+            (None, Some(txid)) if parse_txid(txid).is_ok() => chain.transaction(txid).await?,
+            _ => bail!("Send transactionHex or a 64-character txid."),
+        };
+        if known_txid.is_some_and(|known| known != transaction.txid()) {
+            bail!("The transaction has another txid.");
+        }
+        Ok((transaction, given_hex.is_some()))
+    }
 }
 
 /// Notes in a contract which offer it came from.
@@ -439,7 +457,7 @@ impl App {
             address: self.address_of(&terms.locking_bytecode()?)?,
             satoshis: plan.satoshis,
             unsigned_transaction_hex: plan.unsigned.transaction.encode_hex(),
-            wallet_connect_request: sign_request(&plan.unsigned, None, &prompt),
+            wallet_connect_request: sign_request(&plan.unsigned, None, &prompt)?,
             terms,
         })
     }
@@ -449,17 +467,8 @@ impl App {
     pub async fn submit_offer(&self, request: SubmitOfferRequest) -> Result<OnchainOffer> {
         let _lock = self.locks.lock(BOOK).await;
         let chain = self.chain()?;
-        let known_txid = request.txid.map(|txid| txid.trim().to_lowercase());
-        let given_hex = request.transaction_hex.filter(|hex| !hex.trim().is_empty());
-        let transaction = match (&given_hex, &known_txid) {
-            (Some(hex), _) => Transaction::decode_hex(hex.trim())?,
-            (None, Some(txid)) if parse_txid(txid).is_ok() => chain.transaction(txid).await?,
-            _ => bail!("Send transactionHex or a 64-character txid."),
-        };
+        let (transaction, is_new) = request.transaction(chain).await?;
         let txid = transaction.txid();
-        if known_txid.is_some_and(|known| known != txid) {
-            bail!("The transaction has another txid.");
-        }
         let mut outputs = transaction.outputs.iter();
         let Some(terms) = outputs.find_map(|output| decode_announcement(&output.locking_field))
         else {
@@ -480,7 +489,7 @@ impl App {
         let satoshis = i64::try_from(transaction.outputs[vout].value)
             .map_err(|_| Error::new("The offer output is too large."))?;
         let series_id = self.check_listable(&terms, satoshis).await?;
-        if given_hex.is_some() {
+        if is_new {
             chain.broadcast(&transaction).await?;
         } else {
             let coins = chain.utxos(&locking).await?;
@@ -600,7 +609,7 @@ impl App {
         Ok(PreparedOfferSpend {
             offer_id: offer.id,
             unsigned_transaction_hex: plan.unsigned.transaction.encode_hex(),
-            wallet_connect_request: sign_request(&plan.unsigned, None, &prompt),
+            wallet_connect_request: sign_request(&plan.unsigned, None, &prompt)?,
             taker_pays_satoshis: Some(plan.pays(side) as i64),
             contract_address: Some(contract_address),
             start_price: Some(tick.price_value),
@@ -629,7 +638,7 @@ impl App {
         Ok(PreparedOfferSpend {
             offer_id: offer.id,
             unsigned_transaction_hex: unsigned.transaction.encode_hex(),
-            wallet_connect_request: sign_request(&unsigned, Some(&call), &prompt),
+            wallet_connect_request: sign_request(&unsigned, Some(&call), &prompt)?,
             taker_pays_satoshis: None,
             contract_address: None,
             start_price: None,
@@ -962,7 +971,7 @@ impl App {
         }
     }
 
-    fn absence(&self, previous: Option<&Absence>) -> Absence {
+    pub fn absence(&self, previous: Option<&Absence>) -> Absence {
         Absence {
             since_ms: previous.map_or(self.now_ms(), |absence| absence.since_ms),
             looks: previous.map_or(0, |absence| absence.looks) + 1,
@@ -971,7 +980,7 @@ impl App {
 
     /// One empty answer proves nothing: a chain server may be restarting,
     /// behind, or a different one than before.
-    fn is_gone(&self, absence: &Absence) -> bool {
+    pub fn is_gone(&self, absence: &Absence) -> bool {
         absence.looks >= GONE_AFTER_LOOKS && self.now_ms() - absence.since_ms >= GONE_AFTER_MS
     }
 

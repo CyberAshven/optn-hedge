@@ -8,3 +8,4 @@ data/*.json
 *.log
 .DS_Store
 target/
+apps/web/src/core/optn.wasm

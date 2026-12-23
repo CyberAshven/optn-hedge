@@ -1,0 +1,90 @@
+pragma cashscript 0.14.0;
+
+// OPTN Hedge option: a covered call or a cash-secured put that reads no price and no oracle.
+//
+// The writer locks the whole collateral and names a premium. Whoever pays the premium becomes the holder. Until the
+// option ends, the holder may deliver the strike to the writer and take the collateral, in one transaction, without
+// asking anybody. After the end, anyone may send the collateral back to the writer.
+//
+//   covered call:      the collateral is BCH, the strike is a token (dollars)
+//   cash-secured put:  the collateral is a token (dollars), the strike is BCH
+//
+// It is one script in two states. While `holder` is empty the coin is an offer: it can be bought, cancelled, or sent
+// home after `offerEnd`. Buying moves the same coin into the same script with the holder's key as its first push.
+//
+// Transaction layout. This coin is always input 0 and what it owes is always output 0:
+//   inputs[0]   this coin
+//   outputs[0]  take: the bought option; exercise: the strike; reclaim: the collateral
+//   inputs[1]   take: a coin of the buyer
+//   outputs[1]  take: the premium
+//   further inputs and outputs are free (fees, change, a swap that raises the strike)
+// So a transaction holds one option, and never one of our hedge offers next to it: their fills need output 0 for the
+// hedge contract. A payment to a writer who uses both can therefore not count for two contracts.
+//
+// Known limits:
+//   Script cannot check that a time has not passed. An offer can be bought after `offerEnd`, and an option exercised
+//   after `expiry`, until somebody sends the coin home. `tx.time` is the median time past, about an hour behind.
+//   The script does not say what the collateral is, only that all of it moves on. A buyer checks the coin.
+
+int constant MAX_RECLAIM_FEE = 1000;
+
+contract OptnOption(
+    pubkey writerPubkey,    // cancels the offer; premium, strike and unused collateral go to its P2PKH address
+    int    premiumSats,     // paid by the buyer to the writer, once
+    int    offerEnd,        // from this median time past on, anyone may send an unsold offer home
+    int    expiry,          // from this median time past on, anyone may send the collateral home
+    int    strikeSats,      // what the holder delivers to the writer: at least these sats
+    int    strikeTokens,    // and at least this amount
+    bytes  strikeCategory,  // of this token category; empty when the strike is only BCH
+    bytes  holder           // must stay last: it is the first push of the redeem script. Empty while on offer
+) {
+    // Anyone buys the option: the premium goes to the writer, the collateral stays locked for the buyer.
+    function take(bytes buyerPubkey) {
+        require(this.activeInputIndex == 0, "option input index");
+        require(holder.length == 0, "already bought");
+        require(buyerPubkey.length == 33, "buyer key length");
+
+        bytes option = 0x21 + buyerPubkey + this.activeBytecode.split(1)[1];
+        require(tx.outputs[0].lockingBytecode == new LockingBytecodeP2SH32(hash256(option)), "option script");
+        require(tx.outputs[0].value == tx.inputs[0].value, "collateral value");
+        require(tx.outputs[0].tokenCategory == tx.inputs[0].tokenCategory, "collateral category");
+        require(tx.outputs[0].tokenAmount == tx.inputs[0].tokenAmount, "collateral tokens");
+
+        // A coin of the buyer comes next. It shows that the buyer holds the key, and it keeps other contracts away
+        // from this index, so the premium cannot be a payment that something else counts too.
+        require(tx.inputs[1].lockingBytecode == new LockingBytecodeP2PKH(hash160(buyerPubkey)), "buyer coin");
+        require(tx.outputs[1].lockingBytecode == new LockingBytecodeP2PKH(hash160(writerPubkey)), "premium address");
+        require(tx.outputs[1].value >= premiumSats, "premium value");
+        require(tx.outputs[1].tokenCategory == 0x, "premium carries a token");
+    }
+
+    // The writer takes an unsold offer back at any time.
+    function cancel(sig writerSignature) {
+        require(holder.length == 0, "already bought");
+        require(checkSig(writerSignature, writerPubkey), "writer signature");
+    }
+
+    // The holder delivers the strike to the writer and does what they like with the collateral.
+    function exercise(sig holderSignature) {
+        require(this.activeInputIndex == 0, "option input index");
+        require(checkSig(holderSignature, pubkey(holder)), "holder signature");
+        require(tx.outputs[0].lockingBytecode == new LockingBytecodeP2PKH(hash160(writerPubkey)), "strike address");
+        require(tx.outputs[0].value >= strikeSats, "strike value");
+        require(tx.outputs[0].tokenCategory == strikeCategory, "strike category");
+        require(tx.outputs[0].tokenAmount >= strikeTokens, "strike tokens");
+    }
+
+    // Anyone sends an unsold offer or an unused option home. Only the miner fee may be missing.
+    function reclaim() {
+        require(this.activeInputIndex == 0, "option input index");
+        int end = expiry;
+        if (holder.length == 0) {
+            end = offerEnd;
+        }
+        require(tx.time >= end, "not over yet");
+        require(tx.outputs[0].lockingBytecode == new LockingBytecodeP2PKH(hash160(writerPubkey)), "return address");
+        require(tx.outputs[0].value >= tx.inputs[0].value - MAX_RECLAIM_FEE, "return value");
+        require(tx.outputs[0].tokenCategory == tx.inputs[0].tokenCategory, "return category");
+        require(tx.outputs[0].tokenAmount == tx.inputs[0].tokenAmount, "return tokens");
+    }
+}

@@ -2,10 +2,12 @@
 
 use crate::script::p2pkh_locking_bytecode;
 use crate::{bail, Result};
+use serde::{Deserialize, Serialize};
 
 const CHARSET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Network {
     Mainnet,
     Chipnet,

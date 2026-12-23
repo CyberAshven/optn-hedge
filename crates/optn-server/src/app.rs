@@ -6,6 +6,7 @@ use crate::config::Config;
 use crate::guard::PriceGuard;
 use crate::http::Http;
 use crate::limits::RateLimiter;
+use crate::options::SpentCoins;
 use crate::prices::Prices;
 use crate::public_json::to_public;
 use crate::store::Store;
@@ -42,6 +43,8 @@ pub struct App {
     /// Held while the set of contracts or the auction's orders change. The work
     /// under it is local, so it never waits for the network.
     pub book: Mutex<()>,
+    /// What was learned while following options.
+    pub spent_coins: Mutex<SpentCoins>,
     clock: Clock,
 }
 
@@ -80,6 +83,7 @@ impl App {
             events: broadcast::channel(EVENT_BACKLOG).0,
             locks: Locks::default(),
             book: Mutex::new(()),
+            spent_coins: Mutex::default(),
             clock,
             config,
         })

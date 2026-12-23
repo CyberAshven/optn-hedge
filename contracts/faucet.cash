@@ -1,0 +1,14 @@
+pragma cashscript 0.14.0;
+
+// Test dollars for chipnet, for anyone and without a key: each transaction may take up to `perClaim` tokens as long as
+// the rest goes back into this script. Not for tokens that are worth something.
+
+contract TestTokenFaucet(int perClaim) {
+    function claim() {
+        int i = this.activeInputIndex;
+        require(tx.outputs[i].lockingBytecode == tx.inputs[i].lockingBytecode, "faucet script");
+        require(tx.outputs[i].value >= tx.inputs[i].value, "faucet value");
+        require(tx.outputs[i].tokenCategory == tx.inputs[i].tokenCategory, "faucet category");
+        require(tx.outputs[i].tokenAmount >= tx.inputs[i].tokenAmount - perClaim, "claim too large");
+    }
+}

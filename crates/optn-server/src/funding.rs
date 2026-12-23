@@ -163,8 +163,8 @@ impl App {
             session.status = SessionStatus::CollectingSignatures;
             session.unsigned_transaction_hex = Some(plan.unsigned_hex());
             session.wallet_connect_requests = Some(PerSide {
-                short: request(Side::Short),
-                long: request(Side::Long),
+                short: request(Side::Short)?,
+                long: request(Side::Long)?,
             });
             session.signing_deadline_ms =
                 Some(self.now_ms() + self.config.funding_signing_window_ms);

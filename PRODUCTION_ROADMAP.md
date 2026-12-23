@@ -26,7 +26,7 @@ This document tracks everything required to take **OPTN Hedge** from its current
 | Mutual Early Redemption (Cooperative Close) | Done | Server + wallet panel; verified on chipnet; real-wallet contract-input signing still to test |
 | Production Hardening (SQLite, rate limits, HTTPS, backups) | Done | One SQLite database written in transactions, with scheduled online backups. Per-IP rate limits, WebSocket caps, security headers and a Caddy HTTPS edge (automatic certificates). Chipnet end-to-end runs done |
 | Server in Rust (`crates/optn-server`) | Done 2026-12-23 | One binary with the API, the books, funding and settlement. It replaced the TypeScript server, opens its database as it is and keeps its API |
-| Option contract without an oracle ([docs/contracts.md](docs/contracts.md)) | Designed | Next: a chipnet prototype with a test token. Needs an outside audit before mainnet |
+| Option contract without an oracle ([docs/options.md](docs/options.md)) | On chipnet since 2026-12-23 | Written, sold, used, taken back and sent home through the page and the server, with a free test dollar. Before mainnet: an outside audit and a choice of dollar tokens |
 
 ---
 
@@ -39,9 +39,10 @@ optn-hedge/
 │   ├── optn-core/                    # Contract math, AnyHedge v0.12 and offer scripts, transactions, signatures, checks
 │   ├── optn-match/                   # Batch auction engine and its CLI
 │   ├── optn-mm/                      # Reference market maker
+│   ├── optn-wasm/                    # optn-core for the page, as WebAssembly
 │   └── optn-server/                  # API, order books, Electrum client, funding, settlement, database
 ├── apps/oracle/                      # Oracle relay and signer (TypeScript, to be ported)
-├── apps/web/                         # React/Vite frontend (its contract math moves to optn-core as WebAssembly)
+├── apps/web/                         # React/Vite frontend (options use optn-core as WebAssembly; the rest of its contract math follows)
 ├── vendor/                           # Vendored AnyHedge v0.12 & PriceOracle references/test vectors
 └── docs/archive/                     # Whitepaper PDF, Numerical Analysis Audit PDF
 ```

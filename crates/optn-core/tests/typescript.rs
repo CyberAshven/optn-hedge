@@ -268,7 +268,7 @@ fn funding_transactions_are_the_same() {
                 text(&funding["unsignedTransactionHex"])
             );
             for (side, name) in [(Side::Short, "short"), (Side::Long, "long")] {
-                let request = wallet_request(&plan, &contract, side);
+                let request = wallet_request(&plan, &contract, side).unwrap();
                 assert_eq!(
                     request.parse::<Value>().unwrap(),
                     parsed(&funding["walletConnectRequests"][name])

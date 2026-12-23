@@ -24,6 +24,7 @@ import type {
   SimulationResponse,
   TakeOfferRequest,
 } from '@optn-hedge/shared';
+import type { Holding, OptionTerms } from './core/core';
 
 export type OracleWithTick = OracleCatalogEntry & {
   latestTick: OraclePriceTick | null;
@@ -40,6 +41,21 @@ export interface MutualClosePreview {
   longPayoutSatoshis: string;
   unsignedTransactionHex: string;
   walletConnectRequests: { short: string; long: string };
+}
+
+/** An option in the server's book. */
+export interface OptionRecord {
+  /** The coin of the offer, `txid:vout`. */
+  id: string;
+  kind: 'call' | 'put';
+  terms: OptionTerms;
+  status: 'open' | 'bought' | 'exercised' | 'expired' | 'cancelled' | 'refunded' | 'dropped';
+  /** Where the collateral is, or was last. */
+  coin: Holding;
+  holderPubkey?: string;
+  boughtTxid?: string;
+  closedTxid?: string;
+  createdAtMs: number;
 }
 
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
@@ -116,6 +132,8 @@ export const api = {
       batchAuction?: boolean;
       onchainOffers?: boolean;
       chainVerification?: boolean;
+      /** Options without an oracle can be traded here. */
+      options?: boolean;
       priceGuard?: PriceGuardStatusDto;
     }>('/api/v1/health'),
   getOnchainOffers: (status: OnchainOfferStatus = 'open') =>
@@ -153,10 +171,29 @@ export const api = {
       method: 'DELETE',
       body: JSON.stringify({ signature }),
     }),
-  chainUtxos: (addresses: string[]) =>
-    jsonFetch<{
-      utxos: Array<{ address: string; txid: string; vout: number; satoshis: string; height: number }>;
-    }>('/api/v1/chain/utxos', { method: 'POST', body: JSON.stringify({ addresses }) }),
+  /** The coins on these addresses: plain BCH, and with `tokens` also those that carry fungible tokens. */
+  chainUtxos: (addresses: string[], tokens = false) =>
+    jsonFetch<{ utxos: Array<Holding & { address: string; height: number }> }>('/api/v1/chain/utxos', {
+      method: 'POST',
+      body: JSON.stringify({ addresses, tokens }),
+    }),
+  /** The options on offer, or every option that one of the keys wrote or bought. */
+  getOptions: (publicKeys?: string[]) =>
+    jsonFetch<{ options: OptionRecord[] }>(
+      `/api/v1/options${publicKeys ? `?publicKeys=${publicKeys.join(',')}` : ''}`,
+    ),
+  submitOptions: (body: { transactionHex: string } | { txid: string }) =>
+    jsonFetch<{ options: OptionRecord[] }>('/api/v1/options', { method: 'POST', body: JSON.stringify(body) }),
+  submitOptionSpend: (id: string, signedTransactionHex: string) =>
+    jsonFetch<{ option: OptionRecord }>(`/api/v1/options/${encodeURIComponent(id)}/submit`, {
+      method: 'POST',
+      body: JSON.stringify({ signedTransactionHex }),
+    }),
+  claimTestDollars: (signedTransactionHex: string) =>
+    jsonFetch<{ txid: string }>('/api/v1/test-dollars', {
+      method: 'POST',
+      body: JSON.stringify({ signedTransactionHex }),
+    }),
   submitFundingInputs: (contractAddress: string, body: SubmitFundingInputsRequest) =>
     jsonFetch<{ contract: MatchedContract }>(
       `/api/v1/contracts/${encodeURIComponent(contractAddress)}/funding/inputs`,

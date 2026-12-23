@@ -16,7 +16,9 @@ OPTN Hedge has two contracts, and the difference that matters most is the oracle
 | If the oracle signs a wrong price | The payout is wrong and nobody can correct it | Nothing changes |
 | If the oracle goes silent | Coins stay locked until both sides sign an early close | Nothing changes |
 | What you rely on | The oracle | The issuer of the stablecoin token |
-| Status | **Works on chipnet** | **Designed, not built yet.** There is nothing to try so far |
+| OPTN fee | A share of the size, shown before you sign | None in this version |
+| Outside audit | AnyHedge has one. Our on-chain offers do not | Not yet |
+| Status | **Works on chipnet** | **Works on chipnet**, with a free test dollar |
 
 ## Why there are two
 
@@ -41,7 +43,7 @@ There are two ways to open one:
 - **Auction:** placing an order costs nothing. After a match both traders sign one funding transaction.
 - **On-chain offer:** you lock coins once with the terms you accept, and anybody can fill them. The covenant that holds the offer is ours and has not had an outside audit. See [onchain-offers.md](onchain-offers.md).
 
-### Try it on chipnet
+### Try contract 1 on chipnet
 
 Chipnet coins are free and worth nothing.
 
@@ -58,13 +60,24 @@ An option is the right, not the duty, to swap at a fixed price (the strike) unti
 - **Right to sell BCH.** The writer locks stablecoins. Example: BCH is at 400 dollars and you pay a small premium for the right to sell 1 BCH for 380 dollars in stablecoins during the next 7 days. If BCH falls to 300, you hand over 1 BCH and take the 380. If it rises, you do nothing and have lost only the premium.
 - **Right to buy BCH.** The writer locks BCH. Example: you pay a premium for the right to buy 1 BCH for 420 dollars in stablecoins. If BCH rises to 500, you hand over 420 and take the coin.
 
-What the design fixes:
+What the contract fixes:
 
 - The holder can swap at any time before the end, in one transaction, without asking anybody.
-- After the end anybody can send the coins back to the writer, and to nobody else.
+- After the end anybody can send the coins back to the writer, and to nobody else. The writer keeps the premium.
 - No price enters the contract, so there is nothing to liquidate and no price to get wrong.
 - The holder decides. The contract does not swap by itself, so a holder who forgets loses the right.
-- A script can say "not before" but not "not after". The holder can still swap after the end until the coins have gone back to the writer. The server sends them back as soon as the end has passed.
+- A script can say "not before" but not "not after". The holder can still swap after the end until the coins have gone back to the writer. The network measures time about an hour late, so the server can send them back an hour or more after the end.
 - The dollars are tokens. If their issuer fails, the contract still swaps, but for tokens that are worth less.
 
-**Status:** this contract is designed and comes next. It will be tried on chipnet first, with a test token, and needs an outside audit before it holds real money. This page will say how to try it on the day it runs.
+### Try contract 2 on chipnet
+
+You need a chipnet wallet with a little chipnet BCH, as for contract 1. The dollars are TEST-USD, a free token that is worth nothing.
+
+1. Connect the wallet and open the page **Options (no oracle)**.
+2. Press **Get test dollars**. Each time you get 10,000 TEST-USD.
+3. Buy a right that is on offer. The premium is paid at once, and the option appears under **My options**.
+4. Press **Use it** before the end, and the swap happens in one transaction. That also works when it does not pay off, so you can try it right away. The page tells you which of the two is the case.
+5. Write an option yourself: choose which side you lock, the price, the premium and how long it runs. To play the buyer as well, open the page in a second browser with a second wallet. Until somebody buys it, you can take it back.
+6. Do nothing with an option until it ends. The coins go back to the writer by themselves, an hour or more after the end.
+
+**What to expect:** the contract is new and has had no outside audit, so it is offered on chipnet only. Before mainnet it needs that audit and a choice of dollar tokens. The format, the limits and the API are in [options.md](options.md).

@@ -173,7 +173,7 @@ pub fn plan_funding(
     })
 }
 
-pub fn wallet_request(plan: &FundingPlan, contract: &Contract, side: Side) -> String {
+pub fn wallet_request(plan: &FundingPlan, contract: &Contract, side: Side) -> Result<String> {
     let address = &contract.contract_address;
     let short_name: String = address
         .rsplit(':')
@@ -359,7 +359,7 @@ mod tests {
         let mut changed = Transaction::decode_hex(&wrong_key).unwrap();
         changed.outputs[3].value += 1;
         assert!(check_signed_side(&plan, &changed.encode_hex(), Side::Long).is_err());
-        let request = wallet_request(&plan, &contract, Side::Long);
+        let request = wallet_request(&plan, &contract, Side::Long).unwrap();
         assert!(request.contains("(long side)"));
     }
 
