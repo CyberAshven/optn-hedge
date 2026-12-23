@@ -2,7 +2,7 @@ import { Wallet, ShieldCheck } from 'lucide-react';
 import type { OracleRelayStatusDto } from '@optn-hedge/shared';
 import type { OracleWithTick } from '../api';
 
-export type PageTab = 'home' | 'trade' | 'auction' | 'offers' | 'orderbook' | 'contracts' | 'docs';
+export type PageTab = 'home' | 'trade' | 'auction' | 'offers' | 'orderbook' | 'contracts' | 'options' | 'docs';
 
 export interface UserIdentity {
   address: string;
@@ -14,6 +14,7 @@ export interface UserIdentity {
 
 interface NavbarProps {
   activeTab: PageTab;
+  hasOptions: boolean;
   onNavigate: (tab: PageTab) => void;
   oracles: OracleWithTick[];
   oracleStatus: OracleRelayStatusDto | null;
@@ -23,6 +24,7 @@ interface NavbarProps {
 
 export function Navbar({
   activeTab,
+  hasOptions,
   onNavigate,
   oracles,
   oracleStatus,
@@ -45,6 +47,7 @@ export function Navbar({
     { id: 'offers', label: 'On-chain offers' },
     { id: 'orderbook', label: 'Orderbook' },
     { id: 'contracts', label: 'Contracts' },
+    ...(hasOptions ? [{ id: 'options' as const, label: 'Options (no oracle)' }] : []),
     { id: 'docs', label: 'Docs & Audit' },
   ];
 

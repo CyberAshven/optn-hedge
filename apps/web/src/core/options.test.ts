@@ -365,7 +365,7 @@ const argument = (from: string, to: string) => (prepared: Prepared) => {
 };
 
 describe('the test dollars', () => {
-  const faucetAddress = core('faucetAddress', { network: 'chipnet' });
+  const faucet = core('faucet', { network: 'chipnet' });
   const supply: Holding = { ...dollars(5_000_000), txid: 'ab'.repeat(32), vout: 1 };
   const claim = core('claimTestDollars', { coin: supply, wallet: wallet(buyer), prompt });
   const changed = (change: (prepared: Prepared) => void) => run(sign(claim, change), faucetArtifact);
@@ -373,10 +373,10 @@ describe('the test dollars', () => {
   it('go to whoever asks, one share at a time', () => {
     const claimed = sign(claim);
     expect(verify(claimed)).toBe(true);
-    expect(paidTo(claimed, buyer).tokens).toBe(1_000_000n);
+    expect(paidTo(claimed, buyer).tokens).toBe(BigInt(faucet.perClaim));
     const { lockingBytecode } = claimed.transaction.outputs[0];
     expect(lockingBytecodeToCashAddress({ bytecode: lockingBytecode, prefix: 'bchtest' })).toMatchObject({
-      address: faucetAddress,
+      address: faucet.address,
     });
     expect(changed(tokens(0, -1n))).toBe('claim too large');
     expect(changed(tokens(0, 1n))).toBe('ok');
@@ -396,7 +396,7 @@ describe('the core', () => {
     const poor = [coin(writer, sats(5_000))];
     const offer = { terms: call.terms, collateral: call.collateral, lots: 1, wallet: poor, prompt };
     expect(() => core('offerOption', offer)).toThrow(/does not hold enough BCH: \d+ sats are missing/);
-    expect(() => core('faucetAddress', { network: 'mainnet' })).toThrow('no test dollars on mainnet');
+    expect(() => core('faucet', { network: 'mainnet' })).toThrow('no test dollars on mainnet');
     expect(core('dollarTokens', { network: 'mainnet' })).toEqual([]);
   });
 });

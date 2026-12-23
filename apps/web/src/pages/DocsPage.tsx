@@ -8,7 +8,7 @@ interface DocsPageProps {
 
 /** Question, hedge contract, option contract. The long version is docs/contracts.md. */
 const CONTRACTS = [
-  ['Status', 'Works on chipnet', 'Designed, not built yet'],
+  ['Status', 'Works on chipnet', 'Works on chipnet with a free test dollar. No outside audit yet'],
   ['Oracle', 'Yes. One signed price decides the payout', 'None. The contract never sees a price'],
   [
     'Made for',
@@ -124,7 +124,12 @@ export function DocsPage({ oracles, oracleStatus }: DocsPageProps) {
             An on-chain offer is a limit order. It can be filled at any oracle price signed inside its time
             window and price range, so keep both narrow.
           </li>
-          <li>The on-chain offer contract is new and has not had an outside audit. Start small.</li>
+          <li>
+            The on-chain offer contract and the option contract are new and have not had an outside audit. Start small.
+          </li>
+          <li>
+            Nobody uses an option for its buyer. Whoever forgets it until the end has lost the right and the premium.
+          </li>
           <li>
             Nobody can reverse a transaction. Save the contract file from the Contracts page: with it, the
             open-source settle tool pays out the contract even when this site is gone.

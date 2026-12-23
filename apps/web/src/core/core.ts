@@ -55,7 +55,8 @@ export interface Draft {
 
 interface Methods {
   dollarTokens: [{ network: Network }, DollarToken[]];
-  faucetAddress: [{ network: Network }, string];
+  /** Where the test dollars wait, and how many one claim gives. */
+  faucet: [{ network: Network }, { address: string; perClaim: string }];
   claimTestDollars: [{ coin: Holding; wallet: OwnedCoin[]; prompt: string }, Draft];
   offerOption: [
     { terms: OptionTerms; collateral: Assets; lots: number; wallet: OwnedCoin[]; prompt: string },

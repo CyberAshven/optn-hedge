@@ -12,12 +12,14 @@ import {
   type UserIdentity,
 } from './components/Navbar';
 import { WalletModal } from './components/WalletModal';
+import type { Network } from './core/core';
 import { AuctionPage } from './pages/AuctionPage';
 import { WizardConnectWallet, type WalletStatus } from './wallet/wizardConnect';
 import { ContractsPage } from './pages/ContractsPage';
 import { DocsPage } from './pages/DocsPage';
 import { LandingPage } from './pages/LandingPage';
 import { OnchainOffersPage } from './pages/OnchainOffersPage';
+import { OptionsPage } from './pages/OptionsPage';
 import { OrderbookPage } from './pages/OrderbookPage';
 import { TradePage } from './pages/TradePage';
 
@@ -35,6 +37,8 @@ export function App() {
   const [selectedContractAddr, setSelectedContractAddr] = useState<
     string | null
   >(null);
+  const [network, setNetwork] = useState<Network>('mainnet');
+  const [hasOptions, setHasOptions] = useState(false);
   const [walletOpen, setWalletOpen] = useState(false);
   const [wallet, setWallet] = useState<WizardConnectWallet | null>(null);
   const [walletStatus, setWalletStatus] = useState<WalletStatus>({ state: 'disconnected' });
@@ -102,9 +106,11 @@ export function App() {
     let cancelled = false;
     api
       .health()
-      .catch(() => ({ network: 'mainnet' as const }))
+      .catch((): Awaited<ReturnType<typeof api.health>> => ({ network: 'mainnet' }))
       .then((health) => {
         if (cancelled) return;
+        setNetwork(health.network);
+        setHasOptions(health.options === true);
         const instance = new WizardConnectWallet(health.network === 'chipnet' ? 'bchtest' : 'bitcoincash');
         unsubscribe = instance.subscribe(setWalletStatus);
         setWallet(instance);
@@ -229,6 +235,7 @@ export function App() {
     <div>
       <Navbar
         activeTab={activeTab}
+        hasOptions={hasOptions}
         onNavigate={setActiveTab}
         oracles={oracles}
         oracleStatus={oracleStatus}
@@ -242,6 +249,7 @@ export function App() {
             oracles={oracles}
             openOffersCount={offers.length}
             contractsCount={contracts.length}
+            hasOptions={hasOptions}
             onNavigate={setActiveTab}
           />
         )}
@@ -265,6 +273,15 @@ export function App() {
         {activeTab === 'offers' && (
           <OnchainOffersPage
             oracles={oracles}
+            wallet={wallet}
+            walletStatus={walletStatus}
+            onOpenWallet={() => setWalletOpen(true)}
+          />
+        )}
+        {activeTab === 'options' && (
+          <OptionsPage
+            oracles={oracles}
+            network={network}
             wallet={wallet}
             walletStatus={walletStatus}
             onOpenWallet={() => setWalletOpen(true)}

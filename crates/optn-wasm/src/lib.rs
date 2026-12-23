@@ -7,7 +7,9 @@ use optn_core::draft::{Draft, Holding, WalletCoin};
 use optn_core::option::{
     build_cancel, build_exercise, build_offers, build_reclaim, build_take, OptionTerms,
 };
-use optn_core::tokens::{build_claim, dollar_tokens, faucet_locking_bytecode};
+use optn_core::tokens::{
+    build_claim, dollar_tokens, faucet_locking_bytecode, TEST_DOLLARS_PER_CLAIM,
+};
 use optn_core::tx::Assets;
 use optn_core::{bail, Error, Result};
 use serde::Deserialize;
@@ -23,7 +25,8 @@ enum Request {
     DollarTokens {
         network: Network,
     },
-    FaucetAddress {
+    /// Where the test dollars wait, and how many one claim gives.
+    Faucet {
         network: Network,
     },
     ClaimTestDollars {
@@ -67,15 +70,15 @@ impl Request {
     fn answer(self) -> Result<Value> {
         let (draft, prompt) = match self {
             Request::DollarTokens { network } => return Ok(json!(dollar_tokens(network))),
-            Request::FaucetAddress { network } => {
+            Request::Faucet { network } => {
                 if network == Network::Mainnet {
                     bail!("There are no test dollars on mainnet.");
                 }
                 let faucet = faucet_locking_bytecode();
-                return Ok(json!(locking_bytecode_to_address(
-                    network.prefix(),
-                    &faucet
-                )?));
+                return Ok(json!({
+                    "address": locking_bytecode_to_address(network.prefix(), &faucet)?,
+                    "perClaim": TEST_DOLLARS_PER_CLAIM.to_string(),
+                }));
             }
             Request::ClaimTestDollars {
                 coin,
@@ -180,7 +183,9 @@ mod tests {
         assert_eq!(tokens["ok"][0]["symbol"], "TEST-USD");
         let none = ask(r#"{"method":"dollarTokens","network":"mainnet"}"#);
         assert_eq!(none, json!({ "ok": [] }));
-        let faucet = ask(r#"{"method":"faucetAddress","network":"mainnet"}"#);
+        let faucet = ask(r#"{"method":"faucet","network":"chipnet"}"#);
+        assert_eq!(faucet["ok"]["perClaim"], "1000000");
+        let faucet = ask(r#"{"method":"faucet","network":"mainnet"}"#);
         assert_eq!(
             faucet,
             json!({ "error": "There are no test dollars on mainnet." })
