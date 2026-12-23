@@ -37,6 +37,12 @@ export interface OptionTerms {
   strike: Assets;
 }
 
+/** The coin of an offer or an option, and what its script says. */
+export interface OptionCoin {
+  terms: OptionTerms;
+  coin: Holding;
+}
+
 export interface DollarToken {
   category: string;
   symbol: string;
@@ -62,12 +68,25 @@ interface Methods {
     { terms: OptionTerms; collateral: Assets; lots: number; wallet: OwnedCoin[]; prompt: string },
     Draft,
   ];
-  takeOption: [{ terms: OptionTerms; coin: Holding; wallet: OwnedCoin[]; prompt: string }, Draft];
-  exerciseOption: [
-    { terms: OptionTerms; holder: string; coin: Holding; wallet: OwnedCoin[]; prompt: string },
+  takeOptions: [{ offers: OptionCoin[]; wallet: OwnedCoin[]; prompt: string }, Draft];
+  exerciseOptions: [{ options: OptionCoin[]; holder: string; wallet: OwnedCoin[]; prompt: string }, Draft];
+  cancelOptions: [{ terms: OptionTerms; coins: Holding[]; prompt: string }, Draft];
+  /** The least the holder gets from a settlement at `time`. */
+  holderShare: [{ terms: OptionTerms; collateral: Assets; time: number }, Assets];
+  /** Swaps the strike for the collateral after the end: `payout` of it for the holder, the rest for `keeper`. */
+  settleOption: [
+    {
+      terms: OptionTerms;
+      holder: string;
+      coin: Holding;
+      payout: string;
+      time: number;
+      wallet: OwnedCoin[];
+      keeper: string;
+      prompt: string;
+    },
     Draft,
   ];
-  cancelOption: [{ terms: OptionTerms; coin: Holding; prompt: string }, Draft];
   reclaimOption: [{ terms: OptionTerms; holder?: string; coin: Holding }, Draft];
 }
 

@@ -17,7 +17,7 @@ pub const DATABASE_FILE: &str = "optn-hedge.db";
 /// Batches kept in memory for the API. The database keeps them all.
 const BATCHES_IN_MEMORY: usize = 5_000;
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 const SCHEMA: [&str; SCHEMA_VERSION as usize] = [
     "CREATE TABLE offers (id TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT;
      CREATE TABLE contracts (address TEXT PRIMARY KEY, status TEXT NOT NULL, body TEXT NOT NULL) STRICT;
@@ -35,6 +35,8 @@ const SCHEMA: [&str; SCHEMA_VERSION as usize] = [
      CREATE INDEX onchain_offers_status ON onchain_offers (status);",
     "CREATE TABLE options (id TEXT PRIMARY KEY, status TEXT NOT NULL, body TEXT NOT NULL) STRICT;
      CREATE INDEX options_status ON options (status);",
+    // They were of the first version of the contract, which this server cannot follow.
+    "DELETE FROM options;",
 ];
 
 fn database(error: rusqlite::Error) -> Error {
@@ -481,6 +483,10 @@ mod tests {
             old.pragma_update(None, "user_version", version).unwrap();
             let insert = "INSERT INTO orders (id, body) VALUES ('a', ?1)";
             old.execute(insert, [order_json("a")]).unwrap();
+            if version == 3 {
+                let insert = "INSERT INTO options (id, status, body) VALUES ('a', 'open', '{}')";
+                old.execute(insert, []).unwrap();
+            }
             drop(old);
 
             for _ in 0..2 {

@@ -1,10 +1,14 @@
 //! The bot's decisions: what to quote, which coin to use, what a contract
 //! waits for and which offers to take.
 
+use optn_core::draft::TOKEN_OUTPUT_SATOSHIS;
 use optn_core::offer::Coin;
 use optn_core::offer_series::{OnchainOffer, OnchainOfferStatus};
+use optn_core::option::{OptionTerms, SETTLE_SECONDS};
 use optn_core::series::Side;
+use optn_core::tx::{Assets, TokenAmount};
 use optn_core::types::{Contract, ContractStatus};
+use optn_mm::keeper::{affordable_payout, Rate, USUAL_COSTS};
 use optn_mm::{choose_coin, funding_action, lots_to_take, quote_limits, FundingAction};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -161,5 +165,97 @@ fn takes_only_offers_at_least_as_good_as_its_own_quotes() {
         let mut offer = short.clone();
         change(&mut offer);
         assert_eq!(lots(&offer, (-15, 15), 4), None);
+    }
+}
+
+/// The right to swap one BCH and 400 dollars, and what the writer locked for it.
+fn option(is_call: bool) -> (OptionTerms, Assets) {
+    let bitcoin = Assets {
+        satoshis: 100_000_000,
+        token: None,
+    };
+    let dollars = Assets {
+        satoshis: TOKEN_OUTPUT_SATOSHIS,
+        token: Some(TokenAmount {
+            category: "cd".repeat(32),
+            amount: 40_000,
+        }),
+    };
+    let (strike, collateral) = match is_call {
+        true => (dollars, bitcoin),
+        false => (bitcoin, dollars),
+    };
+    let terms = OptionTerms {
+        writer_pubkey: format!("02{}", "ab".repeat(32)),
+        premium_satoshis: 1_000,
+        offer_end: 1_800_000_000,
+        expiry: 1_800_100_000,
+        strike,
+    };
+    (terms, collateral)
+}
+
+#[test]
+fn the_holder_gets_what_the_swap_gains_less_the_margin_and_the_costs() {
+    let with_costs = |is_call, price, margin_bps, seconds, costs| {
+        let (terms, collateral) = option(is_call);
+        let rate = Rate {
+            price,
+            margin_bps,
+            time: terms.expiry + seconds,
+        };
+        affordable_payout(&terms, &collateral, &rate, costs)
+    };
+    let at =
+        |is_call, price, margin, seconds| with_costs(is_call, price, margin, seconds, USUAL_COSTS);
+    let last = SETTLE_SECONDS - 1;
+    // One BCH and 2,000 sats at 300.00 are 30,000.6 cents.
+    assert_eq!(at(false, 30_000, 0, last), Some(40_000 - 30_001));
+    assert_eq!(at(false, 30_000, 50, last), Some(40_000 - 30_151));
+    // 400.00 at 500.00 are 0.8 BCH.
+    assert_eq!(at(true, 50_000, 0, last), Some(20_000_000 - 2_000));
+    assert_eq!(at(true, 50_000, 50, last), Some(19_600_000 - 2_000));
+    // Costs of 100,000 sats are 30 cents.
+    assert_eq!(with_costs(false, 30_000, 0, last, 100_000), Some(9_970));
+    assert_eq!(with_costs(true, 50_000, 0, last, 9_000), Some(19_991_000));
+    // Worth nothing, or less than the margin and the costs.
+    assert_eq!(at(false, 40_000, 0, last), None);
+    assert_eq!(at(false, 39_998, 0, last), Some(1));
+    assert_eq!(at(false, 39_999, 0, last), None);
+    assert_eq!(at(true, 40_000, 0, last), None);
+    assert_eq!(at(true, 30_000, 50, last), None);
+    assert_eq!(at(true, 0, 0, last), None);
+}
+
+#[test]
+fn an_option_is_settled_once_its_share_has_come_down_to_that() {
+    for is_call in [false, true] {
+        let (terms, collateral) = option(is_call);
+        let price = if is_call { 45_000 } else { 36_000 };
+        let payout = |time| {
+            let rate = Rate {
+                price,
+                margin_bps: 0,
+                time,
+            };
+            affordable_payout(&terms, &collateral, &rate, USUAL_COSTS)
+        };
+        let share = |time| terms.holder_share(&collateral, time).unwrap().amount();
+        let window = terms.expiry..terms.expiry + SETTLE_SECONDS;
+        let first = window.clone().find(|&time| payout(time).is_some()).unwrap();
+        let paid = payout(first).unwrap();
+        assert!(share(first) <= paid && share(first - 1) > paid);
+        // The payout does not depend on the time, only whether there is one.
+        assert!(window
+            .clone()
+            .skip_while(|&t| t < first)
+            .all(|t| payout(t) == Some(paid)));
+        assert_eq!(payout(window.start - 1), None);
+        assert_eq!(payout(window.end), None);
+        // About a tenth in the money takes a little over eight hours.
+        assert!(
+            (28_000..30_000).contains(&(first - terms.expiry)),
+            "{first}"
+        );
     }
 }

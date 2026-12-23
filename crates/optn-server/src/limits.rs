@@ -121,13 +121,16 @@ pub enum RequestClass {
 /// `None` for paths that are not limited.
 pub fn classify(method: &str, path: &str) -> Option<RequestClass> {
     let route = path.strip_prefix("/api/")?;
+    if route == "v1/chain/tip" {
+        return Some(RequestClass::Heavy);
+    }
     if method == "POST" {
         let heavy = match route.strip_prefix("v1/") {
-            Some("chain/utxos" | "simulate" | "options" | "test-dollars") => true,
+            Some("chain/utxos" | "simulate" | "test-dollars") => true,
+            Some("options" | "options/submit") => true,
             Some("onchain-offers" | "onchain-offers/prepare") => true,
             Some(route) => route
                 .strip_prefix("onchain-offers/")
-                .or_else(|| route.strip_prefix("options/"))
                 .and_then(|rest| rest.split_once('/'))
                 .is_some_and(|(_, action)| matches!(action, "take" | "submit")),
             None => false,
@@ -317,7 +320,8 @@ mod tests {
             ("POST", "/api/v1/onchain-offers/ab:0/cancel", Some(Write)),
             ("GET", "/api/v1/options/ab:0", Some(Read)),
             ("POST", "/api/v1/options", Some(Heavy)),
-            ("POST", "/api/v1/options/ab:0/submit", Some(Heavy)),
+            ("POST", "/api/v1/options/submit", Some(Heavy)),
+            ("GET", "/api/v1/chain/tip", Some(Heavy)),
             ("POST", "/api/v1/test-dollars", Some(Heavy)),
             ("POST", "/api/v1/chain/utxos", Some(Heavy)),
             ("POST", "/api/v1/simulate", Some(Heavy)),

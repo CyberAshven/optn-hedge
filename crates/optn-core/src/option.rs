@@ -1,12 +1,13 @@
 //! Options that read no price (`contracts/option.cash`): covered calls and
 //! cash-secured puts. The writer locks the whole collateral, a buyer pays a
-//! premium for it once, and only the buyer decides whether the strike is paid.
-//! The format is described in `docs/options.md`.
+//! premium for it once and becomes the holder, who may swap the strike for the
+//! collateral at any time. After the end anyone may do that swap and give the
+//! holder a share of the collateral that falls with time, so a holder is paid
+//! out without doing anything. The format is described in `docs/options.md`.
 
 use crate::crypto::parse_public_key;
 use crate::draft::{
-    largest_first, locking_bytecode_of_key, Draft, Holding, SignedCall, WalletCoin,
-    TOKEN_OUTPUT_SATOSHIS,
+    largest_first, locking_bytecode_of_key, Draft, Holding, WalletCoin, TOKEN_OUTPUT_SATOSHIS,
 };
 use crate::offer::{
     check_range, code, is_lower_hex_key, CHANGE_DUST, SEQUENCE_LOCKTIME, SIGNATURE_PLACEHOLDER,
@@ -14,12 +15,13 @@ use crate::offer::{
 };
 use crate::script::{p2sh32_locking_bytecode, push_data, push_number, read_pushes, OP_RETURN};
 use crate::tx::{Assets, TokenAmount, TxOutput, SEQUENCE_FINAL};
+use crate::wallet_connect::ContractCall;
 use crate::{bail, Error, Result, SATS_PER_BCH};
 use serde::{Deserialize, Serialize};
 
 const OPTION_CODE_HEX: &str = include_str!("option_covenant.hex");
 const CONTRACT_NAME: &str = "OptnOption";
-pub const ANNOUNCEMENT_TAG: &[u8] = b"OOO1";
+pub const ANNOUNCEMENT_TAG: &[u8] = b"OOO2";
 const ANNOUNCEMENT_BYTES: usize = 97;
 /// What the covenant lets the miner fee of a reclaim be.
 pub const MAX_RECLAIM_FEE: i64 = 1_000;
@@ -33,7 +35,10 @@ const MIN_TIME: i64 = 500_000_000;
 /// The shortest time between the end of an offer and the end of the option. An
 /// offer can still be bought a while after its end, and the buyer needs time too.
 pub const MIN_HOLD_SECONDS: i64 = 7_200;
-/// Equal offers one transaction can make.
+/// How long after its end an option can be settled. In that time the holder's
+/// share falls from the whole collateral to nothing.
+pub const SETTLE_SECONDS: i64 = 43_200;
+/// Offers one transaction can make, and offers or options it can spend.
 pub const MAX_LOTS: usize = 20;
 
 /// What the writer commits to. The collateral is not part of it: it is what the
@@ -48,7 +53,7 @@ pub struct OptionTerms {
     pub premium_satoshis: i64,
     /// From this median time past on (unix seconds), anyone may send an unsold offer home.
     pub offer_end: i64,
-    /// From this median time past on, anyone may send the collateral of an option home.
+    /// The end of the option: from this median time past on, anyone may settle it.
     pub expiry: i64,
     /// What the holder delivers to the writer for the collateral.
     pub strike: Assets,
@@ -63,6 +68,13 @@ pub enum OptionKind {
     Put,
 }
 
+/// The coin of an offer or an option, and what its script says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OptionCoin {
+    pub terms: OptionTerms,
+    pub coin: Holding,
+}
+
 /// How the coin of an offer or an option was spent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OptionSpend {
@@ -70,6 +82,7 @@ pub enum OptionSpend {
     Cancel,
     Exercise,
     Reclaim,
+    Settle,
 }
 
 impl OptionTerms {
@@ -118,6 +131,36 @@ impl OptionTerms {
             (OptionKind::Put, None) => bail!("The collateral of a put is a token."),
         };
         check_range("Collateral satoshis", held.satoshis, least, MAX_SATOSHIS)
+    }
+
+    /// From this median time past on, anyone may send the coin home.
+    pub fn home_time(&self, is_bought: bool) -> i64 {
+        if is_bought {
+            self.expiry + SETTLE_SECONDS
+        } else {
+            self.offer_end
+        }
+    }
+
+    /// The least that the holder gets from whoever settles the option at `time`:
+    /// the part of `collateral` that the square of the time left is of the square
+    /// of `SETTLE_SECONDS`, and never less than nodes relay.
+    pub fn holder_share(&self, collateral: &Assets, time: i64) -> Result<Assets> {
+        let last = self.home_time(true) - 1;
+        check_range("The time of a settlement", time, self.expiry, last)?;
+        let part = |amount: i64| {
+            let whole = i128::from(SETTLE_SECONDS).pow(2);
+            let left = i128::from(self.home_time(true) - time).pow(2);
+            ((i128::from(amount) * left + whole - 1) / whole) as i64
+        };
+        let token = collateral.token.as_ref().map(|token| TokenAmount {
+            category: token.category.clone(),
+            amount: part(token.amount),
+        });
+        Ok(Assets {
+            satoshis: part(collateral.satoshis).max(least_satoshis(collateral)),
+            token,
+        })
     }
 
     /// The script of the offer, or with a `holder` that of the option they bought.
@@ -199,6 +242,14 @@ fn check_token(token: &TokenAmount) -> Result<()> {
     check_range("Token amount", token.amount, 1, i64::MAX)
 }
 
+/// What nodes ask for on an output that holds the same kind of coin.
+fn least_satoshis(held: &Assets) -> i64 {
+    match held.token {
+        Some(_) => TOKEN_OUTPUT_SATOSHIS,
+        None => CHANGE_DUST as i64,
+    }
+}
+
 /// A holder's key comes from the chain, so nothing but its length is checked.
 fn key_bytes(public_key: &str) -> Result<Vec<u8>> {
     let bytes = hex::decode(public_key).ok();
@@ -245,23 +296,39 @@ pub fn decode_announcement(locking_bytecode: &[u8]) -> Option<OptionTerms> {
     (terms.announcement().ok()? == locking_bytecode).then_some(terms)
 }
 
-/// What the input that spent an offer or an option did.
+/// What an input does to an offer or an option. An error for every other input.
 pub fn decode_spend(unlocking_bytecode: &[u8]) -> Result<OptionSpend> {
     let pushes = read_pushes(unlocking_bytecode)
         .map_err(|_| Error::new("The option's input is not push-only."))?;
-    match pushes.as_slice() {
-        [buyer, selector, _] if selector.is_empty() => Ok(OptionSpend::Take {
+    let Some((script, arguments)) = pushes.split_last() else {
+        bail!("The input is empty.");
+    };
+    if !script.ends_with(&code(OPTION_CODE_HEX)) {
+        bail!("The input does not spend an option.");
+    }
+    match arguments {
+        [buyer, selector] if selector.is_empty() => Ok(OptionSpend::Take {
             buyer_pubkey: hex::encode(buyer),
         }),
-        [_, selector, _] if selector.as_slice() == [1] => Ok(OptionSpend::Cancel),
-        [_, selector, _] if selector.as_slice() == [2] => Ok(OptionSpend::Exercise),
-        [selector, _] if selector.as_slice() == [3] => Ok(OptionSpend::Reclaim),
+        [_, selector] if selector.as_slice() == [1] => Ok(OptionSpend::Cancel),
+        [_, selector] if selector.as_slice() == [2] => Ok(OptionSpend::Exercise),
+        [selector] if selector.as_slice() == [3] => Ok(OptionSpend::Reclaim),
+        [selector] if selector.as_slice() == [4] => Ok(OptionSpend::Settle),
         _ => bail!("Unknown option spend."),
     }
 }
 
 // ---------------------------------------------------------------------------
 // Transactions
+//
+// What the option in input i owes is in outputs 2i and 2i + 1.
+
+fn check_lots(count: usize) -> Result<()> {
+    if !(1..=MAX_LOTS).contains(&count) {
+        bail!("One transaction is for 1 to {MAX_LOTS} options.");
+    }
+    Ok(())
+}
 
 /// Locks `collateral` in each of `lots` equal offers, next to one announcement.
 pub fn build_offers(
@@ -271,9 +338,7 @@ pub fn build_offers(
     wallet: &[WalletCoin],
 ) -> Result<Draft> {
     terms.check_collateral(collateral)?;
-    if !(1..=MAX_LOTS).contains(&lots) {
-        bail!("One transaction makes 1 to {MAX_LOTS} offers.");
-    }
+    check_lots(lots)?;
     let offer = terms.locking_bytecode(None)?;
     let mut draft = Draft::new(0);
     for _ in 0..lots {
@@ -284,100 +349,143 @@ pub fn build_offers(
     draft.complete(wallet, &terms.writer_locking_bytecode()?)
 }
 
-/// Buys the offer in `coin`. The wallet's largest BCH coin says who the holder
-/// is: the covenant wants a coin of the buyer next to its own. The terms do not
-/// say how much is locked or in which token, so the caller compares the coin
-/// with what the buyer agreed to.
-pub fn build_take(terms: &OptionTerms, coin: &Holding, wallet: &[WalletCoin]) -> Result<Draft> {
-    terms.check_collateral(&coin.assets)?;
+/// Buys all of `offers` at once. The wallet's largest BCH coin says who the
+/// holder is: the covenant wants a coin of the buyer as the last input. The
+/// terms do not say how much is locked or in which token, so the caller compares
+/// the coins with what the buyer agreed to.
+pub fn build_take(offers: &[OptionCoin], wallet: &[WalletCoin]) -> Result<Draft> {
+    check_lots(offers.len())?;
     let Some(first) = largest_first(wallet, None).into_iter().next() else {
         bail!("The wallet holds no BCH to pay the premium with.");
     };
     let buyer = first.public_key.as_str();
-    let unlocking = terms.unlocking(None, 0, Some(&key_bytes(buyer)?))?;
     let mut draft = Draft::new(0);
-    draft.spend(
-        coin,
-        &terms.locking_bytecode(None)?,
-        unlocking,
-        SEQUENCE_FINAL,
-    )?;
+    for OptionCoin { terms, coin } in offers {
+        terms.check_collateral(&coin.assets)?;
+        let offer = terms.locking_bytecode(None)?;
+        let unlocking = terms.unlocking(None, 0, Some(&key_bytes(buyer)?))?;
+        draft.spend(coin, &offer, unlocking, SEQUENCE_FINAL)?;
+        draft.pay(&coin.assets, &terms.locking_bytecode(Some(buyer))?)?;
+        let premium = Assets {
+            satoshis: terms.premium_satoshis,
+            token: None,
+        };
+        draft.pay(&premium, &terms.writer_locking_bytecode()?)?;
+    }
     draft.spend_wallet_coin(first)?;
-    draft.pay(&coin.assets, &terms.locking_bytecode(Some(buyer))?)?;
-    let premium = TxOutput::new(terms.premium_satoshis, terms.writer_locking_bytecode()?)?;
-    draft.unsigned.transaction.outputs.push(premium);
-    draft.complete(wallet, &locking_bytecode_of_key(buyer)?)
+    let mut draft = draft.complete(wallet, &locking_bytecode_of_key(buyer)?)?;
+    draft.move_to_end(offers.len());
+    Ok(draft)
 }
 
-/// Delivers the strike to the writer. The collateral, and what the wallet's
-/// coins hold beyond the strike, goes to the holder's address.
+/// Delivers the strike of each of `options` to its writer. The collateral, and
+/// what the wallet's coins hold beyond the strikes, goes to the holder's address.
 pub fn build_exercise(
-    terms: &OptionTerms,
+    options: &[OptionCoin],
     holder: &str,
-    coin: &Holding,
     wallet: &[WalletCoin],
 ) -> Result<Draft> {
-    let unlocking = terms.unlocking(Some(holder), 2, Some(&SIGNATURE_PLACEHOLDER))?;
-    let option = terms.locking_bytecode(Some(holder))?;
+    check_lots(options.len())?;
+    let home = locking_bytecode_of_key(holder)?;
     let mut draft = Draft::new(0);
-    draft.signers.push((0, holder.to_string()));
-    draft.call = Some(SignedCall {
-        contract: CONTRACT_NAME,
+    draft.call = Some(ContractCall {
+        contract_name: CONTRACT_NAME,
         function: "exercise",
-        signature: "holderSignature",
+        signature_arguments: &["holderSignature"],
     });
-    draft.spend(coin, &option, unlocking, SEQUENCE_FINAL)?;
-    draft.pay(&terms.strike, &terms.writer_locking_bytecode()?)?;
-    draft.complete(wallet, &locking_bytecode_of_key(holder)?)
+    for (index, OptionCoin { terms, coin }) in options.iter().enumerate() {
+        if index > 0 {
+            // Every other output is free. It takes the collateral of the option before.
+            draft.pay(&options[index - 1].coin.assets, &home)?;
+        }
+        let option = terms.locking_bytecode(Some(holder))?;
+        let unlocking = terms.unlocking(Some(holder), 2, Some(&SIGNATURE_PLACEHOLDER))?;
+        draft.signers.push((index, holder.to_string()));
+        draft.spend(coin, &option, unlocking, SEQUENCE_FINAL)?;
+        draft.pay(&terms.strike, &terms.writer_locking_bytecode()?)?;
+    }
+    draft.complete(wallet, &home)
 }
 
-/// Takes an unsold offer back. The writer signs.
-pub fn build_cancel(terms: &OptionTerms, coin: &Holding) -> Result<Draft> {
-    let unlocking = terms.unlocking(None, 1, Some(&SIGNATURE_PLACEHOLDER))?;
+/// Takes unsold offers back that hold the same kind of coin. The writer signs.
+pub fn build_cancel(terms: &OptionTerms, coins: &[Holding]) -> Result<Draft> {
+    check_lots(coins.len())?;
+    let offer = terms.locking_bytecode(None)?;
     let mut draft = Draft::new(0);
-    draft.signers.push((0, terms.writer_pubkey.clone()));
-    draft.call = Some(SignedCall {
-        contract: CONTRACT_NAME,
+    draft.call = Some(ContractCall {
+        contract_name: CONTRACT_NAME,
         function: "cancel",
-        signature: "writerSignature",
+        signature_arguments: &["writerSignature"],
     });
-    draft.spend(
-        coin,
-        &terms.locking_bytecode(None)?,
-        unlocking,
-        SEQUENCE_FINAL,
-    )?;
-    send_home(terms, coin, draft)
+    for (index, coin) in coins.iter().enumerate() {
+        let unlocking = terms.unlocking(None, 1, Some(&SIGNATURE_PLACEHOLDER))?;
+        draft.signers.push((index, terms.writer_pubkey.clone()));
+        draft.spend(coin, &offer, unlocking, SEQUENCE_FINAL)?;
+    }
+    send_home(terms, draft)
 }
 
 /// Sends the collateral of an unsold offer or an unused option home after its
 /// end. Anyone may do it, and nobody signs.
 pub fn build_reclaim(terms: &OptionTerms, holder: Option<&str>, coin: &Holding) -> Result<Draft> {
-    let end = holder.map_or(terms.offer_end, |_| terms.expiry);
+    let option = terms.locking_bytecode(holder)?;
     let unlocking = terms.unlocking(holder, 3, None)?;
-    let mut draft = Draft::new(end as u32);
-    draft.spend(
-        coin,
-        &terms.locking_bytecode(holder)?,
-        unlocking,
-        SEQUENCE_LOCKTIME,
-    )?;
-    send_home(terms, coin, draft)
+    let mut draft = Draft::new(terms.home_time(holder.is_some()) as u32);
+    draft.spend(coin, &option, unlocking, SEQUENCE_LOCKTIME)?;
+    send_home(terms, draft)
 }
 
-/// Everything in `coin` goes to the writer, less the miner fee.
-fn send_home(terms: &OptionTerms, coin: &Holding, mut draft: Draft) -> Result<Draft> {
-    draft.pay(&coin.assets, &terms.writer_locking_bytecode()?)?;
-    let fee = draft.signed_size();
-    let value = i128::from(coin.assets.satoshis) - fee;
-    let least = match coin.assets.token {
-        Some(_) => i128::from(TOKEN_OUTPUT_SATOSHIS),
-        None => CHANGE_DUST,
+/// Settles an option after its end, as of `time`: the strike comes from the
+/// wallet, the holder gets `payout` of what the option holds, and the wallet's
+/// key `keeper` the rest. Nobody but the wallet signs. `payout` counts tokens for
+/// a put and satoshis for a call, and is at least [`OptionTerms::holder_share`].
+pub fn build_settle(
+    terms: &OptionTerms,
+    holder: &str,
+    coin: &Holding,
+    payout: i64,
+    time: i64,
+    wallet: &[WalletCoin],
+    keeper: &str,
+) -> Result<Draft> {
+    let mut share = terms.holder_share(&coin.assets, time)?;
+    let most = coin.assets.amount();
+    check_range("What the holder gets", payout, share.amount(), most)?;
+    match &mut share.token {
+        Some(token) => token.amount = payout,
+        None => share.satoshis = payout,
+    }
+    let option = terms.locking_bytecode(Some(holder))?;
+    let unlocking = terms.unlocking(Some(holder), 4, None)?;
+    let mut draft = Draft::new(time as u32);
+    draft.spend(coin, &option, unlocking, SEQUENCE_LOCKTIME)?;
+    draft.pay(&terms.strike, &terms.writer_locking_bytecode()?)?;
+    draft.pay(&share, &locking_bytecode_of_key(holder)?)?;
+    draft.complete(wallet, &locking_bytecode_of_key(keeper)?)
+}
+
+/// Everything the inputs hold goes to the writer in one output, less the miner fee.
+fn send_home(terms: &OptionTerms, mut draft: Draft) -> Result<Draft> {
+    let (satoshis, tokens) = draft.left_over()?;
+    let mut tokens = tokens.into_iter();
+    let token = tokens.next().map(|(category, amount)| TokenAmount {
+        category,
+        amount: i64::try_from(amount).unwrap_or_default(),
+    });
+    if tokens.next().is_some() {
+        bail!("Offers of different tokens are taken back one after the other.");
+    }
+    let mut held = Assets {
+        satoshis: i64::try_from(satoshis).unwrap_or_default(),
+        token,
     };
-    if value < least {
+    let least = least_satoshis(&held);
+    draft.pay(&held, &terms.writer_locking_bytecode()?)?;
+    held.satoshis -= draft.signed_size() as i64;
+    if held.satoshis < least {
         bail!("The coin holds too little to send home.");
     }
-    draft.unsigned.transaction.outputs[0].value = value as u64;
+    draft.unsigned.transaction.outputs[0].value = held.satoshis as u64;
     Ok(draft)
 }
 
@@ -438,6 +546,30 @@ mod tests {
             public_key: key(owner).public_key_hex(),
             coin: holding(n, assets),
         }
+    }
+
+    /// The coin of an offer or an option of `terms`.
+    fn option(n: u8, (terms, collateral): (OptionTerms, Assets)) -> OptionCoin {
+        let coin = holding(n, collateral);
+        OptionCoin { terms, coin }
+    }
+
+    /// Dollars on a coin of their own.
+    fn tokens(amount: i64) -> Assets {
+        Assets {
+            satoshis: TOKEN_OUTPUT_SATOSHIS,
+            token: Some(dollars(amount)),
+        }
+    }
+
+    /// Where the outputs of a draft go, and what they hold.
+    fn outputs(draft: &Draft) -> Vec<(Vec<u8>, Assets)> {
+        let outputs = draft.unsigned.transaction.outputs.iter();
+        let held = |output: &TxOutput| {
+            let (assets, script) = output.contents().unwrap();
+            (script.to_vec(), assets)
+        };
+        outputs.map(held).collect()
     }
 
     /// What a draft moves to `locking`: satoshis and tokens.
@@ -688,35 +820,86 @@ mod tests {
     #[test]
     fn the_buyer_pays_the_premium_and_becomes_the_holder() {
         for (terms, collateral) in [call(), put()] {
-            let offer = holding(9, collateral.clone());
+            let offer = [option(9, (terms.clone(), collateral.clone()))];
             let wallet = [coin(3, 1, sats(100_000)), coin(4, 2, sats(120_000))];
-            let draft = build_take(&terms, &offer, &wallet).unwrap();
+            let draft = build_take(&offer, &wallet).unwrap();
             check_balance(&draft);
             let buyer = key(4).public_key_hex();
+            // The coin that names the holder comes last.
             assert_eq!(
                 draft.signers,
-                [(1, buyer.clone()), (2, key(3).public_key_hex())]
+                [(2, buyer.clone()), (1, key(3).public_key_hex())]
             );
-            let transaction = &draft.unsigned.transaction;
-            let option =
-                TxOutput::holding(&collateral, &terms.locking_bytecode(Some(&buyer)).unwrap());
-            assert_eq!(transaction.outputs[0], option.unwrap());
-            assert_eq!(transaction.outputs[1].value, 150_000);
-            assert_eq!(
-                transaction.outputs[1].locking_field,
-                key(2).p2pkh_locking_bytecode()
-            );
-            assert!(paid_to(&draft, &key(4).p2pkh_locking_bytecode()).0 > 60_000);
-            let spend = decode_spend(&transaction.inputs[0].unlocking_bytecode);
+            let home = key(4).p2pkh_locking_bytecode();
+            assert_eq!(draft.unsigned.sources[2].locking_field, home);
+            let bought = terms.locking_bytecode(Some(&buyer)).unwrap();
+            let outputs = outputs(&draft);
+            assert_eq!(outputs[0], (bought, collateral));
+            let writer = key(2).p2pkh_locking_bytecode();
+            assert_eq!(outputs[1], (writer, sats(150_000)));
+            assert!(paid_to(&draft, &home).0 > 60_000);
+            let spend = decode_spend(&draft.unsigned.transaction.inputs[0].unlocking_bytecode);
             assert_eq!(
                 spend,
                 Ok(OptionSpend::Take {
                     buyer_pubkey: buyer
                 })
             );
-            assert!(build_take(&terms, &offer, &wallet[..1]).is_err());
-            assert!(build_take(&terms, &offer, &[]).is_err());
+            assert!(build_take(&offer, &wallet[..1]).is_err());
+            assert!(build_take(&offer, &[]).is_err());
         }
+    }
+
+    #[test]
+    fn one_purchase_takes_offers_of_every_kind_and_writer() {
+        let mut other = call();
+        other.0.writer_pubkey = key(6).public_key_hex();
+        other.0.premium_satoshis = 70_000;
+        let offers = [option(7, call()), option(8, put()), option(9, other)];
+        let wallet = [coin(4, 1, sats(300_000)), coin(3, 2, sats(100_000))];
+        let draft = build_take(&offers, &wallet).unwrap();
+        check_balance(&draft);
+        let buyer = key(4).public_key_hex();
+        assert_eq!(
+            draft.signers,
+            [(4, buyer.clone()), (3, key(3).public_key_hex())]
+        );
+        let spent = draft.unsigned.transaction.inputs.iter();
+        let spent: Vec<_> = spent.map(|input| input.prev_vout).collect();
+        assert_eq!(spent, [7, 8, 9, 2, 1]);
+        for (index, OptionCoin { terms, coin }) in offers.iter().enumerate() {
+            let bought = terms.locking_bytecode(Some(&buyer)).unwrap();
+            let premium = sats(terms.premium_satoshis);
+            let writer = terms.writer_locking_bytecode().unwrap();
+            let owed = [(bought, coin.assets.clone()), (writer, premium)];
+            assert_eq!(outputs(&draft)[2 * index..][..2], owed);
+        }
+    }
+
+    #[test]
+    fn one_transaction_spends_twenty_options_at_most() {
+        let mut lot = call();
+        lot.0.premium_satoshis = 1_000;
+        lot.1 = sats(10_000);
+        let holder = key(3).public_key_hex();
+        let lots: Vec<_> = (1..=21).map(|n| option(n, lot.clone())).collect();
+        let coins: Vec<_> = lots.iter().map(|lot| lot.coin.clone()).collect();
+        let wallet = [
+            coin(3, 30, sats(1_000_000)),
+            coin(3, 31, tokens(21 * 60_000)),
+        ];
+        let is_built = |count: usize| {
+            let drafts = [
+                build_take(&lots[..count], &wallet),
+                build_exercise(&lots[..count], &holder, &wallet),
+                build_cancel(&lot.0, &coins[..count]),
+            ];
+            drafts.map(|draft| draft.is_ok())
+        };
+        assert_eq!(is_built(0), [false; 3]);
+        assert_eq!(is_built(1), [true; 3]);
+        assert_eq!(is_built(20), [true; 3]);
+        assert_eq!(is_built(21), [false; 3]);
     }
 
     #[test]
@@ -728,14 +911,9 @@ mod tests {
         );
 
         // A call: the collateral pays the miner fee, so tokens are all the holder needs.
-        let (terms, collateral) = call();
-        let option = holding(9, collateral);
-        let tokens = |amount| Assets {
-            satoshis: 1_000,
-            token: Some(dollars(amount)),
-        };
+        let options = [option(9, call())];
         let wallet = [coin(4, 1, tokens(60_500))];
-        let draft = build_exercise(&terms, &holder, &option, &wallet).unwrap();
+        let draft = build_exercise(&options, &holder, &wallet).unwrap();
         check_balance(&draft);
         assert_eq!(
             draft.signers,
@@ -745,13 +923,12 @@ mod tests {
         let (satoshis, rest) = paid_to(&draft, &home);
         assert_eq!(rest, 500);
         assert!(satoshis > 99_998_000);
-        assert!(build_exercise(&terms, &holder, &option, &[coin(4, 1, tokens(59_999))]).is_err());
+        assert!(build_exercise(&options, &holder, &[coin(4, 1, tokens(59_999))]).is_err());
 
         // A put: the holder brings BCH and gets the tokens.
-        let (terms, collateral) = put();
-        let option = holding(9, collateral);
+        let options = [option(9, put())];
         let wallet = [coin(4, 1, sats(100_100_000))];
-        let draft = build_exercise(&terms, &holder, &option, &wallet).unwrap();
+        let draft = build_exercise(&options, &holder, &wallet).unwrap();
         check_balance(&draft);
         assert_eq!(paid_to(&draft, &writer), (100_000_000, 0));
         assert_eq!(paid_to(&draft, &home).1, 40_000);
@@ -763,13 +940,120 @@ mod tests {
     }
 
     #[test]
+    fn several_options_are_used_at_once() {
+        let holder = key(3).public_key_hex();
+        let (home, writer) = (
+            key(3).p2pkh_locking_bytecode(),
+            key(2).p2pkh_locking_bytecode(),
+        );
+        let options = [option(7, put()), option(8, call()), option(9, call())];
+        let wallet = [coin(4, 1, tokens(130_000)), coin(4, 2, sats(100_100_000))];
+        let draft = build_exercise(&options, &holder, &wallet).unwrap();
+        check_balance(&draft);
+        let signers: Vec<_> = draft.signers.iter().map(|(index, _)| *index).collect();
+        assert_eq!(signers, [0, 1, 2, 3, 4]);
+        // The strike of input i has its place in output 2i.
+        let outputs = outputs(&draft);
+        for (index, option) in options.iter().enumerate() {
+            let strike = option.terms.strike.clone();
+            assert_eq!(outputs[2 * index], (writer.clone(), strike));
+        }
+        assert_eq!(outputs[1], (home.clone(), put().1));
+        assert_eq!(outputs[3], (home.clone(), call().1));
+        let (satoshis, rest) = paid_to(&draft, &home);
+        assert_eq!(rest, 40_000 + 130_000 - 2 * 60_000);
+        assert!(satoshis > 200_000_000);
+    }
+
+    #[test]
+    fn the_share_of_the_holder_falls_with_the_square_of_the_time_left() {
+        for (terms, collateral) in [call(), put()] {
+            let share = |seconds| terms.holder_share(&collateral, terms.expiry + seconds);
+            assert_eq!(share(0), Ok(collateral.clone()));
+            let whole = collateral.amount();
+            assert_eq!(share(SETTLE_SECONDS / 2).unwrap().amount(), whole / 4);
+            let late = share(SETTLE_SECONDS * 9 / 10).unwrap();
+            assert_eq!(late.amount(), whole / 100);
+            // Never less than nodes relay, and at least one token.
+            let least = match collateral.token {
+                Some(_) => tokens(1),
+                None => sats(546),
+            };
+            assert_eq!(share(SETTLE_SECONDS - 1), Ok(least));
+            for outside in [-1, SETTLE_SECONDS] {
+                let error = share(outside).unwrap_err().to_string();
+                assert!(error.contains("time of a settlement"), "{error}");
+            }
+        }
+        // Rounded up, which is what the script comes to by multiplying.
+        let (terms, _) = put();
+        let half = terms.expiry + SETTLE_SECONDS / 2;
+        for (held, share) in [(40_000, 10_000), (40_001, 10_001), (40_004, 10_001)] {
+            assert_eq!(terms.holder_share(&tokens(held), half), Ok(tokens(share)));
+        }
+        // The largest amount there is.
+        let share = terms.holder_share(&tokens(i64::MAX), terms.expiry);
+        assert_eq!(share, Ok(tokens(i64::MAX)));
+    }
+
+    #[test]
+    fn whoever_settles_an_option_pays_the_writer_and_the_holder() {
+        let (writer, home) = (
+            key(2).p2pkh_locking_bytecode(),
+            key(3).p2pkh_locking_bytecode(),
+        );
+        let (holder, keeper) = (key(3).public_key_hex(), key(4).public_key_hex());
+        for (terms, collateral) in [call(), put()] {
+            let half = terms.expiry + SETTLE_SECONDS / 2;
+            let held = holding(9, collateral.clone());
+            let wallet = [coin(4, 1, tokens(60_000)), coin(4, 2, sats(100_100_000))];
+            let settle = |payout, time| {
+                let wallet = &wallet;
+                build_settle(&terms, &holder, &held, payout, time, wallet, &keeper)
+            };
+            let whole = collateral.amount();
+            let share = whole / 4;
+            for payout in [share, share + 1, whole] {
+                let draft = settle(payout, half).unwrap();
+                check_balance(&draft);
+                let transaction = &draft.unsigned.transaction;
+                assert_eq!(i64::from(transaction.locktime), half);
+                assert_eq!(transaction.inputs[0].sequence, SEQUENCE_LOCKTIME);
+                let spend = decode_spend(&transaction.inputs[0].unlocking_bytecode);
+                assert_eq!(spend, Ok(OptionSpend::Settle));
+                assert!(draft.signers.iter().all(|(index, _)| *index > 0));
+                let outputs = outputs(&draft);
+                assert_eq!(outputs[0], (writer.clone(), terms.strike.clone()));
+                assert_eq!((&outputs[1].0, outputs[1].1.amount()), (&home, payout));
+                // What is left of the collateral is the keeper's.
+                let rest = paid_to(&draft, &key(4).p2pkh_locking_bytecode());
+                match terms.kind() {
+                    OptionKind::Call => {
+                        let gained = rest.0 - (whole - payout);
+                        assert!((-5_000..=100_100_000).contains(&gained), "{gained}");
+                    }
+                    OptionKind::Put => assert_eq!(rest.1, whole - payout),
+                }
+            }
+            for wrong in [share - 1, whole + 1] {
+                let error = settle(wrong, half).unwrap_err().to_string();
+                assert!(error.contains("What the holder gets"), "{error}");
+            }
+            assert!(settle(whole, terms.expiry).is_ok());
+            assert!(settle(whole, terms.expiry - 1).is_err());
+            assert!(settle(whole, terms.expiry + SETTLE_SECONDS - 1).is_ok());
+            assert!(settle(whole, terms.expiry + SETTLE_SECONDS).is_err());
+        }
+    }
+
+    #[test]
     fn what_is_not_sold_or_not_used_goes_home() {
         let writer = key(2).p2pkh_locking_bytecode();
         let holder = key(3).public_key_hex();
         for (terms, collateral) in [call(), put()] {
             let tokens = collateral.token.as_ref().map_or(0, |token| token.amount);
             let coin = holding(9, collateral.clone());
-            let cancel = build_cancel(&terms, &coin).unwrap();
+            let cancel = build_cancel(&terms, std::slice::from_ref(&coin)).unwrap();
             let unsold = build_reclaim(&terms, None, &coin).unwrap();
             let unused = build_reclaim(&terms, Some(&holder), &coin).unwrap();
             assert_eq!(cancel.signers, [(0, terms.writer_pubkey.clone())]);
@@ -789,16 +1073,64 @@ mod tests {
                 let unlocking = &transaction.inputs[0].unlocking_bytecode;
                 assert_eq!(decode_spend(unlocking), Ok(spend));
             }
-            for (draft, end) in [(unsold, terms.offer_end), (unused, terms.expiry)] {
+            let ends = [
+                (unsold, terms.offer_end),
+                (unused, terms.expiry + SETTLE_SECONDS),
+            ];
+            for (draft, end) in ends {
                 assert!(draft.signers.is_empty());
                 let transaction = &draft.unsigned.transaction;
                 assert_eq!(i64::from(transaction.locktime), end);
                 assert_ne!(transaction.inputs[0].sequence, SEQUENCE_FINAL);
             }
         }
-        assert!(decode_spend(&[]).is_err());
-        assert!(decode_spend(&[0x54, 0x51]).is_err());
-        assert!(decode_spend(&[0x51, 0x76]).is_err());
+    }
+
+    #[test]
+    fn only_inputs_of_the_option_script_are_its_spends() {
+        let (terms, _) = call();
+        let known = terms.unlocking(None, 3, None).unwrap();
+        assert_eq!(decode_spend(&known), Ok(OptionSpend::Reclaim));
+        for wrong in [
+            terms.unlocking(None, 5, None).unwrap(),
+            terms.unlocking(None, 3, Some(&[7])).unwrap(),
+            terms.unlocking(None, 0, None).unwrap(),
+            // Another script, a signature with its key, and nothing at all.
+            vec![0x53, 0x51],
+            [vec![65; 66], vec![33; 34]].concat(),
+            Vec::new(),
+        ] {
+            assert!(decode_spend(&wrong).is_err());
+        }
+    }
+
+    #[test]
+    fn several_offers_come_back_in_one_coin() {
+        let writer = key(2).p2pkh_locking_bytecode();
+        for (terms, collateral) in [call(), put()] {
+            let coins = [7, 8, 9].map(|n| holding(n, collateral.clone()));
+            let draft = build_cancel(&terms, &coins).unwrap();
+            check_balance(&draft);
+            assert_eq!(draft.unsigned.transaction.outputs.len(), 1);
+            let signers = [0, 1, 2].map(|index| (index, terms.writer_pubkey.clone()));
+            assert_eq!(draft.signers, signers);
+            let fee = draft.unsigned.miner_fee() as i64;
+            let tokens = collateral.token.as_ref().map_or(0, |token| token.amount);
+            let all = (3 * collateral.satoshis - fee, 3 * tokens);
+            assert_eq!(paid_to(&draft, &writer), all);
+        }
+        // Coins that do not fit in one output: two tokens, or too many of one.
+        let (terms, _) = put();
+        let other = TokenAmount {
+            category: FAR.into(),
+            amount: 1,
+        };
+        for token in [other, dollars(i64::MAX)] {
+            let mut second = holding(9, tokens(1));
+            second.assets.token = Some(token);
+            let coins = [holding(8, tokens(1)), second];
+            assert!(build_cancel(&terms, &coins).is_err());
+        }
     }
 
     #[test]
@@ -822,7 +1154,7 @@ mod tests {
         };
         let draft = build_reclaim(&largest, Some(&holder), &holding(9, held)).unwrap();
         let fee = draft.unsigned.miner_fee();
-        assert_eq!(fee, 497);
+        assert_eq!(fee, 653);
         assert!(fee <= MAX_RECLAIM_FEE.into());
     }
 
@@ -840,7 +1172,7 @@ mod tests {
             let build = |satoshis| {
                 let coin = holding_sats(satoshis);
                 [
-                    build_cancel(&terms, &coin),
+                    build_cancel(&terms, std::slice::from_ref(&coin)),
                     build_reclaim(&terms, None, &coin),
                 ]
             };
@@ -858,44 +1190,40 @@ mod tests {
     #[test]
     fn a_wallet_is_told_about_tokens_and_the_contract() {
         let (terms, collateral) = put();
-        let coin = holding(0xab, collateral);
-        let request = build_cancel(&terms, &coin)
-            .unwrap()
-            .request("Take it back")
-            .unwrap();
-        let request: serde_json::Value = serde_json::from_str(&request).unwrap();
-        let source = &request["sourceOutputs"][0];
-        let category = format!("<Uint8Array: 0x{}>", dollars(1).category);
-        assert_eq!(source["token"]["category"], category);
-        assert_eq!(source["token"]["amount"], "<bigint: 40000n>");
-        assert_eq!(
-            source["outpointTransactionHash"],
-            format!("<Uint8Array: 0x{FAR}>")
-        );
+        let coins = [0xab, 0xcd].map(|n| holding(n, collateral.clone()));
+        let ask = |draft: Result<Draft>| -> serde_json::Value {
+            let request = draft.unwrap().request("What for").unwrap();
+            serde_json::from_str(&request).unwrap()
+        };
+        let request = ask(build_cancel(&terms, &coins));
+        assert_eq!(request["userPrompt"], "What for");
         let locking = hex::encode(terms.locking_bytecode(None).unwrap());
-        assert_eq!(
-            source["lockingBytecode"],
-            format!("<Uint8Array: 0x{locking}>")
-        );
-        let contract = &source["contract"];
-        assert_eq!(contract["artifact"]["contractName"], "OptnOption");
-        assert_eq!(contract["abiFunction"]["name"], "cancel");
-        assert_eq!(
-            contract["abiFunction"]["inputs"][0]["name"],
-            "writerSignature"
-        );
         let script = hex::encode(terms.redeem_script(None).unwrap());
-        assert_eq!(
-            contract["redeemScript"],
-            format!("<Uint8Array: 0x{script}>")
-        );
+        let bytes = |hex: &str| format!("<Uint8Array: 0x{hex}>");
+        for (index, coin) in coins.iter().enumerate() {
+            let source = &request["sourceOutputs"][index];
+            assert_eq!(source["outpointTransactionHash"], bytes(&coin.txid));
+            assert_eq!(source["token"]["category"], bytes(&dollars(1).category));
+            assert_eq!(source["token"]["amount"], "<bigint: 40000n>");
+            assert_eq!(source["lockingBytecode"], bytes(&locking));
+            let contract = &source["contract"];
+            assert_eq!(contract["artifact"]["contractName"], "OptnOption");
+            let function = &contract["abiFunction"];
+            assert_eq!(function["name"], "cancel");
+            assert_eq!(function["inputs"][0]["name"], "writerSignature");
+            assert_eq!(contract["redeemScript"], bytes(&script));
+        }
 
-        let wallet = [self::coin(3, 1, sats(500_000))];
-        let request = build_take(&terms, &coin, &wallet)
-            .unwrap()
-            .request("Buy")
-            .unwrap();
-        let request: serde_json::Value = serde_json::from_str(&request).unwrap();
+        // The wallet's own coins next to it are no part of the contract.
+        let options = [option(9, put())];
+        let holder = key(3).public_key_hex();
+        let wallet = [coin(3, 1, sats(100_500_000))];
+        let request = ask(build_exercise(&options, &holder, &wallet));
+        let sources = &request["sourceOutputs"];
+        assert_eq!(sources[0]["contract"]["abiFunction"]["name"], "exercise");
+        assert_eq!(sources[1].get("contract"), None);
+        // Nothing of the contract is signed to buy an option.
+        let request = ask(build_take(&options, &wallet));
         assert_eq!(request["sourceOutputs"][0].get("contract"), None);
         assert_eq!(request["sourceOutputs"][1].get("token"), None);
     }

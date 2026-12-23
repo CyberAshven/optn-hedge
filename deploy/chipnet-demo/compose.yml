@@ -81,6 +81,8 @@ services:
       MM_SERIES: "${MM_SERIES:-USD-HEDGE-1D,USD-LONG_2X-1D,USD-HEDGE-7D,USD-SHORT_2X-1D}"
       MM_LOTS: "${MM_LOTS:-1}"
       MM_HALF_SPREAD_BPS: "${MM_HALF_SPREAD_BPS:-25}"
+      # Test dollars are free, so this is what strangers can take from the bot in a day.
+      MM_SETTLE_DAILY_SATS: "${MM_SETTLE_DAILY_SATS:-30000000}"
     secrets:
       - mm_wallet
     networks:

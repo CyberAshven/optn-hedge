@@ -3,16 +3,22 @@
 use super::*;
 use crate::config::Config;
 use crate::http::Http;
+use crate::records::{OptionRecord, OptionStatus};
 use crate::store::Store;
 use crate::testing::{
-    dollars, funding_of, option_collateral, payment_of, TempDir, Trader, World, COIN, SERIES, WEEK,
+    dollars, funding_of, option_coins, option_collateral, payment_of, TempDir, Trader, World, COIN,
+    SERIES, WEEK,
 };
+use optn_core::address::Network;
 use optn_core::draft::{Holding, WalletCoin};
-use optn_core::option::{build_exercise, OptionKind};
-use optn_core::tokens::{build_claim, faucet_locking_bytecode};
+use optn_core::option::{build_exercise, OptionKind, SETTLE_SECONDS};
+use optn_core::tokens::{build_claim, faucet_locking_bytecode, TEST_DOLLARS_PER_CLAIM};
 use optn_core::tx::TxOutput;
 use optn_match::cancel_signing_digest;
+use optn_mm::http::Endpoint;
+use optn_mm::{Bot, Config as BotConfig};
 use std::collections::HashMap;
+use std::sync::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -225,6 +231,7 @@ async fn without_the_chain_the_routes_that_need_it_say_so() {
         "/onchain-offers/x",
         "/options",
         "/options/x",
+        "/chain/tip",
     ] {
         let answer = api.get(&format!("/api/v1{path}")).await;
         assert_eq!(answer.status, 503, "{path}");
@@ -533,9 +540,9 @@ async fn an_option_is_offered_bought_and_used() {
         assert_eq!(event, json!({"type": "option_updated", "option": expected}));
     }
 
-    let record = |answer: &Answer| serde_json::from_value(answer.json()["option"].clone());
-    let submit = format!("{options}/{id}/submit");
-    let option = world.app.store.option(id).unwrap().option.clone();
+    let record = |answer: &Answer| serde_json::from_value(answer.json()["options"][0].clone());
+    let submit = format!("{options}/submit");
+    let option = [world.app.store.option(id).unwrap().option.clone()];
     let signed = json!({"signedTransactionHex": world.sign_option_take(holder, &option)});
     let bought = api.post(&submit, signed.clone()).await;
     assert_eq!(bought.status, 200, "{}", bought.body);
@@ -552,18 +559,344 @@ async fn an_option_is_offered_bought_and_used() {
     assert_eq!(nobody["options"], json!([]));
     assert_eq!(api.get(&format!("{options}?status=none")).await.status, 400);
 
+    // Whoever settles options asks which ones have ended, by the clock of the network.
+    let ended = format!("{options}?status=bought&ended=true");
+    assert_eq!(api.get(&ended).await.json()["options"], json!([]));
+    let tip = world.chain.ledger().tip;
+    let clock = json!({"height": tip.height, "medianTimePast": tip.median_time_past});
+    assert_eq!(api.get("/api/v1/chain/tip").await.json(), clock);
+    world.chain.ledger().offline = true;
+    assert_eq!(api.get("/api/v1/chain/tip").await.status, 502);
+    world.chain.ledger().offline = false;
+    let before = world.now();
+    world.set_clock(terms.expiry * 1_000);
+    assert_eq!(api.get(&ended).await.json()["options"], json!([bought]));
+    world.set_clock(before);
+
     let wallet = coins_of(&api, holder).await;
     let key = holder.public_key();
-    let exercise = build_exercise(&bought.terms, &key, &bought.coin, &wallet).unwrap();
+    let exercise = build_exercise(&option_coins(&[bought]), &key, &wallet).unwrap();
     let signed = json!({"signedTransactionHex": holder.sign_draft(exercise)});
     let used = api.post(&submit, signed).await;
     assert_eq!(
-        used.json()["option"]["status"],
+        used.json()["options"][0]["status"],
         "exercised",
         "{}",
         used.body
     );
     assert_eq!(page.event().await["option"]["status"], "exercised");
+}
+
+/// The reference bot next to a server, with options of `kind` that end while one
+/// BCH costs `price`.
+struct Keeper {
+    world: World,
+    bot: Arc<Mutex<Bot>>,
+    /// The same key, to look at its coins.
+    owner: Trader,
+    options: Vec<OptionRecord>,
+    price: i64,
+}
+
+impl Keeper {
+    /// Two options, and a bot with these coins that settles without a limit.
+    async fn new(kind: OptionKind, price: i64, coins: &[i64], margin: Option<u32>) -> Keeper {
+        Keeper::with(kind, 2, price, coins, margin, i64::MAX).await
+    }
+
+    async fn with(
+        kind: OptionKind,
+        count: usize,
+        price: i64,
+        coins: &[i64],
+        margin: Option<u32>,
+        daily: i64,
+    ) -> Keeper {
+        let (world, api) = world(&[]).await;
+        let full = TxOutput::holding(&dollars(100_000_000), &faucet_locking_bytecode()).unwrap();
+        world.chain.add(payment_of(vec![full]));
+        let offered = world.offer_options(kind, count).await;
+        let signed = world.sign_option_take(&world.long, &offered);
+        let options = world.app.submit_option_spends(&signed).await.unwrap();
+        let owner = Trader::new(77);
+        for satoshis in coins {
+            world.fund(&owner, *satoshis);
+        }
+        let config = BotConfig {
+            series: vec![SERIES.into()],
+            lots: 1,
+            mid_bps: 0,
+            half_spread_bps: 25,
+            take_lots: 0,
+            max_fee_bps: 100,
+            settle_margin_bps: margin,
+            settle_daily_satoshis: daily,
+            network: Network::Chipnet,
+        };
+        let endpoint = Endpoint::parse(&format!("http://{}", api.0)).unwrap();
+        let bot = Bot::new(endpoint, Trader::new(77).key, config);
+        let bot = Arc::new(Mutex::new(bot));
+        Keeper {
+            world,
+            bot,
+            owner,
+            options,
+            price,
+        }
+    }
+
+    /// One more option of the same end, bought by the same holder.
+    async fn add(&mut self, kind: OptionKind, dollars_in_cents: i64) {
+        let world = &self.world;
+        let (mut terms, mut held) = (world.option_terms(kind), option_collateral(kind));
+        let sides = [&mut terms.strike, &mut held].into_iter();
+        for token in sides.filter_map(|side| side.token.as_mut()) {
+            token.amount = dollars_in_cents;
+        }
+        let offer = SubmitOfferRequest {
+            transaction_hex: Some(world.sign_options(&terms, &held, 1)),
+            txid: None,
+        };
+        let offered = world.app.submit_options(offer).await.unwrap();
+        let signed = world.sign_option_take(&world.long, &offered);
+        self.options
+            .extend(world.app.submit_option_spends(&signed).await.unwrap());
+    }
+
+    /// What the bot has, in satoshis.
+    fn wealth(&self) -> i64 {
+        let coins = self.world.chain.utxos(&self.owner.script()).unwrap();
+        let dollars: i64 = coins.iter().flat_map(|c| &c.token).map(|t| t.amount).sum();
+        coins.iter().map(|coin| coin.satoshis).sum::<i64>() + dollars * COIN / 2 / self.price
+    }
+
+    /// One round of the bot so many seconds after the end of the options.
+    async fn round(&self, seconds: i64) -> Vec<String> {
+        self.round_at(seconds, seconds).await
+    }
+
+    /// One round while the network's clock and the one of the bot differ.
+    async fn round_at(&self, network: i64, bot: i64) -> Vec<String> {
+        let end = self.options[0].terms.expiry;
+        self.world.chain.ledger().tip.median_time_past = end + network + 1;
+        let clock = end + bot;
+        self.world.price_at(clock, self.price);
+        let oracle = self.world.app.prices.catalog[0].clone();
+        let bot = self.bot.clone();
+        let round = move || bot.lock().unwrap().settle_options(&oracle, clock);
+        tokio::task::spawn_blocking(round).await.unwrap().unwrap()
+    }
+
+    /// How many of the options are settled.
+    fn settled(&self) -> usize {
+        self.payouts().iter().flatten().count()
+    }
+
+    fn now(&self) -> Vec<OptionRecord> {
+        let options = self.options.iter();
+        let now = options.map(|o| self.world.app.store.option(&o.id).unwrap().option.clone());
+        now.collect()
+    }
+
+    /// The tokens or the satoshis each holder got.
+    fn payouts(&self) -> Vec<Option<i64>> {
+        let payouts = self.now().into_iter().map(|option| option.payout);
+        payouts.map(|p| p.map(|assets| assets.amount())).collect()
+    }
+}
+
+/// Nobody has to do anything to be paid: that is what the bot is for.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_bot_pays_out_what_is_worth_something() {
+    for (kind, price, payout) in [
+        // One BCH for 400.00 when it costs 360.00: less 361.81, which is 0.5 % more and 2,000 sats.
+        (OptionKind::Put, 36_000, 3_819),
+        // 600.00 for one BCH when it costs 750.00: less 0.804 BCH and 2,000 sats.
+        (OptionKind::Call, 75_000, 19_598_000),
+    ] {
+        let keeper = Keeper::new(kind, price, &[90_000_000; 3], Some(50)).await;
+        // At first the share is all there is, and then still a quarter.
+        for seconds in [0, SETTLE_SECONDS / 2] {
+            assert_eq!(keeper.round(seconds).await, [""; 0]);
+        }
+        // Its largest coin stands behind a quote of its own.
+        let order = keeper.world.order(&keeper.owner, Side::Short, 10, 15);
+        let quoted = order.funding_outpoints[0].clone();
+        keeper.world.app.submit_order(order).await.unwrap();
+        let holder = &keeper.world.long;
+        let coins = keeper.world.chain.utxos(&holder.script()).unwrap().len();
+
+        let log = keeper.round(SETTLE_SECONDS * 7 / 10).await;
+        assert_eq!(log.len(), 2, "{log:?}");
+        assert!(
+            log.iter().all(|line| line.starts_with("settled ")),
+            "{log:?}"
+        );
+        assert!(keeper
+            .now()
+            .iter()
+            .all(|o| o.status == OptionStatus::Settled));
+        assert_eq!(keeper.payouts(), [Some(payout); 2]);
+        let paid = keeper.world.chain.utxos(&holder.script()).unwrap();
+        assert_eq!(paid.len(), coins + 2);
+        let own = keeper.world.chain.utxos(&keeper.owner.script()).unwrap();
+        assert!(own.iter().any(|coin| coin.outpoint() == quoted));
+        // What it has now: the rest of both puts, or what is left of one claim.
+        let dollars: i64 = own.iter().flat_map(|c| &c.token).map(|t| t.amount).sum();
+        let expected = match kind {
+            OptionKind::Put => 2 * (40_000 - payout),
+            OptionKind::Call => TEST_DOLLARS_PER_CLAIM - 2 * 60_000,
+        };
+        assert_eq!(dollars, expected);
+        assert_eq!(keeper.round(SETTLE_SECONDS * 7 / 10 + 60).await, [""; 0]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_bot_leaves_alone_what_does_not_pay() {
+    let late = SETTLE_SECONDS - 60;
+    // Worth nothing at the end.
+    let worthless = Keeper::new(OptionKind::Put, 40_000, &[COIN], Some(50)).await;
+    assert_eq!(worthless.round(late).await, [""; 0]);
+    // It was told to leave options alone.
+    let off = Keeper::new(OptionKind::Put, 36_000, &[COIN], None).await;
+    assert_eq!(off.round(late).await, [""; 0]);
+    // It has too little. It says so, and leaves them alone for ten minutes.
+    let poor = Keeper::new(OptionKind::Put, 36_000, &[50_000_000], Some(50)).await;
+    for (seconds, lines) in [(-601, 2), (-2, 0), (-1, 2)] {
+        let log = poor.round(late + seconds).await;
+        assert_eq!(log.len(), lines, "{log:?}");
+        let reason = "does not hold enough BCH";
+        assert!(log.iter().all(|line| line.contains(reason)), "{log:?}");
+    }
+    assert_eq!(poor.payouts(), [None; 2]);
+}
+
+/// Whoever locks free test dollars gets BCH for them from the bot. So there is a limit.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_bot_pays_no_more_bch_in_a_day_than_it_may() {
+    let coins = [4 * COIN];
+    let window = SETTLE_SECONDS * 7 / 10;
+    for (daily, settled) in [
+        (99_999_999, 0),
+        (100_000_000, 1),
+        (199_999_999, 1),
+        (200_000_000, 2),
+    ] {
+        let keeper = Keeper::with(OptionKind::Put, 3, 36_000, &coins, Some(50), daily).await;
+        let log = keeper.round(window).await;
+        assert_eq!(log.len(), 3, "{log:?}");
+        assert_eq!(keeper.settled(), settled, "{daily}: {log:?}");
+        let left = daily - settled as i64 * 100_000_000;
+        let refused = format!("{left} are left of the bot's daily limit");
+        let refusals = log.iter().filter(|line| line.contains(&refused)).count();
+        assert_eq!(refusals, 3 - settled, "{log:?}");
+        // The day is over 24 hours after a payment.
+        keeper.round_at(window, window + 86_399).await;
+        assert_eq!(keeper.settled(), settled);
+        keeper.round_at(window, window + 86_400 + 600).await;
+        assert_eq!(keeper.settled(), (2 * settled).min(3));
+    }
+    // Calls bring BCH in.
+    let calls = Keeper::with(OptionKind::Call, 3, 75_000, &coins, Some(50), 0).await;
+    calls.round(window).await;
+    assert_eq!(calls.settled(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_bot_settles_a_few_options_in_each_round() {
+    let window = SETTLE_SECONDS * 7 / 10;
+    let coins = [10 * COIN];
+    let keeper = Keeper::with(OptionKind::Put, 7, 36_000, &coins, Some(50), i64::MAX).await;
+    for (round, settled) in [(0, 5), (1, 7), (2, 7)] {
+        keeper.round(window + 30 * round).await;
+        assert_eq!(keeper.settled(), settled);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_bot_settles_what_is_worth_most_first() {
+    // The right to sell one BCH for 400.00 or 420.00, and to buy one for 330.00, at 360.00.
+    let mut keeper =
+        Keeper::with(OptionKind::Put, 1, 36_000, &[4 * COIN], Some(50), i64::MAX).await;
+    keeper.add(OptionKind::Call, 33_000).await;
+    keeper.add(OptionKind::Put, 42_000).await;
+    let log = keeper.round(SETTLE_SECONDS * 9 / 10).await;
+    assert_eq!(log.len(), 3, "{log:?}");
+    // About 5,819 and 3,819 cents, and 7.9 million sats, which are 2,836 cents.
+    for (line, option) in log.iter().zip([2, 0, 1]) {
+        let settled = format!("settled {}", keeper.options[option].id);
+        assert!(line.starts_with(&settled), "{log:?}");
+    }
+}
+
+/// The index of a real chain server is a moment behind the network. The bot knows what it has sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn old_lists_of_coins_do_not_stop_the_bot() {
+    let mut keeper =
+        Keeper::with(OptionKind::Put, 2, 36_000, &[4 * COIN], Some(50), i64::MAX).await;
+    keeper.add(OptionKind::Call, 33_000).await;
+    keeper.add(OptionKind::Call, 32_000).await;
+    keeper.world.chain.stop_index();
+    let log = keeper.round(SETTLE_SECONDS * 9 / 10).await;
+    assert_eq!(keeper.settled(), 4, "{log:?}");
+}
+
+/// Many small coins cost more than the bot reckons with. The holder pays for that, not the bot.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_bot_earns_its_margin_whatever_coins_it_has() {
+    // 0.5% of one BCH, and of 600.00 at 750.00.
+    for (kind, price, margin) in [
+        (OptionKind::Put, 36_000, 500_000),
+        (OptionKind::Call, 75_000, 400_000),
+    ] {
+        let mut payouts = Vec::new();
+        for parts in [1, 100] {
+            let coins = vec![2 * COIN / parts; parts as usize];
+            let keeper = Keeper::with(kind, 1, price, &coins, Some(50), i64::MAX).await;
+            for _ in 0..parts {
+                keeper.world.fund_dollars(&keeper.owner, 80_000 / parts);
+            }
+            let before = keeper.wealth();
+            let log = keeper.round(SETTLE_SECONDS * 7 / 10).await;
+            let earned = keeper.wealth() - before;
+            // At most the costs it reckons with and one cent more.
+            assert!(
+                (margin..margin + 5_000).contains(&earned),
+                "{earned}: {log:?}"
+            );
+            payouts.extend(keeper.payouts());
+        }
+        assert!(
+            payouts[1] < payouts[0] && payouts[1] > Some(0),
+            "{payouts:?}"
+        );
+    }
+}
+
+/// A coin that a matched hedge waits for is not free, even before the bot has committed it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_bot_keeps_the_coins_of_matched_orders() {
+    let window = SETTLE_SECONDS * 7 / 10;
+    for is_matched in [false, true] {
+        let keeper = Keeper::new(OptionKind::Put, 36_000, &[], Some(50)).await;
+        let world = &keeper.world;
+        let order = world.order(&keeper.owner, Side::Short, 10, 15);
+        let promised = order.funding_outpoints[0].clone();
+        if is_matched {
+            world.app.submit_order(order).await.unwrap();
+            world.place(Side::Long, 10, 15).await;
+            world.next_price(36_000);
+            let batch = world.app.run_batch(SERIES).await.unwrap().unwrap();
+            assert_eq!(batch.result.matched_lots, 10);
+        }
+        let log = keeper.round(window).await;
+        assert_eq!(log.len(), 2, "{log:?}");
+        let own = world.chain.utxos(&keeper.owner.script()).unwrap();
+        let is_there = own.iter().any(|coin| coin.outpoint() == promised);
+        assert_eq!(is_there, is_matched, "{log:?}");
+        assert_eq!(keeper.settled() > 0, !is_matched, "{log:?}");
+    }
 }
 
 #[tokio::test]

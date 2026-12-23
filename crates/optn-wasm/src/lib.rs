@@ -5,7 +5,8 @@
 use optn_core::address::{locking_bytecode_to_address, Network};
 use optn_core::draft::{Draft, Holding, WalletCoin};
 use optn_core::option::{
-    build_cancel, build_exercise, build_offers, build_reclaim, build_take, OptionTerms,
+    build_cancel, build_exercise, build_offers, build_reclaim, build_settle, build_take,
+    OptionCoin, OptionTerms,
 };
 use optn_core::tokens::{
     build_claim, dollar_tokens, faucet_locking_bytecode, TEST_DOLLARS_PER_CLAIM,
@@ -41,22 +42,37 @@ enum Request {
         wallet: Vec<WalletCoin>,
         prompt: String,
     },
-    TakeOption {
-        terms: OptionTerms,
-        coin: Holding,
+    TakeOptions {
+        offers: Vec<OptionCoin>,
         wallet: Vec<WalletCoin>,
         prompt: String,
     },
-    ExerciseOption {
+    ExerciseOptions {
+        options: Vec<OptionCoin>,
+        holder: String,
+        wallet: Vec<WalletCoin>,
+        prompt: String,
+    },
+    CancelOptions {
+        terms: OptionTerms,
+        coins: Vec<Holding>,
+        prompt: String,
+    },
+    /// The least the holder gets from a settlement at `time`.
+    HolderShare {
+        terms: OptionTerms,
+        collateral: Assets,
+        time: i64,
+    },
+    SettleOption {
         terms: OptionTerms,
         holder: String,
         coin: Holding,
+        #[serde(with = "optn_core::number::text")]
+        payout: i64,
+        time: i64,
         wallet: Vec<WalletCoin>,
-        prompt: String,
-    },
-    CancelOption {
-        terms: OptionTerms,
-        coin: Holding,
+        keeper: String,
         prompt: String,
     },
     ReclaimOption {
@@ -92,24 +108,40 @@ impl Request {
                 wallet,
                 prompt,
             } => (build_offers(&terms, &collateral, lots, &wallet)?, prompt),
-            Request::TakeOption {
-                terms,
-                coin,
+            Request::TakeOptions {
+                offers,
                 wallet,
                 prompt,
-            } => (build_take(&terms, &coin, &wallet)?, prompt),
-            Request::ExerciseOption {
+            } => (build_take(&offers, &wallet)?, prompt),
+            Request::ExerciseOptions {
+                options,
+                holder,
+                wallet,
+                prompt,
+            } => (build_exercise(&options, &holder, &wallet)?, prompt),
+            Request::CancelOptions {
+                terms,
+                coins,
+                prompt,
+            } => (build_cancel(&terms, &coins)?, prompt),
+            Request::HolderShare {
+                terms,
+                collateral,
+                time,
+            } => return Ok(json!(terms.holder_share(&collateral, time)?)),
+            Request::SettleOption {
                 terms,
                 holder,
                 coin,
+                payout,
+                time,
                 wallet,
+                keeper,
                 prompt,
-            } => (build_exercise(&terms, &holder, &coin, &wallet)?, prompt),
-            Request::CancelOption {
-                terms,
-                coin,
+            } => (
+                build_settle(&terms, &holder, &coin, payout, time, &wallet, &keeper)?,
                 prompt,
-            } => (build_cancel(&terms, &coin)?, prompt),
+            ),
             Request::ReclaimOption {
                 terms,
                 holder,

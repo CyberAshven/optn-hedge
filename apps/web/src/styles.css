@@ -222,7 +222,8 @@ a:hover {
 
 /* Cards & Layout */
 .main {
-  padding: 28px 0 64px;
+  padding-top: 28px;
+  padding-bottom: 64px;
 }
 
 .card {
@@ -371,6 +372,10 @@ a:hover {
   font-size: 0.94rem;
 }
 
+/* The browser draws the calendar button. */
+.input[type='datetime-local'] {
+  color-scheme: dark;
+}
 .input:focus,
 .select:focus {
   outline: none;

@@ -17,7 +17,9 @@ use optn_core::crypto::{hash160, sha256, Key};
 use optn_core::draft::{Draft, Holding, WalletCoin, TOKEN_OUTPUT_SATOSHIS};
 use optn_core::funding::is_p2pkh;
 use optn_core::offer_series::{OnchainOffer, PrepareOfferRequest};
-use optn_core::option::{build_offers, build_take, OptionKind, OptionTerms, PUT_SATOSHIS};
+use optn_core::option::{
+    build_offers, build_take, OptionCoin, OptionKind, OptionTerms, PUT_SATOSHIS,
+};
 use optn_core::oracle::{parse_price_message, SignedPrice};
 use optn_core::script::{p2sh32_locking_bytecode, read_pushes};
 use optn_core::series::funding_inputs_signing_digest;
@@ -62,8 +64,9 @@ pub struct Ledger {
     pub leaves_after_sending: bool,
     /// No question gets an answer.
     pub offline: bool,
-    /// Answers as if no transaction had ever touched any script.
-    pub forgetful: bool,
+    /// How many transactions its index has, if not all. The index knows which
+    /// coins and which history belong to a script.
+    pub indexed: Option<usize>,
     /// Transactions sent by the servers, oldest first.
     pub sent: Vec<Transaction>,
     /// How many they tried to send, with the refused ones.
@@ -91,13 +94,14 @@ impl FakeChain {
 
     pub fn utxos(&self, locking_bytecode: &[u8]) -> Result<Vec<Utxo>> {
         let ledger = self.online()?;
+        let indexed = ledger.index();
         let mut coins = Vec::new();
-        for (transaction, height) in ledger.known() {
+        for (transaction, height) in indexed {
             for (vout, output) in transaction.outputs.iter().enumerate() {
                 // A coin with a token is listed under its script without the token.
                 let pays = output.locking_field.ends_with(locking_bytecode);
                 let outpoint = format!("{}:{vout}", transaction.txid());
-                if pays && ledger.spender(&outpoint).is_none() {
+                if pays && !is_spent(indexed, &outpoint) {
                     coins.push(Utxo {
                         txid: transaction.txid(),
                         vout: vout as u32,
@@ -117,7 +121,7 @@ impl FakeChain {
         let pays = |output: &TxOutput| output.locking_field.ends_with(locking_bytecode);
         let spends = |input: &TxInput| ledger.output(&input.outpoint()).is_some_and(pays);
         Ok(ledger
-            .known()
+            .index()
             .iter()
             .filter(|(t, _)| t.outputs.iter().any(pays) || t.inputs.iter().any(spends))
             .map(|(transaction, height)| HistoryItem {
@@ -162,6 +166,12 @@ impl FakeChain {
         txid
     }
 
+    /// The index misses everything that is sent from now on.
+    pub fn stop_index(&self) {
+        let mut ledger = self.ledger();
+        ledger.indexed = Some(ledger.transactions.len());
+    }
+
     pub fn confirm(&self, txid: &str) {
         let mut ledger = self.ledger();
         let mut transactions = ledger.transactions.iter_mut();
@@ -182,26 +192,21 @@ impl FakeChain {
     }
 }
 
+fn is_spent(transactions: &[(Transaction, i64)], outpoint: &str) -> bool {
+    let mut inputs = transactions.iter().flat_map(|(t, _)| &t.inputs);
+    inputs.any(|input| input.outpoint() == outpoint)
+}
+
 impl Ledger {
-    /// The transactions it admits to.
-    fn known(&self) -> &[(Transaction, i64)] {
-        if self.forgetful {
-            &[]
-        } else {
-            &self.transactions
-        }
+    /// The transactions its index has.
+    fn index(&self) -> &[(Transaction, i64)] {
+        &self.transactions[..self.indexed.unwrap_or(self.transactions.len())]
     }
 
     fn output(&self, outpoint: &str) -> Option<&TxOutput> {
         let (txid, vout) = outpoint.split_once(':')?;
         let (transaction, _) = self.transactions.iter().find(|(t, _)| t.txid() == txid)?;
         transaction.outputs.get(vout.parse::<usize>().ok()?)
-    }
-
-    fn spender(&self, outpoint: &str) -> Option<&Transaction> {
-        let spends = |t: &Transaction| t.inputs.iter().any(|input| input.outpoint() == outpoint);
-        let found = self.transactions.iter().find(|(t, _)| spends(t));
-        found.map(|(transaction, _)| transaction)
     }
 
     /// What a node checks, except that it does not run contracts: of those only
@@ -211,7 +216,7 @@ impl Ledger {
         let mut sources = Vec::new();
         for input in &transaction.inputs {
             let outpoint = input.outpoint();
-            if self.spender(&outpoint).is_some() {
+            if is_spent(&self.transactions, &outpoint) {
                 bail!("txn-mempool-conflict");
             }
             match self.output(&outpoint) {
@@ -411,6 +416,15 @@ pub fn option_collateral(kind: OptionKind) -> Assets {
     }
 }
 
+/// Options the way the core wants to know them.
+pub fn option_coins(options: &[OptionRecord]) -> Vec<OptionCoin> {
+    let coins = options.iter().map(|option| OptionCoin {
+        terms: option.terms.clone(),
+        coin: option.coin.clone(),
+    });
+    coins.collect()
+}
+
 /// So many of the dollars options are struck in, on a coin of their own.
 pub fn dollars(amount: i64) -> Assets {
     let category = dollar_tokens(NETWORK)[0].category.to_string();
@@ -575,10 +589,10 @@ impl World {
         self.app.submit_options(request).await.unwrap()
     }
 
-    /// What the wallet of `buyer` signs to buy an option, with a new coin to pay for it.
-    pub fn sign_option_take(&self, buyer: &Trader, option: &OptionRecord) -> String {
+    /// What the wallet of `buyer` signs to buy options, with a new coin to pay for them.
+    pub fn sign_option_take(&self, buyer: &Trader, options: &[OptionRecord]) -> String {
         self.fund(buyer, 100_000_000);
-        let draft = build_take(&option.terms, &option.coin, &self.wallet(buyer));
+        let draft = build_take(&option_coins(options), &self.wallet(buyer));
         buyer.sign_draft(draft.unwrap())
     }
 

@@ -22,12 +22,25 @@ const CONTRACTS = [
   ],
   ['Liquidation', 'Yes, when the price crosses a limit', 'None'],
   [
+    'At the end',
+    'Anybody can send the signed price to the contract, which pays both sides',
+    'Anybody can do the swap for the holder within 12 hours, and has to pay them a share that starts at everything. We run a bot for it',
+  ],
+  [
     'The most you can lose',
     'Everything you locked',
     'Holder: the premium. Writer: what the swap costs compared with the market',
   ],
-  ['Oracle signs a wrong price', 'The payout is wrong and nobody can correct it', 'Nothing changes'],
-  ['Oracle goes silent', 'Coins stay locked until both sides sign an early close', 'Nothing changes'],
+  [
+    'Oracle signs a wrong price',
+    'The payout is wrong and nobody can correct it',
+    'The contract does not change. Our bot goes by the same price, so use your right yourself before the end',
+  ],
+  [
+    'Oracle goes silent',
+    'Coins stay locked until both sides sign an early close',
+    'The contract does not change. Our bot waits for a price, so use your right yourself before the end',
+  ],
   ['What you rely on', 'The oracle', 'The issuer of the stablecoin token'],
 ];
 
@@ -128,7 +141,8 @@ export function DocsPage({ oracles, oracleStatus }: DocsPageProps) {
             The on-chain offer contract and the option contract are new and have not had an outside audit. Start small.
           </li>
           <li>
-            Nobody uses an option for its buyer. Whoever forgets it until the end has lost the right and the premium.
+            An option that nobody has settled 12 hours after its end goes back to its writer. If a lot is at stake, use
+            your right yourself before the end instead of waiting for a bot.
           </li>
           <li>
             Nobody can reverse a transaction. Save the contract file from the Contracts page: with it, the

@@ -2,17 +2,17 @@
 //! wallet protocols, in the extended JSON those wallets read.
 
 use crate::offer::Unsigned;
+use crate::script::read_pushes;
 use crate::Result;
 use serde::Serialize;
 
-/// Tells a wallet that the first input runs a contract function and which
-/// placeholder arguments of it are signatures.
-#[derive(Debug, Clone)]
-pub struct ContractCall<'a> {
-    pub contract_name: &'a str,
-    pub function: &'a str,
-    pub signature_arguments: &'a [&'a str],
-    pub redeem_script: &'a [u8],
+/// The contract function a wallet signs, and which of its arguments are
+/// placeholders for signatures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContractCall {
+    pub contract_name: &'static str,
+    pub function: &'static str,
+    pub signature_arguments: &'static [&'static str],
 }
 
 #[derive(Serialize)]
@@ -76,7 +76,8 @@ fn bytes(data: &[u8]) -> String {
     format!("<Uint8Array: 0x{}>", hex::encode(data))
 }
 
-/// Asks a wallet to sign its inputs of `unsigned` without broadcasting.
+/// Asks a wallet to sign its inputs of `unsigned` without broadcasting. An input
+/// that has its unlocking script already is one of the contract, and runs `call`.
 pub fn sign_request(
     unsigned: &Unsigned,
     call: Option<&ContractCall>,
@@ -84,8 +85,23 @@ pub fn sign_request(
 ) -> Result<String> {
     let mut source_outputs = Vec::new();
     let inputs = unsigned.transaction.inputs.iter().zip(&unsigned.sources);
-    for (index, (input, source)) in inputs.enumerate() {
+    for (input, source) in inputs {
         let (assets, locking_bytecode) = source.contents()?;
+        let redeem_script = read_pushes(&input.unlocking_bytecode)?.pop();
+        let contract = call.zip(redeem_script).map(|(call, script)| Contract {
+            abi_function: Function {
+                name: call.function,
+                inputs: call
+                    .signature_arguments
+                    .iter()
+                    .map(|&name| Argument { name, kind: "sig" })
+                    .collect(),
+            },
+            redeem_script: bytes(&script),
+            artifact: Artifact {
+                contract_name: call.contract_name,
+            },
+        });
         source_outputs.push(SourceOutput {
             outpoint_transaction_hash: bytes(&input.prev_txid),
             outpoint_index: input.prev_vout,
@@ -97,20 +113,7 @@ pub fn sign_request(
                 category: format!("<Uint8Array: 0x{}>", token.category),
                 amount: format!("<bigint: {}n>", token.amount),
             }),
-            contract: call.filter(|_| index == 0).map(|call| Contract {
-                abi_function: Function {
-                    name: call.function,
-                    inputs: call
-                        .signature_arguments
-                        .iter()
-                        .map(|&name| Argument { name, kind: "sig" })
-                        .collect(),
-                },
-                redeem_script: bytes(call.redeem_script),
-                artifact: Artifact {
-                    contract_name: call.contract_name,
-                },
-            }),
+            contract,
         });
     }
     let request = Request {

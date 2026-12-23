@@ -4,6 +4,7 @@ build/
 coverage/
 .env
 .env.local
+bot-wallet.json
 data/*.json
 *.log
 .DS_Store

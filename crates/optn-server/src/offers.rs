@@ -624,12 +624,10 @@ impl App {
     pub fn prepare_cancel(&self, id: &str) -> Result<PreparedOfferSpend> {
         let offer = self.open_offer(id)?;
         let unsigned = build_offer_cancel(&offer.terms, &offer.coin())?;
-        let redeem_script = offer.terms.redeem_script()?;
         let call = ContractCall {
             contract_name: "OptnHedgeOffer",
             function: "cancel",
             signature_arguments: &["ownerSignature"],
-            redeem_script: &redeem_script,
         };
         let prompt = format!(
             "OPTN Hedge: cancel {} offer; {} sats come back",

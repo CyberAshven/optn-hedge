@@ -15,7 +15,14 @@ const LOCKED_TOKEN_SATOSHIS = '2000';
 const MIN_SATOSHIS = 10_000n;
 const MIN_PREMIUM = 546n;
 export const MAX_LOTS = 20;
+/** Options in one purchase, use or cancellation. More of them do not fit in one message to a phone wallet. */
+export const MAX_AT_ONCE = 8;
 const MAX_DAYS = 365;
+const HOUR = 3_600;
+const DAY = 24 * HOUR;
+/** What a buyer and a writer start from. */
+export const USUAL_DAYS = 7;
+export const USUAL_OFFER_HOURS = 24;
 
 /** What changes hands when an option is used. A put is the right to sell BCH, a call the right to buy it. */
 export interface Swap {
@@ -34,13 +41,14 @@ export interface OptionForm {
   /** BCH a buyer pays for one option. */
   premium: string;
   offerHours: string;
-  days: string;
+  /** Day and time of the end, as a `datetime-local` field has it. */
+  end: string;
   lots: string;
 }
 
 /** What it says, or why it is not an offer yet. */
 export type ReadForm =
-  | { swap: Swap; premium: bigint; offerSeconds: number; holdSeconds: number; lots: number; problem?: undefined }
+  | { swap: Swap; premium: bigint; offerEnd: number; expiry: number; lots: number; problem?: undefined }
   | { problem: string };
 
 /** Reads `12.5` as a number of smallest units. `null` when the text is no such amount. */
@@ -67,24 +75,41 @@ export const dollarText = (dollars: bigint, token: DollarToken): string =>
 export const timeText = (seconds: number): string =>
   new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
+/**
+ * Where a writer starts: the first 12:00 UTC that is late enough for a buyer who wants the usual number of days at any
+ * time while the offer stands. Offers that end at the same time can be bought together.
+ */
+export function usualEnd(now: number): number {
+  const earliest = now + USUAL_OFFER_HOURS * HOUR + USUAL_DAYS * DAY;
+  return Math.ceil((earliest - DAY / 2) / DAY) * DAY + DAY / 2;
+}
+
+/** What a `datetime-local` field shows for this moment. */
+export function timeField(seconds: number): string {
+  const offset = new Date(seconds * 1000).getTimezoneOffset() * 60;
+  return new Date((seconds - offset) * 1000).toISOString().slice(0, 16);
+}
+
 /** Dollars for this much BCH at a price for one whole BCH, both in smallest units. */
 export const dollarsAt = (satoshis: bigint, price: bigint): bigint =>
   (satoshis * price + SATOSHIS_PER_BCH / 2n) / SATOSHIS_PER_BCH;
 
-export function readForm(form: OptionForm, token: DollarToken): ReadForm {
+export function readForm(form: OptionForm, token: DollarToken, now: number): ReadForm {
   const [satoshis, premium] = [form.size, form.premium].map((text) => parseAmount(text, BCH_DECIMALS));
   const price = parseAmount(form.strike, token.decimals);
-  const [hours, days, lots] = [form.offerHours, form.days, form.lots].map((text) => Number(parseAmount(text, 0) ?? 0n));
+  const [hours, lots] = [form.offerHours, form.lots].map((text) => Number(parseAmount(text, 0) ?? 0n));
+  const [offerEnd, expiry] = [now + hours * HOUR, Math.floor(new Date(form.end).getTime() / 1000)];
   if (satoshis === null || satoshis < MIN_SATOSHIS) return { problem: `An option is for at least ${bchText(MIN_SATOSHIS)}.` };
   if (price === null) return { problem: `Enter the price of one BCH in ${token.symbol}.` };
   const dollars = dollarsAt(satoshis, price);
   if (dollars === 0n) return { problem: 'The price is too low for this amount.' };
   if (premium === null || premium < MIN_PREMIUM) return { problem: `The premium is at least ${bchText(MIN_PREMIUM)}.` };
   if (hours < 1) return { problem: 'The offer stays open for at least 1 hour.' };
-  if (days < 1 || days > MAX_DAYS) return { problem: `An option runs for 1 to ${MAX_DAYS} days.` };
-  if (days * 24 < hours + 2) return { problem: 'The option has to run for at least 2 hours after the offer ends.' };
+  if (Number.isNaN(expiry)) return { problem: 'Enter the day and the time of the end.' };
+  if (expiry < offerEnd + 2 * HOUR) return { problem: 'The option has to run for at least 2 hours after the offer ends.' };
+  if (expiry > now + MAX_DAYS * DAY) return { problem: `An option runs for at most ${MAX_DAYS} days.` };
   if (lots < 1 || lots > MAX_LOTS) return { problem: `Write 1 to ${MAX_LOTS} options at once.` };
-  return { swap: { kind: form.kind, satoshis, dollars }, premium, offerSeconds: hours * 3_600, holdSeconds: days * 86_400, lots };
+  return { swap: { kind: form.kind, satoshis, dollars }, premium, offerEnd, expiry, lots };
 }
 
 /** What the writer locks, and what a holder pays for it. */
@@ -104,6 +129,13 @@ export function swapOf({ coin, terms }: OptionRecord, token: DollarToken): Swap 
   return { kind, satoshis: BigInt(coins.satoshis), dollars: BigInt(dollars.amount) };
 }
 
+/** So many equal options together. */
+export const timesOf = (swap: Swap, count: number): Swap => ({
+  ...swap,
+  satoshis: swap.satoshis * BigInt(count),
+  dollars: swap.dollars * BigInt(count),
+});
+
 /** Dollars for one whole BCH. */
 export const strikePrice = ({ satoshis, dollars }: Swap, token: DollarToken): number =>
   Number(dollars) / 10 ** token.decimals / (Number(satoshis) / 1e8);
@@ -119,24 +151,21 @@ export function sidesText({ kind, satoshis, dollars }: Swap, token: DollarToken)
   return kind === 'put' ? { locked: tokens, paid: coins } : { locked: coins, paid: tokens };
 }
 
-/** Dollars sit on a coin with a little BCH of its own, which goes where they go. */
-export const carrierText = ({ kind }: Swap): string =>
-  kind === 'put'
-    ? `The dollars of each option sit on ${bchText(BigInt(LOCKED_TOKEN_SATOSHIS))} of yours, which go where the dollars go.`
-    : `The dollars need ${bchText(BigInt(PAID_TOKEN_SATOSHIS))} to sit on, which you pay as well.`;
+/** Dollars sit on a coin with a little BCH of its own, which goes where they go. A writer locks it, */
+export const carrierText = `The dollars of each option sit on ${bchText(BigInt(LOCKED_TOKEN_SATOSHIS))} of yours, which go where the dollars go.`;
 
-/** What a holder pays besides the price: only dollars need something to sit on. */
-const besides = (swap: Swap): string => (swap.kind === 'call' ? ` ${carrierText(swap)}` : '');
-
-/** What a buyer has to know before they pay. */
-export const BUYER_DUTY = 'Nobody uses it for you. If you do nothing until then, the right and the premium are gone.';
+/** and a holder pays it besides the price. */
+const besides = ({ kind }: Swap, count: number): string => {
+  const satoshis = BigInt(PAID_TOKEN_SATOSHIS) * BigInt(count);
+  return kind === 'put' ? '' : ` The dollars need ${bchText(satoshis)} to sit on, which you pay as well.`;
+};
 
 /** What the wallet shows before the holder of a right signs for it. */
-export const buyPrompt = ({ premiumSatoshis, expiry }: OptionRecord['terms'], swap: Swap, token: DollarToken): string =>
-  `Pay ${bchText(BigInt(premiumSatoshis))} for the right to ${rightText(swap, token)} until ${timeText(expiry)}. ${BUYER_DUTY}`;
+export const buyPrompt = ({ premium, swap, expiry }: Plan, token: DollarToken): string =>
+  `Pay ${bchText(premium)} for the right to ${rightText(swap, token)} until ${timeText(expiry)}.`;
 
-export const usePrompt = (swap: Swap, token: DollarToken): string =>
-  `Use your option: ${rightText(swap, token)}.${besides(swap)}`;
+export const usePrompt = (one: Swap, count: number, token: DollarToken): string =>
+  `Use ${count === 1 ? 'your option' : `${count} options`}: ${rightText(timesOf(one, count), token)}.${besides(one, count)}`;
 
 /** How much better than the market the holder does by using the option at this price of one BCH, in dollars. */
 export function gainAt({ kind, satoshis, dollars }: Swap, token: DollarToken, price: number): number {
@@ -144,25 +173,231 @@ export function gainAt({ kind, satoshis, dollars }: Swap, token: DollarToken, pr
   return kind === 'put' ? difference : -difference;
 }
 
-/** Where an option stands, for the one who wrote it. */
-export function writerText(option: OptionRecord, swap: Swap, token: DollarToken, now: number): string {
-  const { offerEnd, expiry, premiumSatoshis } = option.terms;
+/** The cumulative normal distribution (Abramowitz and Stegun 26.2.17). */
+function normal(x: number): number {
+  const t = 1 / (1 + 0.2316419 * Math.abs(x));
+  const series = [1.330274429, -1.821255978, 1.781477937, -0.356563782, 0.31938153];
+  const tail = series.reduce((sum, factor) => (sum + factor) * t, 0) * (Math.exp((-x * x) / 2) / Math.sqrt(2 * Math.PI));
+  return x > 0 ? 1 - tail : tail;
+}
+
+/**
+ * About what a right is worth, as a part of the BCH it is for, when BCH moves by 70% a year (Black and Scholes, no
+ * interest). `level` is its price as a part of the market's. Only the premium that a writer starts from.
+ */
+export function fairShare(kind: Swap['kind'], level: number, seconds: number): number {
+  const spread = 0.7 * Math.sqrt(seconds / (365 * DAY));
+  const upper = -Math.log(level) / spread + spread / 2;
+  const call = normal(upper) - level * normal(upper - spread);
+  return kind === 'call' ? call : call + level - 1;
+}
+
+/** The premium a writer starts from. Empty while something to work it out from is missing. */
+export function usualPremium(
+  { kind, size, strike, end }: Pick<OptionForm, 'kind' | 'size' | 'strike' | 'end'>,
+  price: number | null,
+  now: number,
+): string {
+  const [satoshis, cents] = [parseAmount(size, BCH_DECIMALS), parseAmount(strike, 2)];
+  const seconds = new Date(end).getTime() / 1000 - now;
+  if (price === null || !satoshis || !cents || !(seconds > 0)) return '';
+  const share = fairShare(kind, Number(cents) / 100 / price, seconds);
+  const hundreds = BigInt(Math.round((Number(satoshis) * share) / 100));
+  return formatAmount(hundreds * 100n > MIN_PREMIUM ? hundreds * 100n : MIN_PREMIUM, BCH_DECIMALS);
+}
+
+/** What a buyer typed. With a problem, nothing fits: it is for no BCH at all. */
+export function readWish(amount: string, days: string): { satoshis: bigint; seconds: number; problem?: string } {
+  const [satoshis, whole] = [parseAmount(amount, BCH_DECIMALS), parseAmount(days, 0)];
+  if (!satoshis) return { satoshis: 0n, seconds: 0, problem: 'Enter how much BCH it is for.' };
+  if (whole === null) return { satoshis: 0n, seconds: 0, problem: 'Enter a whole number of days.' };
+  return { satoshis, seconds: Number(whole) * DAY };
+}
+
+/** An offer the way a buyer compares it. */
+interface Candidate {
+  offer: OptionRecord;
+  swap: Swap;
+  premium: bigint;
+  /** The premium as a part of the BCH it is for. */
+  cost: number;
+}
+
+/** Cheapest first, then the one that runs longer, then the larger one. */
+const byCost = (a: Candidate, b: Candidate): number =>
+  a.cost - b.cost || b.offer.terms.expiry - a.offer.terms.expiry || Number(b.swap.satoshis - a.swap.satoshis);
+
+const total = (amounts: bigint[]): bigint => amounts.reduce((sum, amount) => sum + amount, 0n);
+
+/** Offers for as much of an amount as one signature can cover: each time the one that `pick` chooses from those that fit. */
+function fill(
+  candidates: Candidate[],
+  satoshis: bigint,
+  pick: (fitting: Candidate[], rest: bigint, places: number) => Candidate,
+): Candidate[] {
+  const picked: Candidate[] = [];
+  let rest = satoshis;
+  for (let places = MAX_AT_ONCE; places > 0; places -= 1) {
+    const fitting = candidates.filter((one) => !picked.includes(one) && one.swap.satoshis <= rest);
+    if (fitting.length === 0) break;
+    const next = pick(fitting, rest, places);
+    picked.push(next);
+    rest -= next.swap.satoshis;
+  }
+  return picked;
+}
+
+const largestOf = (fitting: Candidate[]): Candidate =>
+  fitting.reduce((best, one) => (one.swap.satoshis > best.swap.satoshis ? one : best));
+
+/** The first, but if it can be helped not one so small that the places run out before the amount does. */
+const firstOf = (fitting: Candidate[], rest: bigint, places: number): Candidate =>
+  fitting.find(({ swap }) => swap.satoshis * BigInt(places) >= rest) ?? fitting[0];
+
+/**
+ * The offers for one purchase. Anybody can offer anything, so very dear offers must not hide in a total, and tiny ones
+ * must not take the few places. An offer that is dearer than the others only comes in if it adds enough: twice the cost
+ * has to cover four times as much.
+ */
+function pickFrom(candidates: Candidate[], satoshis: bigint): Candidate[] {
+  const sorted = [...candidates].sort(byCost);
+  let [best, bestScore, limit]: [Candidate[], number, number] = [[], 0, 0];
+  for (const { cost } of sorted) {
+    if (cost <= limit) continue;
+    // Costs that are close together are looked at together.
+    limit = cost * 1.25;
+    const affordable = sorted.filter((one) => one.cost <= limit);
+    for (const pick of [firstOf, largestOf]) {
+      const picked = fill(affordable, satoshis, pick);
+      const covered = Number(total(picked.map(({ swap }) => swap.satoshis)));
+      const score = covered / (Number(total(picked.map(({ premium }) => premium))) / covered) ** 2;
+      if (score > bestScore) [best, bestScore] = [picked, score];
+    }
+  }
+  return best;
+}
+
+/** What a buyer gets for one signature: offers at one price of BCH that fit in the amount. */
+export interface Plan {
+  /** Dollars for one whole BCH. */
+  price: number;
+  offers: OptionRecord[];
+  /** All of them together, and what they cost. */
+  swap: Swap;
+  premium: bigint;
+  /** When the first of them ends. */
+  expiry: number;
+}
+
+/** One plan for every price at which something is on offer that ends at `notBefore` or later. */
+export function plansFor(
+  market: OptionRecord[],
+  { kind, satoshis }: Pick<Swap, 'kind' | 'satoshis'>,
+  notBefore: number,
+  token: DollarToken,
+): Plan[] {
+  const levels = new Map<string, Candidate[]>();
+  for (const offer of market) {
+    const swap = swapOf(offer, token);
+    if (swap?.kind !== kind || offer.terms.expiry < notBefore || swap.satoshis > satoshis) continue;
+    const level = strikePrice(swap, token).toFixed(2);
+    const premium = BigInt(offer.terms.premiumSatoshis);
+    const candidate = { offer, swap, premium, cost: Number(premium) / Number(swap.satoshis) };
+    levels.set(level, [...(levels.get(level) ?? []), candidate]);
+  }
+  const plans = [...levels].map(([level, candidates]): Plan => {
+    const picked = pickFrom(candidates, satoshis);
+    const swaps = picked.map(({ swap }) => swap);
+    return {
+      price: Number(level),
+      offers: picked.map(({ offer }) => offer),
+      swap: {
+        kind,
+        satoshis: total(swaps.map((swap) => swap.satoshis)),
+        dollars: total(swaps.map(({ dollars }) => dollars)),
+      },
+      premium: total(picked.map(({ premium }) => premium)),
+      expiry: Math.min(...picked.map(({ offer }) => offer.terms.expiry)),
+    };
+  });
+  // What helps soonest comes first.
+  return plans.sort((a, b) => (kind === 'put' ? b.price - a.price : a.price - b.price));
+}
+
+/** Why there is no plan. */
+export function noPlanText(market: OptionRecord[], kind: Swap['kind'], token: DollarToken): string {
+  const offers = market.filter((offer) => swapOf(offer, token)?.kind === kind);
+  if (offers.length === 0) return 'Nothing is on offer. You can write an option yourself.';
+  const sizes = offers.map((offer) => Number(swapOf(offer, token)?.satoshis));
+  const latest = Math.max(...offers.map(({ terms }) => terms.expiry));
+  return `Nothing fits. The smallest one on offer is for ${bchText(BigInt(Math.min(...sizes)))}, and the last one ends ${timeText(latest)}.`;
+}
+
+/** Whether anything can still happen to an option. */
+export const isLive = ({ status }: OptionRecord): boolean => status === 'open' || status === 'bought';
+
+/** Equal options of one person, which one signature can use or take back together. */
+export interface Group {
+  options: OptionRecord[];
+  isHolder: boolean;
+  /** One of them. */
+  swap: Swap;
+}
+
+/** The options that one of the keys wrote or bought. */
+export function groupsOf(options: OptionRecord[], keys: string[], token: DollarToken): Group[] {
+  const groups = new Map<string, Group>();
+  for (const option of options) {
+    const swap = swapOf(option, token);
+    if (!swap) continue;
+    const { status, holderPubkey, terms } = option;
+    const isHolder = holderPubkey !== undefined && keys.includes(holderPubkey);
+    // A holder may have bought equal rights from several writers, at several premiums.
+    const same = isHolder ? [holderPubkey, terms.expiry] : [terms];
+    const name = JSON.stringify([status, swap.kind, `${swap.satoshis}`, `${swap.dollars}`, ...same]);
+    const group = groups.get(name) ?? { options: [], isHolder, swap };
+    group.options.push(option);
+    groups.set(name, group);
+  }
+  return [...groups.values()];
+}
+
+export const STATUS: Record<OptionRecord['status'], string> = {
+  open: 'on offer',
+  bought: 'running',
+  exercised: 'used',
+  settled: 'paid out',
+  expired: 'not used',
+  refunded: 'not sold',
+  cancelled: 'taken back',
+  dropped: 'not on the chain',
+};
+
+/** Where a group of options stands, for the one who wrote or bought them. */
+export function groupText({ options, isHolder, swap: one }: Group, token: DollarToken, now: number): string {
+  const swap = timesOf(one, options.length);
+  return (isHolder ? holderText : writerText)(options, swap, token, now);
+}
+
+function writerText(options: OptionRecord[], swap: Swap, token: DollarToken, now: number): string {
+  const [{ status, terms }] = options;
   const { locked, paid } = sidesText(swap, token);
-  const premium = bchText(BigInt(premiumSatoshis));
+  const premium = bchText(BigInt(terms.premiumSatoshis) * BigInt(options.length));
   const comesBack = `Your ${locked} come back by themselves, usually within a few hours.`;
-  switch (option.status) {
+  switch (status) {
     case 'open':
-      return now < offerEnd
-        ? `On offer until ${timeText(offerEnd)}. When somebody buys it, you get ${premium} at once.`
+      return now < terms.offerEnd
+        ? `On offer until ${timeText(terms.offerEnd)}, for ${premium}, which you get at once when somebody buys.`
         : `Nobody bought it. ${comesBack}`;
     case 'bought':
-      return now < expiry
-        ? `Sold, and the ${premium} are yours. Until ${timeText(expiry)} the buyer may take your ${locked} and pay you ${paid}.`
-        : `The time is over, but until your ${locked} are back the buyer can still take them and pay you ${paid}. ${comesBack}`;
+      return now < terms.expiry
+        ? `Sold, and the ${premium} are yours. Until ${timeText(terms.expiry)} the buyer may take your ${locked} and pay you ${paid}.`
+        : `The time is over. For about half a day somebody may still take your ${locked} and pay you ${paid}. Otherwise they come back by themselves.`;
     case 'exercised':
-      return `The buyer used it: you got ${paid} for your ${locked}.`;
+    case 'settled':
+      return `Used: you got ${paid} for your ${locked}.`;
     case 'expired':
-      return `The buyer did not use it. Your ${locked} are back, and you keep the ${premium}.`;
+      return `Nobody used it. Your ${locked} are back, and you keep the ${premium}.`;
     case 'refunded':
       return `Nobody bought it. Your ${locked} are back.`;
     case 'cancelled':
@@ -172,18 +407,20 @@ export function writerText(option: OptionRecord, swap: Swap, token: DollarToken,
   }
 }
 
-/** Where an option stands, for the one who bought it. */
-export function holderText(option: OptionRecord, swap: Swap, token: DollarToken, now: number): string {
-  const { expiry } = option.terms;
-  const right = rightText(swap, token);
-  switch (option.status) {
+function holderText(options: OptionRecord[], swap: Swap, token: DollarToken, now: number): string {
+  const [{ status, terms }] = options;
+  switch (status) {
     case 'bought':
-      return now < expiry
-        ? `You may ${right} until ${timeText(expiry)}. Nobody does it for you, and afterwards the right is gone.${besides(swap)}`
-        : `The time is over. It can still work until the writer has the coins back, which can happen at any moment.`;
+      return now < terms.expiry
+        ? `Yours until ${timeText(terms.expiry)}. If it is worth something then, a bot normally pays you out within about half a day. To be certain, use it before.`
+        : 'The time is over. If it is worth something, a bot normally pays you out within about half a day. Until then you can still use it yourself.';
     case 'exercised':
-      return `You used it: ${right}.`;
+      return `You used it: ${rightText(swap, token)}.`;
+    case 'settled': {
+      const paid = options.reduce((sum, { payout }) => sum + BigInt(payout?.token?.amount ?? payout?.satoshis ?? 0), 0n);
+      return `Paid out at the end: you got ${swap.kind === 'put' ? dollarText(paid, token) : bchText(paid)}.`;
+    }
     default:
-      return 'You did not use it in time. The premium was the whole cost.';
+      return 'Nobody used it in time. The premium was the whole cost.';
   }
 }

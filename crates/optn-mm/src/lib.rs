@@ -4,8 +4,9 @@
 //! series, priced `mid ± half_spread` basis points, each backed by one of its
 //! own coins. When an order is matched it commits that coin to the contract's
 //! funding and signs its inputs, so its fills fund without a human. It also
-//! takes on-chain offers that are at least as good as its own quotes. It holds
-//! no one else's funds: it is just another trader with a key.
+//! takes on-chain offers that are at least as good as its own quotes, and pays
+//! out options that have ended (see [`keeper`]). It holds no one else's funds: it
+//! is just another trader with a key.
 //!
 //! The server only prepares transactions. The bot signs one when the checks of
 //! [`optn_core::checks`] say it is what the bot itself ordered.
@@ -17,8 +18,9 @@
 //! taker who crosses either quote.
 
 pub mod http;
+pub mod keeper;
 
-use optn_core::address::p2pkh_address;
+use optn_core::address::{p2pkh_address, Network};
 use optn_core::checks::{
     check_matched_contract, check_prepared_funding, check_prepared_take, take_cost_limit, OwnCoins,
     OwnOrder, TakeCheck,
@@ -169,7 +171,11 @@ pub struct Config {
     pub take_lots: u32,
     /// Highest settlement fee accepted when taking as the short side.
     pub max_fee_bps: u32,
-    pub address_prefix: String,
+    /// What settling an ended option has to earn, as a part of its strike. `None` settles none.
+    pub settle_margin_bps: Option<u32>,
+    /// Most satoshis to pay the strikes of ended options with in 24 hours.
+    pub settle_daily_satoshis: i64,
+    pub network: Network,
 }
 
 pub struct Bot {
@@ -178,6 +184,7 @@ pub struct Bot {
     pub config: Config,
     pub address: String,
     order_counter: u64,
+    settlements: keeper::Settlements,
 }
 
 fn read<T: DeserializeOwned>(value: &Value, what: &str) -> Result<T, String> {
@@ -186,13 +193,14 @@ fn read<T: DeserializeOwned>(value: &Value, what: &str) -> Result<T, String> {
 
 impl Bot {
     pub fn new(api: http::Endpoint, key: Key, config: Config) -> Bot {
-        let address = p2pkh_address(&config.address_prefix, &hash160(&key.public_key));
+        let address = p2pkh_address(config.network.prefix(), &hash160(&key.public_key));
         Bot {
             api,
             key,
             config,
             address,
             order_counter: 0,
+            settlements: Default::default(),
         }
     }
 
@@ -404,8 +412,9 @@ impl Bot {
             .collect())
     }
 
-    /// Coins behind the bot's open orders or already committed to a contract.
+    /// Coins behind the bot's open orders, and those that go into a contract.
     fn reserved_coins(&self, open: &[BookOrder]) -> Result<HashSet<String>, String> {
+        let me = self.key.public_key_hex();
         let mut reserved: HashSet<String> = open
             .iter()
             .flat_map(|order| order.funding_outpoints.iter().cloned())
@@ -413,6 +422,10 @@ impl Bot {
         for contract in self.contracts()? {
             if contract.status != ContractStatus::AwaitingFunding {
                 continue;
+            }
+            // Matched, and the bot has not committed the coins of its order yet.
+            if let FundingAction::SubmitInputs { order_id, .. } = funding_action(&contract, &me) {
+                reserved.extend(self.order(order_id)?.funding_outpoints);
             }
             let session = contract.funding_session.iter();
             reserved.extend(

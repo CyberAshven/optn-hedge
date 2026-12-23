@@ -1,6 +1,6 @@
 //! The book of options without an oracle (`contracts/option.cash`). It lists
 //! offers from their transactions, follows each one on the chain until it is
-//! over, and sends home what nobody bought or used in time. Pages and bots
+//! over, and sends home what nobody bought, used or settled. Pages and bots
 //! build and sign every transaction themselves; the covenant decides what is
 //! allowed, so anybody can run the same thing next to it.
 
@@ -19,7 +19,7 @@ use optn_core::{bail, Error, Result};
 use serde::Deserialize;
 use serde_json::json;
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub const MAX_LISTED_OPTIONS: usize = 2_000;
@@ -38,6 +38,9 @@ pub struct OptionsQuery {
     pub status: Option<OptionStatus>,
     /// Written or held by one of these keys, separated by commas. Lists every status by default.
     pub public_keys: Option<String>,
+    /// Only options whose end has passed. The bought ones among them can be settled.
+    #[serde(default)]
+    pub ended: bool,
     pub limit: Option<usize>,
 }
 
@@ -63,9 +66,9 @@ impl OptionRecord {
     /// allows that is for the network to say.
     fn after(&self, transaction: &Transaction) -> Result<OptionRecord> {
         let coin = self.coin.outpoint();
-        let is_spend = |input: &&TxInput| input.outpoint() == coin;
-        let input = transaction.inputs.iter().find(is_spend);
-        let Some(input) = input.filter(|_| !self.status.is_over()) else {
+        let mut inputs = transaction.inputs.iter().enumerate();
+        let spend = inputs.find(|(_, input)| input.outpoint() == coin);
+        let Some((index, input)) = spend.filter(|_| !self.status.is_over()) else {
             bail!(
                 "The transaction does not spend this option; somebody may have done so meanwhile."
             );
@@ -74,8 +77,8 @@ impl OptionRecord {
         let mut next = self.clone();
         next.status = match decode_spend(&input.unlocking_bytecode)? {
             OptionSpend::Take { buyer_pubkey } => {
-                // The covenant puts the option into the first output.
-                (next.coin.txid, next.coin.vout) = (txid.clone(), 0);
+                // The covenant puts what input i owes into outputs 2i and 2i + 1.
+                (next.coin.txid, next.coin.vout) = (txid.clone(), 2 * index as u32);
                 next.holder_pubkey = Some(buyer_pubkey);
                 next.bought_txid = Some(txid);
                 next.status = OptionStatus::Bought;
@@ -83,6 +86,13 @@ impl OptionRecord {
             }
             OptionSpend::Cancel => OptionStatus::Cancelled,
             OptionSpend::Exercise => OptionStatus::Exercised,
+            OptionSpend::Settle => {
+                let Some(share) = transaction.outputs.get(2 * index + 1) else {
+                    bail!("The settlement pays the holder nothing.");
+                };
+                next.payout = Some(share.contents()?.0);
+                OptionStatus::Settled
+            }
             OptionSpend::Reclaim if self.holder_pubkey.is_some() => OptionStatus::Expired,
             OptionSpend::Reclaim => OptionStatus::Refunded,
         };
@@ -105,8 +115,8 @@ impl OptionRecord {
     /// From when on anyone may send the collateral home. `None` once nothing is locked.
     fn end(&self) -> Option<i64> {
         match self.status {
-            OptionStatus::Open => Some(self.terms.offer_end),
-            OptionStatus::Bought => Some(self.terms.expiry),
+            OptionStatus::Open => Some(self.terms.home_time(false)),
+            OptionStatus::Bought => Some(self.terms.home_time(true)),
             _ => None,
         }
     }
@@ -138,6 +148,7 @@ impl StoredOption {
         option.holder_pubkey = None;
         option.bought_txid = None;
         option.closed_txid = None;
+        option.payout = None;
         Ok(StoredOption::new(option))
     }
 
@@ -149,6 +160,7 @@ impl StoredOption {
             known.option = OptionRecord {
                 status: OptionStatus::Bought,
                 closed_txid: None,
+                payout: None,
                 ..self.option.clone()
             };
         }
@@ -375,6 +387,9 @@ impl App {
         let mut options = self.store.options();
         options.retain(|stored| {
             let option = &stored.option;
+            if query.ended && option.terms.expiry > now {
+                return false;
+            }
             if keys.is_some() {
                 let has_status = query.status.is_none_or(|status| option.status == status);
                 return has_status && (is_held(option) || is_one_of(&option.terms.writer_pubkey));
@@ -394,7 +409,7 @@ impl App {
         records.collect()
     }
 
-    // -- offering, buying, exercising, cancelling ----------------------------
+    // -- offering, and whatever is done with an offer or an option -----------
 
     /// Lists the offers one transaction makes. The terms come from its
     /// announcement, never from the caller.
@@ -420,7 +435,7 @@ impl App {
             }
         }
         let mut look = Look::new(self);
-        let mut listed = Vec::new();
+        let (mut listed, mut found) = (Vec::new(), Vec::new());
         for offer in offers {
             let known = self.store.option(&offer.id);
             if let Some(known) = known.filter(|k| k.option.status != OptionStatus::Dropped) {
@@ -437,9 +452,10 @@ impl App {
                 Ok(None) => continue,
                 Err(error) => return Err(error),
             };
-            self.save_option(stored.clone())?;
-            listed.push(stored.option);
+            listed.push(stored.option.clone());
+            found.push(stored);
         }
+        self.save_options(found)?;
         if listed.is_empty() {
             bail!("The chain shows nothing of this transaction that is still open.");
         }
@@ -447,14 +463,13 @@ impl App {
     }
 
     /// Keeps offers that may or may not have gone out, for the next looks to find.
-    fn look_out_for(&self, offers: Vec<OptionRecord>) -> Result<()> {
-        for mut offer in offers {
-            if self.store.option(&offer.id).is_none() {
-                offer.status = OptionStatus::Dropped;
-                self.save_option(StoredOption::new(offer))?;
-            }
-        }
-        Ok(())
+    fn look_out_for(&self, mut offers: Vec<OptionRecord>) -> Result<()> {
+        offers.retain(|offer| self.store.option(&offer.id).is_none());
+        let unclear = offers.into_iter().map(|offer| {
+            let status = OptionStatus::Dropped;
+            StoredOption::new(OptionRecord { status, ..offer })
+        });
+        self.save_options(unclear.collect())
     }
 
     /// The offers in a transaction: each output that holds what its announcement says.
@@ -499,6 +514,7 @@ impl App {
                 holder_pubkey: None,
                 bought_txid: None,
                 closed_txid: None,
+                payout: None,
                 created_at_ms: self.now_ms(),
             });
         }
@@ -509,24 +525,54 @@ impl App {
         Ok(options)
     }
 
-    /// Sends a signed purchase, exercise or cancel, and records what it did.
-    pub async fn submit_option_spend(&self, id: &str, signed_hex: &str) -> Result<OptionRecord> {
-        let _lock = self.lock_option(id).await;
-        let stored = self.stored_option(id)?;
+    /// Sends a signed transaction that buys, uses, settles or cancels options,
+    /// and records what it did to each. All of them have to be listed here.
+    pub async fn submit_option_spends(&self, signed_hex: &str) -> Result<Vec<OptionRecord>> {
         let transaction = Transaction::decode_hex(signed_hex.trim())?;
-        let option = stored.option.after(&transaction)?;
-        // The covenant cannot see that a time has passed; the writer still said when the offer ends.
-        if option.status == OptionStatus::Bought && option.terms.offer_end <= self.now_seconds() {
-            bail!("This offer has ended.");
+        let is_option = |input: &&TxInput| decode_spend(&input.unlocking_bytecode).is_ok();
+        let spent = transaction.inputs.iter().filter(is_option);
+        let spent: Vec<_> = spent
+            .map(|i| (hex::encode(i.prev_txid), i.prev_vout))
+            .collect();
+        let coins: HashSet<(&str, u32)> = spent.iter().map(|(txid, n)| (&**txid, *n)).collect();
+        if coins.is_empty() {
+            bail!("The transaction does not spend an option.");
+        }
+        let mut found = self.store.options();
+        found.retain(|stored| {
+            let coin = &stored.option.coin;
+            coins.contains(&(&*coin.txid, coin.vout))
+        });
+        if found.len() < coins.len() {
+            bail!("An option in this transaction is not listed here any more. Somebody may have bought or used it.");
+        }
+        // They are in the order of their ids, and so are the locks: two transactions cannot wait for each other.
+        let mut offerings: Vec<_> = found.iter().map(|stored| stored.offering_txid()).collect();
+        offerings.dedup();
+        let mut locks = Vec::new();
+        for txid in offerings {
+            locks.push(self.locks.lock(txid).await);
+        }
+        let mut updated = Vec::new();
+        for stored in &found {
+            let stored = self.stored_option(&stored.option.id)?;
+            let option = stored.option.after(&transaction)?;
+            // The covenant cannot see that a time has passed; the writer still said when the offer ends.
+            let is_late = option.terms.offer_end <= self.now_seconds();
+            if option.status == OptionStatus::Bought && is_late {
+                bail!("This offer has ended.");
+            }
+            updated.push(StoredOption {
+                option,
+                absent: None,
+                ..stored
+            });
         }
         self.chain()?.broadcast(&transaction).await?;
-        let updated = StoredOption {
-            option,
-            absent: None,
-            ..stored
-        };
-        self.save_option(updated.clone())?;
-        Ok(updated.option)
+        let options = updated.iter().map(|stored| stored.option.clone());
+        let options = options.collect();
+        self.save_options(updated)?;
+        Ok(options)
     }
 
     /// Sends a claim of test dollars and returns its id. Nothing else goes out this way.
@@ -551,18 +597,26 @@ impl App {
         self.locks.lock(txid).await
     }
 
-    /// Stores a record and tells the connected pages when it changed for them.
-    fn save_option(&self, stored: StoredOption) -> Result<()> {
-        let known = self.store.option(&stored.option.id);
-        if known.as_deref() == Some(&stored) {
+    /// Stores what is new about these records, and tells the connected pages
+    /// which of them changed.
+    fn save_options(&self, mut options: Vec<StoredOption>) -> Result<()> {
+        let mut news = Vec::new();
+        options.retain(|stored| {
+            let known = self.store.option(&stored.option.id);
+            if known.as_ref().is_none_or(|k| k.option != stored.option) {
+                news.push(stored.option.clone());
+            }
+            known.as_deref() != Some(stored)
+        });
+        if options.is_empty() {
             return Ok(());
         }
         self.store.save(Changes {
-            options: vec![stored.clone()],
+            options,
             ..Changes::default()
         })?;
-        if known.is_none_or(|known| known.option != stored.option) {
-            self.publish(json!({"type": "option_updated", "option": stored.option}));
+        for option in news {
+            self.publish(json!({"type": "option_updated", "option": option}));
         }
         Ok(())
     }
@@ -588,7 +642,7 @@ impl App {
                 }
             }
         };
-        self.save_option(updated)
+        self.save_options(vec![updated])
     }
 
     /// Looks at every option that is not over for good, one offering transaction at a time.
@@ -611,8 +665,9 @@ impl App {
         }
     }
 
-    /// Sends home what nobody bought or used in time. The covenant lets anyone
-    /// do it and fixes the destination. Returns how many were sent.
+    /// Sends home what nobody bought, and what nobody used or settled in time.
+    /// The covenant lets anyone do it and fixes the destination. Returns how
+    /// many were sent.
     pub async fn reclaim_ended_options(&self) -> Result<usize> {
         // A locktime is final once the median time past is above it.
         let has_ended =
@@ -646,11 +701,11 @@ impl App {
         let transaction = draft.unsigned.transaction;
         self.chain()?.broadcast(&transaction).await?;
         let option = option.after(&transaction)?;
-        self.save_option(StoredOption {
+        self.save_options(vec![StoredOption {
             option,
             absent: None,
             ..stored
-        })
+        }])
     }
 }
 

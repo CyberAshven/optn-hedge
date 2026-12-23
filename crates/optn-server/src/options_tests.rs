@@ -1,10 +1,12 @@
 use super::*;
 use crate::records::Absence;
 use crate::testing::{
-    dollars, option_collateral, payment, payment_of, spending, Trader, World, DAY,
+    dollars, option_coins, option_collateral, payment, payment_of, spending, Trader, World, DAY,
 };
 use optn_core::address::{p2pkh_address, Network};
-use optn_core::option::{build_cancel, build_exercise, OptionTerms, MAX_RECLAIM_FEE};
+use optn_core::option::{
+    build_cancel, build_exercise, build_settle, OptionTerms, MAX_RECLAIM_FEE, SETTLE_SECONDS,
+};
 use optn_core::tokens::{build_claim, TEST_DOLLARS_PER_CLAIM};
 use optn_core::tx::{Assets, TxOutput};
 
@@ -31,24 +33,72 @@ async fn offer(world: &World, kind: OptionKind) -> OptionRecord {
     world.offer_options(kind, 1).await.remove(0)
 }
 
-async fn buy(world: &World, buyer: &Trader, option: &OptionRecord) -> OptionRecord {
-    let signed = world.sign_option_take(buyer, option);
-    let bought = world.app.submit_option_spend(&option.id, &signed).await;
-    bought.unwrap()
+fn signed_take(world: &World, buyer: &Trader, option: &OptionRecord) -> String {
+    world.sign_option_take(buyer, std::slice::from_ref(option))
 }
 
-/// What the holder's wallet signs to use the option, with enough of everything to do so.
-fn signed_exercise(world: &World, holder: &Trader, option: &OptionRecord) -> String {
-    world.fund(holder, 2 * BCH);
-    world.fund_dollars(holder, 60_000);
-    let (coin, key) = (&option.coin, holder.public_key());
-    let draft = build_exercise(&option.terms, &key, coin, &world.wallet(holder));
+/// Sends what spends one option, and returns its record.
+async fn submit(app: &App, signed: &str) -> Result<OptionRecord> {
+    let mut options = app.submit_option_spends(signed).await?;
+    assert_eq!(options.len(), 1);
+    Ok(options.remove(0))
+}
+
+async fn buy(world: &World, buyer: &Trader, option: &OptionRecord) -> OptionRecord {
+    let signed = signed_take(world, buyer, option);
+    submit(&world.app, &signed).await.unwrap()
+}
+
+/// What the holder's wallet signs to use options, with enough of everything to do so.
+fn signed_use(world: &World, holder: &Trader, options: &[OptionRecord]) -> String {
+    for _ in options {
+        world.fund(holder, 2 * BCH);
+        world.fund_dollars(holder, 60_000);
+    }
+    let wallet = world.wallet(holder);
+    let draft = build_exercise(&option_coins(options), &holder.public_key(), &wallet);
     holder.sign_draft(draft.unwrap())
 }
 
+fn signed_exercise(world: &World, holder: &Trader, option: &OptionRecord) -> String {
+    signed_use(world, holder, std::slice::from_ref(option))
+}
+
 fn signed_cancel(world: &World, option: &OptionRecord) -> String {
-    let draft = build_cancel(&option.terms, &option.coin).unwrap();
-    world.short.sign_draft(draft)
+    let coins = std::slice::from_ref(&option.coin);
+    world
+        .short
+        .sign_draft(build_cancel(&option.terms, coins).unwrap())
+}
+
+/// What a keeper signs to settle an option so many seconds after its end, for no
+/// more than they have to give the holder.
+fn signed_settlement(
+    world: &World,
+    keeper: &Trader,
+    option: &OptionRecord,
+    seconds: i64,
+) -> String {
+    world.fund(keeper, 2 * BCH);
+    world.fund_dollars(keeper, 60_000);
+    let (terms, time) = (&option.terms, option.terms.expiry + seconds);
+    let share = terms.holder_share(&option.coin.assets, time).unwrap();
+    let draft = build_settle(
+        terms,
+        option.holder_pubkey.as_ref().unwrap(),
+        &option.coin,
+        share.amount(),
+        time,
+        &world.wallet(keeper),
+        &keeper.public_key(),
+    );
+    keeper.sign_draft(draft.unwrap())
+}
+
+/// Moves the network's clock, and the server's as well.
+fn set_time(world: &World, clock: i64) {
+    world.chain.ledger().tip.median_time_past = clock;
+    world.set_clock(world.now().max(clock * 1_000));
 }
 
 fn decode(hex: &str) -> Transaction {
@@ -111,7 +161,7 @@ async fn both_kinds_go_from_offer_to_exercise() {
 
         let signed = signed_exercise(&world, holder, &bought);
         let had = owned(&world, holder);
-        let used = world.app.submit_option_spend(&offered.id, &signed).await;
+        let used = submit(&world.app, &signed).await;
         let used = used.unwrap();
         assert_eq!(used.status, OptionStatus::Exercised);
         assert_eq!(used.closed_txid, Some(decode(&signed).txid()));
@@ -133,7 +183,7 @@ async fn both_kinds_go_from_offer_to_exercise() {
             }
         }
         // Nothing can happen to it any more.
-        let again = world.app.submit_option_spend(&offered.id, &signed).await;
+        let again = submit(&world.app, &signed).await;
         assert!(again.unwrap_err().to_string().contains("does not spend"));
     }
 }
@@ -151,7 +201,7 @@ async fn every_lot_has_a_life_of_its_own() {
     buy(&world, &world.long, &lots[0]).await;
     buy(&world, &world.third, &lots[2]).await;
     let cancel = signed_cancel(&world, &lots[1]);
-    let cancelled = world.app.submit_option_spend(ids[1], &cancel).await;
+    let cancelled = submit(&world.app, &cancel).await;
     assert_eq!(cancelled.unwrap().status, OptionStatus::Cancelled);
     assert_eq!(listed(&world.app, OptionsQuery::default()), [ids[3]]);
     look(&world).await;
@@ -159,12 +209,151 @@ async fn every_lot_has_a_life_of_its_own() {
     assert_eq!(holders, bought);
     assert_eq!(status(&world, &lots[1]), OptionStatus::Cancelled);
     assert_eq!(status(&world, &lots[3]), OptionStatus::Open);
+}
 
-    // The purchase of one lot does nothing to another.
-    let signed = world.sign_option_take(&world.long, &lots[3]);
-    let wrong = world.app.submit_option_spend(ids[1], &signed).await;
-    assert!(wrong.unwrap_err().to_string().contains("does not spend"));
-    assert_eq!(status(&world, &lots[3]), OptionStatus::Open);
+#[tokio::test]
+async fn one_signature_is_enough_for_several_options() {
+    let world = World::new(&[]);
+    let (writer, holder) = (&world.short, &world.long);
+    let calls = world.offer_options(OptionKind::Call, 2).await;
+    let puts = world.offer_options(OptionKind::Put, 2).await;
+    let chosen = [&calls[..], &puts[..1]].concat();
+    let before = owned(&world, writer);
+    let mut events = world.app.events.subscribe();
+
+    let signed = world.sign_option_take(holder, &chosen);
+    let mut bought = world.app.submit_option_spends(&signed).await.unwrap();
+    assert_eq!(bought.len(), 3);
+    assert_eq!(owned(&world, writer).0, before.0 + 3 * PREMIUM);
+    let txid = decode(&signed).txid();
+    for (index, offered) in chosen.iter().enumerate() {
+        let option = now_on(&world.app, offered);
+        assert!(bought.contains(&option));
+        assert_eq!(option.status, OptionStatus::Bought);
+        assert_eq!(
+            (&option.coin.txid, option.coin.vout),
+            (&txid, 2 * index as u32)
+        );
+        assert_eq!(option.coin.assets, offered.coin.assets);
+        let event = events.try_recv().unwrap();
+        assert!(event.contains("option_updated"), "{event}");
+    }
+    assert!(events.try_recv().is_err());
+    assert_eq!(status(&world, &puts[1]), OptionStatus::Open);
+
+    // The coins are where the records say, and all of them are used at once.
+    look(&world).await;
+    assert_eq!(now_on(&world.app, &bought[2]), bought[2]);
+    let signed = signed_use(&world, holder, &bought);
+    bought = world.app.submit_option_spends(&signed).await.unwrap();
+    let used = decode(&signed).txid();
+    for option in &bought {
+        assert_eq!(option.status, OptionStatus::Exercised);
+        assert_eq!(option.closed_txid.as_ref(), Some(&used));
+    }
+
+    // One that is gone already holds up all of them, and nothing changes.
+    let calls = world.offer_options(OptionKind::Call, 2).await;
+    let both = world.sign_option_take(holder, &calls);
+    buy(&world, &world.third, &calls[1]).await;
+    let attempts = world.chain.ledger().attempts;
+    let refused = world.app.submit_option_spends(&both).await.unwrap_err();
+    assert!(refused.to_string().contains("not listed here any more"));
+    assert_eq!(world.chain.ledger().attempts, attempts);
+    assert_eq!(now_on(&world.app, &calls[0]), calls[0]);
+}
+
+#[tokio::test]
+async fn two_purchases_never_wait_for_each_other() {
+    let world = World::new(&[]);
+    let calls = world.offer_options(OptionKind::Call, 2).await;
+    let puts = world.offer_options(OptionKind::Put, 2).await;
+    let first = world.sign_option_take(&world.long, &[calls[0].clone(), puts[0].clone()]);
+    let second = world.sign_option_take(&world.third, &[puts[1].clone(), calls[1].clone()]);
+    // Both offerings are busy until the two purchases have lined up.
+    let mut busy = Vec::new();
+    for lots in [&calls, &puts] {
+        busy.push(world.app.locks.lock(&lots[0].coin.txid).await);
+    }
+    let release = async {
+        tokio::task::yield_now().await;
+        drop(busy);
+    };
+    let purchases = async {
+        let submit = |signed| world.app.submit_option_spends(signed);
+        tokio::join!(submit(&first), submit(&second), release)
+    };
+    let done = tokio::time::timeout(std::time::Duration::from_secs(20), purchases).await;
+    let (first, second, ()) = done.expect("one waits for the other");
+    assert_eq!(first.unwrap().len() + second.unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn an_option_is_settled_for_its_holder_after_the_end() {
+    for kind in KINDS {
+        let world = World::new(&[]);
+        let (writer, holder, keeper) = (&world.short, &world.long, &world.third);
+        let offered = offer(&world, kind).await;
+        let bought = buy(&world, holder, &offered).await;
+        let other = world.another_server(&[]);
+        let found = other.submit_options(from_txid(&offered.coin.txid)).await;
+        assert_eq!(found.unwrap(), std::slice::from_ref(&bought));
+        let ended = || OptionsQuery {
+            status: Some(OptionStatus::Bought),
+            ended: true,
+            ..OptionsQuery::default()
+        };
+        let expiry = bought.terms.expiry;
+        world.set_clock(expiry * 1_000 - 1);
+        assert!(listed(&world.app, ended()).is_empty());
+        set_time(&world, expiry + SETTLE_SECONDS / 2 + 1);
+        assert_eq!(listed(&world.app, ended()), [&*bought.id]);
+        // Until then the server leaves it to whoever wants to settle it.
+        assert_eq!(world.app.reclaim_ended_options().await, Ok(0));
+
+        let signed = signed_settlement(&world, keeper, &bought, SETTLE_SECONDS / 2);
+        let before = [writer, holder].map(|trader| owned(&world, trader));
+        let settled = submit(&world.app, &signed).await.unwrap();
+        let after = [writer, holder].map(|trader| owned(&world, trader));
+        assert_eq!(settled.status, OptionStatus::Settled);
+        assert_eq!(settled.closed_txid, Some(decode(&signed).txid()));
+        let payout = settled.payout.clone().unwrap();
+        assert_eq!(payout.amount(), bought.coin.assets.amount() / 4);
+        let gained = |at: usize| (after[at].0 - before[at].0, after[at].1 - before[at].1);
+        let of = |assets: &Assets| {
+            let tokens = assets.token.as_ref().map_or(0, |token| token.amount);
+            (assets.satoshis, tokens)
+        };
+        assert_eq!(gained(0), of(&bought.terms.strike));
+        assert_eq!(gained(1), of(&payout));
+        assert!(listed(&world.app, ended()).is_empty());
+
+        // The other server finds the same on the chain.
+        other.refresh_options().await;
+        assert_eq!(now_on(&other, &offered), settled);
+        // And when it vanishes there, the option is held again.
+        world.chain.confirm(&bought.coin.txid);
+        look(&world).await;
+        world.chain.forget(settled.closed_txid.as_ref().unwrap());
+        for _ in 0..11 {
+            look(&world).await;
+        }
+        assert_eq!(now_on(&world.app, &offered), bought);
+    }
+}
+
+#[tokio::test]
+async fn a_settlement_without_a_share_is_not_sent() {
+    let world = World::new(&[]);
+    let offered = offer(&world, OptionKind::Call).await;
+    let bought = buy(&world, &world.long, &offered).await;
+    let mut settlement = decode(&signed_settlement(&world, &world.third, &bought, 60));
+    settlement.outputs.truncate(1);
+    set_time(&world, bought.terms.expiry + 61);
+    let attempts = world.chain.ledger().attempts;
+    let refused = submit(&world.app, &settlement.encode_hex()).await;
+    assert!(refused.unwrap_err().to_string().contains("holder nothing"));
+    assert_eq!(world.chain.ledger().attempts, attempts);
 }
 
 #[tokio::test]
@@ -184,6 +373,7 @@ async fn options_are_found_by_status_and_by_key() {
             status,
             public_keys,
             limit,
+            ended: false,
         };
         listed(&world.app, query)
     };
@@ -336,13 +526,13 @@ async fn another_server_needs_nothing_but_the_chain() {
     // A server that hears of it only now still serves its holder, but does not
     // list what is over already.
     let cancel = signed_cancel(&world, &lots[1]);
-    let cancelled = world.app.submit_option_spend(&lots[1].id, &cancel).await;
+    let cancelled = submit(&world.app, &cancel).await;
     cancelled.unwrap();
     let late = world.another_server(&[]);
     let found = late.submit_options(from_txid(txid)).await.unwrap();
     assert_eq!(found, std::slice::from_ref(&bought));
     let signed = signed_exercise(&world, &world.long, &bought);
-    let used = late.submit_option_spend(&lots[0].id, &signed).await;
+    let used = submit(&late, &signed).await;
     let used = used.unwrap();
     for app in [&world.app, &other] {
         app.refresh_options().await;
@@ -361,10 +551,10 @@ async fn an_offer_posted_again_is_listed_the_way_the_chain_has_it() {
     let signed = world.sign_options(&world.option_terms(kind), &option_collateral(kind), 2);
     let post = async |app: &App| app.submit_options(from_hex(signed.clone())).await;
     // A chain server that is slow to show it, and one that goes away after taking it.
-    world.chain.ledger().forgetful = true;
+    world.chain.ledger().indexed = Some(0);
     let lots = post(&world.app).await.unwrap();
     assert!(lots.iter().all(|lot| lot.status == OptionStatus::Open));
-    world.chain.ledger().forgetful = false;
+    world.chain.ledger().indexed = None;
     let other = World::new(&[]);
     other.chain.ledger().leaves_after_sending = true;
     let made = other.sign_options(&other.option_terms(kind), &option_collateral(kind), 1);
@@ -372,13 +562,13 @@ async fn an_offer_posted_again_is_listed_the_way_the_chain_has_it() {
     assert_eq!(offered[0].status, OptionStatus::Open);
 
     let cancel = signed_cancel(&world, &lots[0]);
-    let cancelled = world.app.submit_option_spend(&lots[0].id, &cancel).await;
+    let cancelled = submit(&world.app, &cancel).await;
     cancelled.unwrap();
     let bought = buy(&world, &world.long, &lots[1]).await;
     let late = world.another_server(&[]);
     assert_eq!(post(&late).await.unwrap(), std::slice::from_ref(&bought));
     let used = signed_exercise(&world, &world.long, &bought);
-    let used = world.app.submit_option_spend(&bought.id, &used).await;
+    let used = submit(&world.app, &used).await;
     used.unwrap();
     let refused = post(&world.another_server(&[])).await.unwrap_err();
     assert!(refused.to_string().contains("still open"), "{refused}");
@@ -551,20 +741,24 @@ async fn there_are_no_options_on_mainnet_yet() {
 async fn a_spend_the_network_refuses_changes_nothing() {
     let world = World::new(&[]);
     let offered = offer(&world, OptionKind::Call).await;
-    let signed = world.sign_option_take(&world.long, &offered);
+    let signed = signed_take(&world, &world.long, &offered);
     world.chain.ledger().refusal = Some("mempool full".into());
-    let refused = world.app.submit_option_spend(&offered.id, &signed).await;
+    let refused = submit(&world.app, &signed).await;
     assert_eq!(refused.unwrap_err().to_string(), "mempool full");
     assert_eq!(now_on(&world.app, &offered), offered);
 
     world.chain.ledger().refusal = None;
     let app = &world.app;
-    let unknown = app.submit_option_spend("ab:0", &signed).await.unwrap_err();
-    assert_eq!(unknown.to_string(), "Option not found.");
+    // A server that does not know the offer, and a payment that has nothing to do with one.
+    let unknown = submit(&world.another_server(&[]), &signed).await;
+    assert!(unknown.unwrap_err().to_string().contains("not listed here"));
+    let payment = payment(&[(world.long.script(), 5_000)]).encode_hex();
+    let refused = submit(app, &payment).await.unwrap_err();
+    assert!(refused.to_string().contains("does not spend an option"));
     // Somebody else was faster.
-    let elsewhere = world.sign_option_take(&world.third, &offered);
+    let elsewhere = signed_take(&world, &world.third, &offered);
     world.chain.add(decode(&elsewhere));
-    let refused = app.submit_option_spend(&offered.id, &signed).await;
+    let refused = submit(app, &signed).await;
     assert!(refused.unwrap_err().to_string().contains("conflict"));
     look(&world).await;
     let holder = now_on(app, &offered).holder_pubkey;
@@ -575,18 +769,18 @@ async fn a_spend_the_network_refuses_changes_nothing() {
 async fn an_offer_is_not_sold_here_after_its_end() {
     let world = World::new(&[]);
     let lots = world.offer_options(OptionKind::Call, 2).await;
-    let signed = [0, 1].map(|lot| world.sign_option_take(&world.long, &lots[lot]));
+    let signed = [0, 1].map(|lot| signed_take(&world, &world.long, &lots[lot]));
     let end = lots[0].terms.offer_end * 1_000;
     world.set_clock(end);
-    let late = world.app.submit_option_spend(&lots[0].id, &signed[0]).await;
+    let late = submit(&world.app, &signed[0]).await;
     assert_eq!(late.unwrap_err().to_string(), "This offer has ended.");
     assert_eq!(status(&world, &lots[0]), OptionStatus::Open);
     // The writer can still take it back.
     let cancel = signed_cancel(&world, &lots[0]);
-    let cancelled = world.app.submit_option_spend(&lots[0].id, &cancel).await;
+    let cancelled = submit(&world.app, &cancel).await;
     assert_eq!(cancelled.unwrap().status, OptionStatus::Cancelled);
     world.set_clock(end - 1);
-    let bought = world.app.submit_option_spend(&lots[1].id, &signed[1]).await;
+    let bought = submit(&world.app, &signed[1]).await;
     assert_eq!(bought.unwrap().status, OptionStatus::Bought);
 }
 
@@ -602,8 +796,7 @@ async fn what_nobody_buys_or_uses_goes_home() {
         let terms = &bought.terms;
         let before = owned(&world, writer);
         let at = async |clock: i64| {
-            world.chain.ledger().tip.median_time_past = clock;
-            world.set_clock(world.now().max(clock * 1_000));
+            set_time(&world, clock);
             let before = world.chain.ledger().attempts;
             let sent = world.app.reclaim_ended_options().await.unwrap();
             let tried = world.chain.ledger().attempts - before;
@@ -615,12 +808,14 @@ async fn what_nobody_buys_or_uses_goes_home() {
         assert_eq!(at(terms.offer_end + 1).await, 1);
         assert_eq!(status(&world, &lots[1]), OptionStatus::Refunded);
         assert_eq!(status(&world, &bought), OptionStatus::Bought);
-        assert_eq!(at(terms.expiry).await, 0);
-        assert_eq!(at(terms.expiry + 1).await, 1);
+        // Somebody may still settle it for the holder.
+        let end = terms.expiry + SETTLE_SECONDS;
+        assert_eq!(at(end).await, 0);
+        assert_eq!(at(end + 1).await, 1);
         let expired = now_on(&world.app, &bought);
         assert_eq!(expired.status, OptionStatus::Expired);
         assert!(expired.closed_txid.is_some());
-        assert_eq!(at(terms.expiry + 2).await, 0);
+        assert_eq!(at(end + 2).await, 0);
 
         let (held, after) = (&bought.coin.assets, owned(&world, writer));
         let tokens = held.token.as_ref().map_or(0, |token| token.amount);
@@ -637,7 +832,7 @@ async fn one_option_that_cannot_be_sent_home_does_not_hold_up_the_rest() {
     let other = offer(&world, OptionKind::Put).await;
     world
         .chain
-        .add(decode(&world.sign_option_take(&world.long, &stuck)));
+        .add(decode(&signed_take(&world, &world.long, &stuck)));
     let clock = stuck.terms.offer_end + 1;
     world.chain.ledger().tip.median_time_past = clock;
     world.set_clock(clock * 1_000);
@@ -664,7 +859,7 @@ async fn whatever_happens_elsewhere_is_picked_up() {
         for lot in &lots[1..] {
             world
                 .chain
-                .add(decode(&world.sign_option_take(&world.long, lot)));
+                .add(decode(&signed_take(&world, &world.long, lot)));
         }
         world.chain.add(payment(&[(script, 1_000)]));
         look(&world).await;
@@ -821,7 +1016,7 @@ async fn a_use_that_vanishes_leaves_a_purchase_in_a_block_alone() {
     world.chain.confirm(&bought.coin.txid);
     look(&world).await;
     let signed = signed_exercise(&world, &world.long, &bought);
-    let used = world.app.submit_option_spend(&offered.id, &signed).await;
+    let used = submit(&world.app, &signed).await;
     world.chain.forget(&used.unwrap().closed_txid.unwrap());
     for _ in 0..10 {
         look(&world).await;
@@ -859,22 +1054,22 @@ async fn another_spend_of_the_same_coin_counts_at_once() {
     // The first buyer's payment is replaced by that of another one.
     let first = buy(&world, &world.long, &lots[0]).await;
     world.chain.forget(&first.coin.txid);
-    let second = decode(&world.sign_option_take(&world.third, &lots[0]));
+    let second = decode(&signed_take(&world, &world.third, &lots[0]));
     let txid = world.chain.add(second);
     // The writer's cancel loses against a purchase.
     let cancel = signed_cancel(&world, &lots[1]);
-    let cancelled = world.app.submit_option_spend(&lots[1].id, &cancel).await;
+    let cancelled = submit(&world.app, &cancel).await;
     let cancelled = cancelled.unwrap().closed_txid.unwrap();
     world.chain.forget(&cancelled);
-    let purchase = decode(&world.sign_option_take(&world.third, &lots[1]));
+    let purchase = decode(&signed_take(&world, &world.third, &lots[1]));
     world.chain.add(purchase);
     // A purchase loses although its buyer has used the option already.
     let used = buy(&world, &world.long, &lots[2]).await;
     let exercise = signed_exercise(&world, &world.long, &used);
-    let closed = world.app.submit_option_spend(&used.id, &exercise).await;
+    let closed = submit(&world.app, &exercise).await;
     world.chain.forget(&closed.unwrap().closed_txid.unwrap());
     world.chain.forget(&used.coin.txid);
-    let purchase = decode(&world.sign_option_take(&world.third, &lots[2]));
+    let purchase = decode(&signed_take(&world, &world.third, &lots[2]));
     world.chain.add(purchase);
 
     look(&world).await;
@@ -955,7 +1150,7 @@ async fn what_was_in_a_block_stays() {
     let bought = buy(&world, &world.long, &lots[1]).await;
     let held = buy(&world, &world.long, &lots[2]).await;
     let signed = signed_exercise(&world, &world.long, &held);
-    let used = world.app.submit_option_spend(&lots[2].id, &signed).await;
+    let used = submit(&world.app, &signed).await;
     let used = used.unwrap();
     let is_watched = |option: &OptionRecord| {
         let stored = world.app.stored_option(&option.id).unwrap();
@@ -971,7 +1166,7 @@ async fn what_was_in_a_block_stays() {
     assert!(is_watched(&lots[0]) && is_watched(&bought) && !is_watched(&used));
 
     // A chain server that knows nothing changes nothing.
-    world.chain.ledger().forgetful = true;
+    world.chain.ledger().indexed = Some(0);
     for _ in 0..15 {
         look(&world).await;
     }
@@ -998,7 +1193,7 @@ async fn a_block_gives_way_only_to_another_one() {
     }
     assert_eq!(now_on(&world.app, &offered), first);
     // Another purchase in its place says that the first one is gone.
-    let second = decode(&world.sign_option_take(&world.third, &offered));
+    let second = decode(&signed_take(&world, &world.third, &offered));
     let second = world.chain.add(second);
     look(&world).await;
     let bought = now_on(&world.app, &offered);

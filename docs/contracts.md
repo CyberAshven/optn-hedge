@@ -3,19 +3,21 @@
 OPTN Hedge has two contracts, and the difference that matters most is the oracle.
 
 1. The **hedge contract** is settled by a price that an outside oracle signs.
-2. The **option contract** has no oracle and no liquidation. The two sides swap coins at a price fixed on the first day.
+2. The **option contract** has no oracle and no liquidation. The two sides swap coins at a price fixed on the first day, and a bot normally pays out whoever forgets the last day.
 
 | | 1. Hedge contract | 2. Option contract |
 | --- | --- | --- |
 | Uses an oracle | **Yes.** One signed price decides the payout | **No.** The contract never sees a price |
 | Made for | Keeping the dollar value of BCH, or trading BCH with leverage | The right to sell or buy BCH at a fixed price, or a premium for giving that right |
 | Who locks coins | Both sides lock BCH | Only the writer: BCH, or a stablecoin token. The holder pays a premium once |
-| How it ends | At maturity, at once when the price crosses a limit, or early when both sides sign | The holder swaps at the fixed price, or does nothing and the writer gets the coins back |
+| How it ends | At maturity, at once when the price crosses a limit, or early when both sides sign | The holder swaps at the fixed price whenever they like. After the end a bot swaps for them and pays them. What is worth nothing goes back to the writer |
+| What you have to do at the end | Nothing. Anybody can send the signed price to the contract | Nothing, as long as a bot is there. Anybody can do the swap for the holder, and has to pay them for it |
 | Liquidation | Yes | None |
 | The most you can lose | Everything you locked | Holder: the premium. Writer: what the swap costs compared with the market |
-| If the oracle signs a wrong price | The payout is wrong and nobody can correct it | Nothing changes |
-| If the oracle goes silent | Coins stay locked until both sides sign an early close | Nothing changes |
-| What you rely on | The oracle | The issuer of the stablecoin token |
+| If the oracle signs a wrong price | The payout is wrong and nobody can correct it | The contract does not change. Our bot goes by the same price, so use your right yourself before the end |
+| If the oracle goes silent | Coins stay locked until both sides sign an early close | The contract does not change. Our bot waits for a price, so use your right yourself before the end |
+| If no bot is there | You can settle yourself, with the price the oracle signed | You have to use your right yourself before the end, or the writer gets the coins back 12 hours later |
+| What you rely on | The oracle | The issuer of the stablecoin token. To be paid without doing anything, also a bot |
 | OPTN fee | A share of the size, shown before you sign | None in this version |
 | Outside audit | AnyHedge has one. Our on-chain offers do not | Not yet |
 | Status | **Works on chipnet** | **Works on chipnet**, with a free test dollar |
@@ -23,6 +25,10 @@ OPTN Hedge has two contracts, and the difference that matters most is the oracle
 ## Why there are two
 
 A dollar payout needs somebody to say what BCH is worth in dollars. A contract cannot find that out by itself, so contract 1 has to trust an oracle. Contract 2 avoids the question. Nobody has to agree on a price, because the two sides hand over the coins themselves.
+
+It does not need a price at the end either. For 12 hours anybody may do the swap for the holder, and has to give the holder a share of the locked coins that starts at everything and falls slowly to nothing. The bot that is content with the least does it first, at the moment when that share is about what the right is worth. This is an auction with a falling price, and the contract never sees what BCH is worth.
+
+Whoever does the swap has to know that, at their own risk. Our bot takes the dollar price of the oracle that contract 1 uses. If that price is missing it waits, and if it is wrong the holder may get too little. No oracle can take the right itself away: the holder can use it at any time before the end, without a bot and without a price.
 
 This has a cost. Without an oracle there is no contract in which both sides lock only BCH and one of them ends up with a fixed number of dollars. Somebody has to lock the full amount that may be delivered.
 
@@ -63,10 +69,11 @@ An option is the right, not the duty, to swap at a fixed price (the strike) unti
 What the contract fixes:
 
 - The holder can swap at any time before the end, in one transaction, without asking anybody.
-- After the end anybody can send the coins back to the writer, and to nobody else. The writer keeps the premium.
+- For 12 hours after the end anybody can do it for them, and has to pay them the share above. We run a bot for it on chipnet, and anybody can run another.
+- After those 12 hours anybody can send the coins back to the writer, and to nobody else. The writer keeps the premium in every case.
 - No price enters the contract, so there is nothing to liquidate and no price to get wrong.
-- The holder decides. The contract does not swap by itself, so a holder who forgets loses the right.
-- A script can say "not before" but not "not after". The holder can still swap after the end until the coins have gone back to the writer. The network measures time about an hour late, so the server can send them back an hour or more after the end.
+- Nobody can force a bot to be there, to know the right price or to have enough coins. Ours pays out a limited amount of BCH a day, and others can use that up first. If a lot is at stake, use the right yourself before the end.
+- The network measures time up to an hour or so late, and the contract follows that clock.
 - The dollars are tokens. If their issuer fails, the contract still swaps, but for tokens that are worth less.
 
 ### Try contract 2 on chipnet
@@ -74,10 +81,12 @@ What the contract fixes:
 You need a chipnet wallet with a little chipnet BCH, as for contract 1. The dollars are TEST-USD, a free token that is worth nothing.
 
 1. Connect the wallet and open the page **Options (no oracle)**. The address of the site with `#options` at the end leads straight to it.
-2. Press **Get test dollars**. Each time you get 10,000 TEST-USD.
-3. Buy a right that is on offer. The premium is paid at once, and the option appears under **My options**.
-4. Press **Use it** before the end, and the swap happens in one transaction. That also works when it does not pay off, so you can try it right away. The page tells you which of the two is the case.
-5. Write an option yourself: choose which side you lock, the price, the premium and how long it runs. To play the buyer as well, open the page in a second browser with a second wallet. Until somebody buys it, you can take it back.
-6. Do nothing with an option until it ends. The coins go back to the writer by themselves, an hour or more after the end.
+2. Press **Get test dollars**. Each time you get 10,000 TEST-USD. You need them to use a right to buy, and to write a right to sell.
+3. Under **Buy**, say how much BCH you want to protect and for how many days, and press **Buy** at the price you like. The page picks cheap offers that together cover it, and one signature buys them all. They appear under **My options**.
+4. Press **Use now**, and the swap happens in one transaction. That also works when it does not pay off, so you can try it right away. The page tells you which of the two is the case.
+5. Or do nothing. If the right is worth something at the end, a bot normally pays you out within about half a day. On your own machine you have to [run that bot](../README.md#3-with-a-bot-that-pays-out-options) yourself.
+6. Write options yourself: choose which side you lock, the price, the premium and when they end. To play the buyer as well, open the page in a second browser with a second wallet. Until somebody buys them, you can take them back.
+
+To watch a payout on the same day, write a right to sell at ten times the market price, on offer for 1 hour and ending 3 hours from now, and buy it with the second wallet: enter 0 days there. The bot pays the holder within the first hour after the end, and the clock of the network may add another one.
 
 **What to expect:** the contract is new and has had no outside audit, so it is offered on chipnet only. Before mainnet it needs that audit and a choice of dollar tokens. The format, the limits and the API are in [options.md](options.md).

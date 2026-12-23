@@ -2,27 +2,48 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, type OptionRecord, type OracleWithTick } from '../api';
 import { loadCore, type DollarToken, type Network, type OwnedCoin } from '../core/core';
 import {
-  BUYER_DUTY,
+  BCH_DECIMALS,
+  MAX_AT_ONCE,
   MAX_LOTS,
+  STATUS,
+  USUAL_DAYS,
+  USUAL_OFFER_HOURS,
   bchText,
+  buyPrompt,
   carrierText,
   dollarText,
-  dollarsAt,
-  formatAmount,
   gainAt,
-  holderText,
+  groupText,
+  groupsOf,
+  isLive,
+  noPlanText,
   parseAmount,
+  plansFor,
   readForm,
+  readWish,
   rightText,
   sidesText,
   strikePrice,
-  swapOf,
+  timeField,
   timeText,
-  writerText,
+  timesOf,
+  usePrompt,
+  usualEnd,
+  usualPremium,
+  type Group,
   type OptionForm,
+  type Plan,
+  type ReadForm,
   type Swap,
 } from '../options';
-import { buyOption, cancelOption, claimTestDollars, exerciseOption, walletCoins, writeOptions } from '../wallet/optionActions';
+import {
+  buyOptions,
+  cancelOptions,
+  claimTestDollars,
+  exerciseOptions,
+  walletCoins,
+  writeOptions,
+} from '../wallet/optionActions';
 import type { WalletStatus, WizardConnectWallet } from '../wallet/wizardConnect';
 
 interface OptionsPageProps {
@@ -33,22 +54,43 @@ interface OptionsPageProps {
   onOpenWallet: () => void;
 }
 
+/** What every part of the page works with. */
+interface Shared {
+  token: DollarToken;
+  /** Dollars for one BCH on the market. It only informs: the contract never sees it. */
+  price: number | null;
+  /** Unix seconds. */
+  now: number;
+  busy: boolean;
+  /** Does something with the wallet, and shows what came of it. */
+  run: (action: (wallet: WizardConnectWallet) => Promise<string>) => Promise<void>;
+}
+
 const KINDS = [
-  { kind: 'put', title: 'Right to sell BCH', hint: 'Protects against a falling price', locks: 'dollars' },
-  { kind: 'call', title: 'Right to buy BCH', hint: 'Gains from a rising price', locks: 'BCH' },
+  { kind: 'put', goal: 'Protect against a fall', right: 'Right to sell BCH', locks: 'dollars' },
+  { kind: 'call', goal: 'Gain from a rise', right: 'Right to buy BCH', locks: 'BCH' },
 ] as const;
 
-const FIELDS: Array<{ name: Exclude<keyof OptionForm, 'kind'>; label: string }> = [
+const FIELDS: Array<{ name: Exclude<keyof OptionForm, 'kind'>; label: string; type?: string }> = [
   { name: 'size', label: 'BCH in one option' },
   { name: 'strike', label: 'Price of one BCH (USD)' },
-  { name: 'premium', label: 'Premium you ask (BCH)' },
+  { name: 'premium', label: 'Premium for one option (BCH)' },
   { name: 'lots', label: `Options (1 to ${MAX_LOTS})` },
   { name: 'offerHours', label: 'On offer for (hours)' },
-  { name: 'days', label: 'Runs for (days)' },
+  { name: 'end', label: 'Ends', type: 'datetime-local' },
 ];
+
+/** So many finished ones stay in sight. */
+const RECENT = 4;
 
 const muted = { color: 'var(--text-muted)', fontSize: '0.85rem' } as const;
 const spread = { display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' } as const;
+const fields = {
+  display: 'grid',
+  gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+  columnGap: 14,
+  alignItems: 'end',
+} as const;
 
 /** Why something failed. The network turns a coin that is already spent down in words nobody understands. */
 function reason(error: unknown): string {
@@ -84,6 +126,117 @@ function Balance({ coins, token }: { coins: OwnedCoin[]; token: DollarToken }) {
   );
 }
 
+function Field({ id, label, type, value, onChange }: {
+  id: string;
+  label: string;
+  type?: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      <input
+        id={id}
+        className="input mono"
+        type={type ?? 'text'}
+        inputMode={type ? undefined : 'decimal'}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    </div>
+  );
+}
+
+function KindButtons({ kind, onPick, textOf }: {
+  kind: Swap['kind'];
+  onPick: (kind: Swap['kind']) => void;
+  textOf: (side: (typeof KINDS)[number]) => string;
+}) {
+  return (
+    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+      {KINDS.map((side) => (
+        <button
+          key={side.kind}
+          type="button"
+          className={`btn btn-sm ${kind === side.kind ? 'btn-primary' : ''}`}
+          aria-pressed={kind === side.kind}
+          onClick={() => onPick(side.kind)}
+        >
+          {textOf(side)}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** How much BCH, for how long, and what that costs at each price. */
+function BuyCard({ market, ...shared }: Shared & { market: OptionRecord[] }) {
+  const { token, now } = shared;
+  const [kind, setKind] = useState<Swap['kind']>('put');
+  const [amount, setAmount] = useState('0.05');
+  const [days, setDays] = useState(`${USUAL_DAYS}`);
+  const { satoshis, seconds, problem } = readWish(amount, days);
+  const plans = plansFor(market, { kind, satoshis }, now + seconds, token);
+  return (
+    <div className="card">
+      <h3 style={{ marginTop: 0 }}>Buy</h3>
+      <KindButtons kind={kind} onPick={setKind} textOf={({ goal }) => goal} />
+      <div style={fields}>
+        <Field id="buy-amount" label={kind === 'put' ? 'BCH to protect' : 'For this much BCH'} value={amount} onChange={setAmount} />
+        <Field id="buy-days" label="For at least (days)" value={days} onChange={setDays} />
+      </div>
+      {plans.length === 0 && <p style={{ color: 'var(--text-muted)' }}>{problem ?? noPlanText(market, kind, token)}</p>}
+      {plans.map((plan) => (
+        <PlanRow key={plan.price} plan={plan} wanted={satoshis} {...shared} />
+      ))}
+    </div>
+  );
+}
+
+function PlanRow({ plan, wanted, token, price, busy, run }: Shared & { plan: Plan; wanted: bigint }) {
+  const { swap, premium, expiry } = plan;
+  const right = `${rightText(swap, token)} any time until ${timeText(expiry)}`;
+  const distance = price === null ? null : (plan.price / price - 1) * 100;
+  return (
+    <div className="card-subtle" style={{ marginTop: 10 }}>
+      <div style={spread}>
+        <strong>
+          {swap.kind === 'put' ? 'At least' : 'At most'} {plan.price.toFixed(2)} for one BCH
+        </strong>
+        {distance !== null && (
+          <span style={muted}>
+            {Math.abs(distance).toFixed(1)}% {distance < 0 ? 'below' : 'above'} the market now
+          </span>
+        )}
+      </div>
+      <div style={{ fontSize: '0.88rem', marginTop: 4 }}>
+        You may {right}.
+        {swap.satoshis < wanted && ` That covers ${bchText(swap.satoshis)} of your ${bchText(wanted)}.`}
+      </div>
+      <div style={{ ...spread, alignItems: 'center', marginTop: 6 }}>
+        <span>
+          Costs <strong className="mono">{bchText(premium)}</strong>
+          {price !== null && <span style={muted}> ({((Number(premium) / 1e8) * price).toFixed(2)} USD)</span>}, once
+        </span>
+        <button
+          type="button"
+          className="btn btn-sm btn-primary"
+          disabled={busy}
+          onClick={() =>
+            void run(async (buyer) => {
+              await buyOptions(buyer, plan.offers, buyPrompt(plan, token));
+              return `Bought. You may ${right}. It is under My options.`;
+            })
+          }
+        >
+          Buy
+        </button>
+      </div>
+    </div>
+  );
+}
+
 /** Whether using an option pays at the current price. The contract itself never looks at one. */
 function GainNow({ swap, token, price }: { swap: Swap; token: DollarToken; price: number }) {
   const gain = gainAt(swap, token, price);
@@ -96,14 +249,195 @@ function GainNow({ swap, token, price }: { swap: Swap; token: DollarToken; price
   );
 }
 
+function GroupRow({ group, token, price, now, busy, run }: Shared & { group: Group }) {
+  const { options, isHolder, swap } = group;
+  const [{ status }] = options;
+  const most = Math.min(options.length, MAX_AT_ONCE);
+  const [picked, setPicked] = useState(MAX_AT_ONCE);
+  const count = Math.min(picked, most);
+  const chosen = options.slice(0, count);
+  const canUse = isHolder && status === 'bought';
+  const canTakeBack = !isHolder && status === 'open';
+  const pays = price === null || gainAt(swap, token, price) > 0;
+  const look = canTakeBack ? 'btn-danger' : pays ? 'btn-primary' : '';
+
+  const use = async (holder: WizardConnectWallet) => {
+    await exerciseOptions(holder, chosen, usePrompt(swap, count, token));
+    return `Done: you used the right to ${rightText(timesOf(swap, count), token)}.`;
+  };
+  const takeBack = async (writer: WizardConnectWallet) => {
+    const { locked } = sidesText(timesOf(swap, count), token);
+    await cancelOptions(writer, chosen, `Take back ${count === 1 ? 'your option offer' : `${count} option offers`} with ${locked}`);
+    return `Taken back. Your ${locked} are on their way to you.`;
+  };
+
+  return (
+    <div className="card-subtle" style={{ marginTop: 8 }}>
+      <div style={spread}>
+        <strong>
+          {isHolder ? 'Your right' : 'You wrote the right'} to {rightText(timesOf(swap, options.length), token)}
+        </strong>
+        <span className="tag tag-sky">{STATUS[status]}</span>
+      </div>
+      <div style={{ fontSize: '0.88rem', marginTop: 4 }}>
+        {options.length > 1 && `${options.length} options. `}
+        {groupText(group, token, now)}
+      </div>
+      {canUse && price !== null && <GainNow swap={timesOf(swap, options.length)} token={token} price={price} />}
+      {(canUse || canTakeBack) && (
+        <div style={{ display: 'flex', gap: 8, marginTop: 6, flexWrap: 'wrap' }}>
+          {most > 1 && (
+            <select
+              className="select"
+              style={{ width: 'auto', padding: '4px 8px' }}
+              aria-label="How many"
+              value={count}
+              onChange={(e) => setPicked(Number(e.target.value))}
+            >
+              {Array.from({ length: most }, (_, index) => (
+                <option key={index} value={index + 1}>
+                  {index + 1} of {options.length}
+                </option>
+              ))}
+            </select>
+          )}
+          <button
+            type="button"
+            className={`btn btn-sm ${look}`}
+            disabled={busy}
+            onClick={() => void run(canUse ? use : takeBack)}
+          >
+            {canUse ? `Use now: ${rightText(timesOf(swap, count), token)}` : 'Take back'}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function WriteCard({ connected, ...shared }: Shared & { connected: boolean }) {
+  const { token, price, now, busy, run } = shared;
+  const [kind, setKind] = useState<Swap['kind']>('put');
+  const [typed, setTyped] = useState<Partial<OptionForm>>({});
+  // A price a little away from the market, and what that is about worth, until the writer types their own.
+  const suggested = price === null ? '' : Math.round(price * (kind === 'put' ? 0.95 : 1.05)).toString();
+  const { size = '0.01', strike = suggested, end = timeField(usualEnd(now)) } = typed;
+  const { premium = usualPremium({ kind, size, strike, end }, price, now) } = typed;
+  const { offerHours = `${USUAL_OFFER_HOURS}`, lots = '5' } = typed;
+  const form: OptionForm = { kind, size, strike, premium, offerHours, end, lots };
+  const read = readForm(form, token, now);
+  return (
+    <div className="card">
+      <h3 style={{ marginTop: 0 }}>Write options and earn the premium</h3>
+      <KindButtons
+        kind={kind}
+        onPick={(picked) => {
+          setKind(picked);
+          setTyped(({ strike: _strike, premium: _premium, ...rest }) => rest);
+        }}
+        textOf={({ right, locks }) => `${right}: you lock ${locks}`}
+      />
+      <div style={fields}>
+        {FIELDS.map(({ name, label, type }) => (
+          <Field
+            key={name}
+            id={`option-${name}`}
+            label={label}
+            type={type}
+            value={form[name]}
+            onChange={(value) => setTyped((before) => ({ ...before, [name]: value }))}
+          />
+        ))}
+      </div>
+      {read.problem !== undefined ? (
+        <div className="alert alert-error">{read.problem}</div>
+      ) : (
+        <WriterSummary read={read} token={token} />
+      )}
+      <button
+        type="button"
+        className="btn btn-primary"
+        style={{ marginTop: 12 }}
+        disabled={busy || (connected && read.problem !== undefined)}
+        onClick={() =>
+          void run(async (writer) => {
+            if (read.problem !== undefined) throw new Error(read.problem);
+            const written = await writeOptions(writer, read, token);
+            return `${written.length === 1 ? 'The option is' : `${written.length} options are`} on offer.`;
+          })
+        }
+      >
+        {connected ? 'Sign and offer' : 'Connect a wallet to write or buy'}
+      </button>
+    </div>
+  );
+}
+
+/** What a writer gives and may get, before they sign. */
+function WriterSummary({
+  read: { swap, premium, lots, offerEnd, expiry },
+  token,
+}: {
+  read: Exclude<ReadForm, { problem: string }>;
+  token: DollarToken;
+}) {
+  const { locked, paid } = sidesText(swap, token);
+  return (
+    <ul style={{ ...muted, margin: '14px 0 0', paddingLeft: 18, lineHeight: 1.55 }}>
+      <li>
+        You lock <strong>{locked}</strong>
+        {lots > 1 && ` in each of ${lots} options, ${sidesText(timesOf(swap, lots), token).locked} in all`}.
+        {swap.kind === 'put' && ` ${carrierText}`}
+      </li>
+      <li>
+        For each one that somebody buys before {timeText(offerEnd)}, you get <strong>{bchText(premium)}</strong> at once,
+        whatever happens later.
+      </li>
+      <li>
+        Until {timeText(expiry)} the buyer may take the {locked} and pay you <strong>{paid}</strong>. For about half a day
+        after that, anybody may do it for them. They will when BCH is {swap.kind === 'put' ? 'worth less' : 'worth more'}{' '}
+        than {strikePrice(swap, token).toFixed(2)}.
+      </li>
+      <li>
+        Everything else comes back to you by itself, less the miner fee. An offer that nobody has bought can be taken
+        back at any time.
+      </li>
+    </ul>
+  );
+}
+
+function HowItWorks() {
+  return (
+    <div className="card">
+      <h3 style={{ marginTop: 0 }}>How it works</h3>
+      <ul style={{ margin: 0, paddingLeft: 18, lineHeight: 1.6, fontSize: '0.9rem' }}>
+        <li>
+          Everything a buyer can get is locked before they pay. No price enters the contract, so there is no oracle and
+          no liquidation.
+        </li>
+        <li>You can use a right whenever you like. Then you get the whole swap.</li>
+        <li>
+          If you do nothing, anybody may do the swap for you after the end, and has to pay you a share of the locked
+          coins. The share starts at everything and falls to nothing within 12 hours, so whoever wants to earn from it
+          has to be quick and pay you well. What nobody has settled by then goes back to the writer.
+        </li>
+        <li>
+          On chipnet our bot does it, and anybody can run another. A bot goes by a market price, and it has only so much
+          to pay with. If its price is missing or wrong, or its coins are used up, you may get less or nothing. So if a
+          lot is at stake, use your right yourself before the end. That needs no bot and no price.
+        </li>
+        <li>The contract goes by the clock of the blocks, which is up to an hour or so behind.</li>
+      </ul>
+    </div>
+  );
+}
+
 export function OptionsPage({ oracles, network, wallet, walletStatus, onOpenWallet }: OptionsPageProps) {
   const [token, setToken] = useState<DollarToken | null>(null);
   const [market, setMarket] = useState<OptionRecord[]>([]);
   const [mine, setMine] = useState<OptionRecord[]>([]);
   const [coins, setCoins] = useState<OwnedCoin[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [kind, setKind] = useState<Swap['kind']>('put');
-  const [typed, setTyped] = useState<Partial<OptionForm>>({});
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ kind: 'error' | 'success' | 'info'; text: string } | null>(null);
 
@@ -153,7 +487,7 @@ export function OptionsPage({ oracles, network, wallet, walletStatus, onOpenWall
   };
 
   /** Every action moves coins of the wallet, and the next one has to start from what it left. */
-  const run = async (action: (wallet: WizardConnectWallet) => Promise<string>) => {
+  const run: Shared['run'] = async (action) => {
     if (!connected) return onOpenWallet();
     setBusy(true);
     setMessage({ kind: 'info', text: 'Check your wallet and approve the request there.' });
@@ -180,133 +514,20 @@ export function OptionsPage({ oracles, network, wallet, walletStatus, onOpenWall
     );
   }
 
-  // A price a little away from the current one, and a premium of 1%, until the writer types their own.
-  const size = typed.size ?? '0.01';
-  const suggested = price === null ? '' : Math.round(price * (kind === 'put' ? 0.95 : 1.05)).toString();
-  const form: OptionForm = {
-    kind,
-    size,
-    strike: typed.strike ?? suggested,
-    premium: typed.premium ?? formatAmount((parseAmount(size, 8) ?? 0n) / 100n, 8),
-    offerHours: typed.offerHours ?? '24',
-    days: typed.days ?? '7',
-    lots: typed.lots ?? '1',
-  };
-  const read = readForm(form, token);
   const now = Math.floor(Date.now() / 1000);
-  const dollarsNow = (satoshis: bigint): string =>
-    price === null ? '' : ` (${formatAmount(dollarsAt(satoshis, BigInt(Math.round(price * 100))), 2, 2)} USD)`;
-
-  const offers = market
-    .flatMap((option) => {
-      const swap = swapOf(option, token);
-      return swap && option.terms.offerEnd > now ? [{ option, swap }] : [];
-    })
-    .sort((a, b) => a.option.terms.expiry - b.option.terms.expiry || strikePrice(a.swap, token) - strikePrice(b.swap, token));
-
-  const offerRow = ({ option, swap }: { option: OptionRecord; swap: Swap }) => {
-    const strike = strikePrice(swap, token);
-    const premium = BigInt(option.terms.premiumSatoshis);
-    const distance = price === null ? null : (strike / price - 1) * 100;
-    return (
-      <div key={option.id} className="card-subtle" style={{ marginTop: 8 }}>
-        <div style={spread}>
-          <strong>
-            {swap.kind === 'put' ? 'Sell' : 'Buy'} {bchText(swap.satoshis)} for {dollarText(swap.dollars, token)}
-          </strong>
-          <span className="mono">{strike.toFixed(2)} per BCH</span>
-        </div>
-        <div style={muted}>
-          Any time until {timeText(option.terms.expiry)}
-          {distance !== null && ` · ${Math.abs(distance).toFixed(1)}% ${distance < 0 ? 'below' : 'above'} the market now`}
-        </div>
-        <div style={{ ...spread, alignItems: 'center', marginTop: 6 }}>
-          <span>
-            Premium <strong className="mono">{bchText(premium)}</strong>
-            <span style={muted}>{dollarsNow(premium)}</span>
-          </span>
-          {keys.includes(option.terms.writerPubkey) ? (
-            <span className="tag tag-sky">Your offer</span>
-          ) : (
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
-              disabled={busy}
-              onClick={() =>
-                void run(async (buyer) => {
-                  await buyOption(buyer, option, swap, token);
-                  return `Bought. You may ${rightText(swap, token)} until ${timeText(option.terms.expiry)}. See My options.`;
-                })
-              }
-            >
-              Buy this right
-            </button>
-          )}
-        </div>
-      </div>
-    );
-  };
-
-  const myRow = (option: OptionRecord) => {
-    const swap = swapOf(option, token);
-    if (!swap) return null;
-    const isHolder = option.holderPubkey !== undefined && keys.includes(option.holderPubkey);
-    const isRunning = option.status === 'bought';
-    return (
-      <div key={option.id} className="card-subtle" style={{ marginTop: 8 }}>
-        <div style={spread}>
-          <strong>
-            {isHolder ? 'You bought' : 'You wrote'}: {rightText(swap, token)}
-          </strong>
-          <span className="tag tag-sky">{option.status}</span>
-        </div>
-        <div style={{ fontSize: '0.88rem', marginTop: 4 }}>
-          {(isHolder ? holderText : writerText)(option, swap, token, now)}
-        </div>
-        {isHolder && isRunning && price !== null && <GainNow swap={swap} token={token} price={price} />}
-        {isHolder && isRunning && (
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
-            style={{ marginTop: 6 }}
-            disabled={busy}
-            onClick={() =>
-              void run(async (holder) => {
-                await exerciseOption(holder, option, swap, token);
-                return `Done: you used the right to ${rightText(swap, token)}.`;
-              })
-            }
-          >
-            Use it: {rightText(swap, token)}
-          </button>
-        )}
-        {!isHolder && option.status === 'open' && (
-          <button
-            type="button"
-            className="btn btn-sm btn-danger"
-            style={{ marginTop: 6 }}
-            disabled={busy}
-            onClick={() =>
-              void run(async (writer) => {
-                await cancelOption(writer, option, swap, token);
-                return `The offer is gone and your ${sidesText(swap, token).locked} are on their way back.`;
-              })
-            }
-          >
-            Take it back
-          </button>
-        )}
-      </div>
-    );
-  };
+  const shared: Shared = { token, price, now, busy, run };
+  const isForSale = ({ terms }: OptionRecord) => terms.offerEnd > now && !keys.includes(terms.writerPubkey);
+  const groups = groupsOf(mine, keys, token);
+  const [live, over] = [true, false].map((wanted) => groups.filter(({ options }) => isLive(options[0]) === wanted));
+  const rowOf = (group: Group) => <GroupRow key={group.options[0].id} group={group} {...shared} />;
 
   return (
     <div>
       <h2 style={{ marginTop: 0, marginBottom: 6 }}>Options without an oracle</h2>
       <p style={{ color: 'var(--text-muted)', marginTop: 0 }}>
-        A buyer pays a premium once for the right to swap BCH and dollars at a price fixed today. The writer has locked
-        everything they may have to hand over. The contract never reads a price: nobody can be liquidated, and only the
-        buyer decides whether to swap. After the end, what is locked goes back to the writer by itself.
+        Protect your BCH against a falling price, or gain from a rising one. You pay a premium once, with one signature.
+        That is the most you can lose. If your right is worth something at the end, our bot normally pays that out to
+        you, so you do not have to come back for it.
       </p>
       {network === 'chipnet' && (
         <div className="alert alert-info" style={{ ...spread, flexWrap: 'nowrap', alignItems: 'center', marginBottom: 14 }}>
@@ -332,134 +553,30 @@ export function OptionsPage({ oracles, network, wallet, walletStatus, onOpenWall
         </div>
       )}
 
-      <p style={{ ...muted, margin: '0 0 10px' }}>
-        <strong>Before you buy:</strong> a right only works while its time runs. {BUYER_DUTY}
-      </p>
       <div className="grid-2">
-        {KINDS.map(({ kind: side, title, hint }) => {
-          const rows = offers.filter(({ swap }) => swap.kind === side);
-          return (
-            <div key={side} className="card">
-              <h3 style={{ margin: 0 }}>{title}</h3>
-              <div style={muted}>{hint}</div>
-              {rows.length === 0 && <p style={{ color: 'var(--text-muted)' }}>Nothing on offer. Write one below.</p>}
-              {rows.map(offerRow)}
+        <BuyCard market={market.filter(isForSale)} {...shared} />
+        <div className="card">
+          <h3 style={{ marginTop: 0 }}>My options</h3>
+          {groups.length === 0 && (
+            <div style={{ color: 'var(--text-muted)' }}>
+              {connected ? 'This wallet has bought and written none.' : 'Connect the wallet you trade with.'}
             </div>
-          );
-        })}
+          )}
+          {live.map(rowOf)}
+          {over.slice(0, RECENT).map(rowOf)}
+          {over.length > RECENT && (
+            <details style={{ marginTop: 14 }}>
+              <summary style={{ ...muted, cursor: 'pointer' }}>{over.length - RECENT} older</summary>
+              {over.slice(RECENT).map(rowOf)}
+            </details>
+          )}
+        </div>
       </div>
 
       <div className="grid-2" style={{ marginTop: 22 }}>
-        <div className="card">
-          <h3 style={{ marginTop: 0 }}>Write an option</h3>
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            {KINDS.map(({ kind: side, title, locks }) => (
-              <button
-                key={side}
-                type="button"
-                className={`btn btn-sm ${kind === side ? 'btn-primary' : ''}`}
-                onClick={() => {
-                  setKind(side);
-                  setTyped(({ strike: _, ...rest }) => rest);
-                }}
-              >
-                {title}: you lock {locks}
-              </button>
-            ))}
-          </div>
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
-              columnGap: 14,
-              alignItems: 'end',
-            }}
-          >
-            {FIELDS.map(({ name, label }) => (
-              <div key={name} className="field">
-                <label htmlFor={`option-${name}`}>{label}</label>
-                <input
-                  id={`option-${name}`}
-                  className="input mono"
-                  inputMode="decimal"
-                  value={form[name]}
-                  onChange={(e) => {
-                    const { value } = e.target;
-                    setTyped((before) => ({ ...before, [name]: value }));
-                  }}
-                />
-              </div>
-            ))}
-          </div>
-          {read.problem !== undefined ? (
-            <div className="alert alert-error">{read.problem}</div>
-          ) : (
-            <WriterSummary read={read} token={token} />
-          )}
-          <button
-            type="button"
-            className="btn btn-primary"
-            style={{ marginTop: 12 }}
-            disabled={busy || (connected && read.problem !== undefined)}
-            onClick={() =>
-              void run(async (writer) => {
-                if (read.problem !== undefined) throw new Error(read.problem);
-                const written = await writeOptions(writer, read, token);
-                return `${written.length === 1 ? 'The option is' : `${written.length} options are`} on offer.`;
-              })
-            }
-          >
-            {connected ? 'Sign and offer' : 'Connect a wallet to write or buy'}
-          </button>
-        </div>
-
-        <div className="card">
-          <h3 style={{ marginTop: 0 }}>My options</h3>
-          {mine.length === 0 && (
-            <div style={{ color: 'var(--text-muted)' }}>
-              {connected ? 'This wallet has written and bought none.' : 'Connect the wallet you trade with.'}
-            </div>
-          )}
-          {mine.map(myRow)}
-        </div>
+        <WriteCard connected={connected} {...shared} />
+        <HowItWorks />
       </div>
     </div>
-  );
-}
-
-/** What a writer gives and may get, before they sign. */
-function WriterSummary({
-  read: { swap, premium, lots, offerSeconds, holdSeconds },
-  token,
-}: {
-  read: Exclude<ReturnType<typeof readForm>, { problem: string }>;
-  token: DollarToken;
-}) {
-  const { locked, paid } = sidesText(swap, token);
-  const now = Math.floor(Date.now() / 1000);
-  const total = { ...swap, satoshis: swap.satoshis * BigInt(lots), dollars: swap.dollars * BigInt(lots) };
-  return (
-    <ul style={{ ...muted, margin: '14px 0 0', paddingLeft: 18, lineHeight: 1.55 }}>
-      <li>
-        You lock <strong>{locked}</strong>
-        {lots > 1 && ` in each of ${lots} options, ${sidesText(total, token).locked} in all`}.
-        {swap.kind === 'put' && ` ${carrierText(swap)}`}
-      </li>
-      <li>
-        If somebody buys {lots > 1 ? 'one' : 'it'} before {timeText(now + offerSeconds)}, you get{' '}
-        <strong>{bchText(premium)}</strong> at once, whatever happens later.
-      </li>
-      <li>
-        Until {timeText(now + holdSeconds)} the buyer may take the {locked} and pay you <strong>{paid}</strong>. They will
-        do so when BCH is {swap.kind === 'put' ? 'worth less' : 'worth more'} than {strikePrice(swap, token).toFixed(2)}.
-      </li>
-      <li>
-        The network notices both times an hour or more late. Until your coins are back with you, somebody can still buy
-        or use the option.
-      </li>
-      <li>
-        If nobody does, everything comes back to you, less the miner fee. An unsold offer can be taken back at any time.
-      </li>
-    </ul>
   );
 }

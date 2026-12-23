@@ -8,6 +8,7 @@ Non-custodial, peer-to-peer derivatives for **Bitcoin Cash**. Open hedged positi
 | --- | --- | --- |
 | Uses an oracle | **Yes.** An outside oracle signs the price that decides the payout | **No.** The two sides swap coins at a price fixed on the first day |
 | Liquidation | Yes, when the price crosses a limit | None |
+| At the end | The signed price pays both sides | The holder swaps, or a bot does it for them and pays them. The bot looks at a market price, the contract does not |
 | The most you can lose | Everything you locked | Holder: the premium. Writer: what the swap costs compared with the market |
 | Status | **Works on chipnet** | **Works on chipnet**, with a free test dollar. No outside audit yet |
 
@@ -23,9 +24,9 @@ Non-custodial, peer-to-peer derivatives for **Bitcoin Cash**. Open hedged positi
 - **Settle Without OPTN:** `optn-server settle contract.json --broadcast` pays out a contract from its saved file ("Save contract file" on the Contracts page, or `GET /api/v1/contracts/:address`) using any Electrum server and oracle relay, so traders never depend on OPTN's server to get paid. Build it with `cargo build --locked --release -p optn-server`.
 - **Rust Server (`crates/optn-server`):** One small binary with the API, the order books, contract funding and settlement. The contract math, scripts and signatures are in `crates/optn-core`, which gives the same bytes as the vendored AnyHedge library.
 - **Rust Matching Engine (`crates/optn-match`):** Deterministic batch auction for premium series, cleared once per oracle price update. Anyone can re-run a published batch and get the same fills and hashes.
-- **Reference Market Maker (`crates/optn-mm`):** A Rust bot that quotes both sides of each series around a mid premium and funds its own fills automatically, so the book is never empty.
+- **Reference Market Maker (`crates/optn-mm`):** A Rust bot that quotes both sides of each series around a mid premium and funds its own fills automatically, so the book is never empty. It also settles options that have ended.
 - **On-Chain Offers:** Lock coins once with the terms you accept, then walk away. Anyone can fill the offer into a contract with exactly those terms, in full or in part, and nobody needs your signature again. Cancel at any time; an expired offer is sent back to you. See [docs/onchain-offers.md](docs/onchain-offers.md).
-- **Options Without an Oracle:** The writer locks BCH or dollar tokens, the buyer pays a premium for the right to swap at a fixed price until a fixed date. The contract never reads a price, so nothing can be liquidated. On chipnet only until it is audited. See [docs/options.md](docs/options.md).
+- **Options Without an Oracle:** The writer locks BCH or dollar tokens, the buyer pays a premium for the right to swap at a fixed price until a fixed date. A holder who does nothing is normally paid out too: after the end anybody may swap for them, and has to give them a share that starts at everything and falls until it pays somebody to do it. Our bot does, but nobody has to, so with a lot at stake the holder should swap before the end. The contract never reads a price, so nothing can be liquidated. On chipnet only until it is audited. See [docs/options.md](docs/options.md).
 - **Independent Start-Price Check:** New contracts stop when the settlement oracle's BCH/USD price is more than 2% away from Chainlink's, or when Chainlink cannot be read. Contracts that are already open settle on their own oracle only.
 - **Signed Orders with Proof of Funds:** Orders are signed by the trader's key and must point at unspent coins locked to that key that cover the order. Each fill becomes its own contract, started at the oracle price published after the batch closed.
 - **Wallet Connection with WizardConnect:** Pair Paytaca, Selene or any WizardConnect wallet by QR code or `wiz://` link (Nostr relay, no account or API key). The wallet shares its public keys; it signs each order and funding transaction, and keys never leave it.
@@ -157,7 +158,18 @@ docker compose --profile oracle up -d --build
 
 If `oracle` ever goes down, `server` automatically fails over to `FALLBACK_ORACLE_RELAY_URL` and automatically switches back once `oracle` recovers.
 
-### 3. Public HTTPS
+### 3. With a bot that pays out options
+
+On chipnet the site offers options too, and somebody has to pay them out at the end. Run a bot for that next to the server. Give it a wallet of its own, put the key of that wallet into a file that only you can read, set `BOT_WALLET_FILE=/abs/path/bot-wallet.json` in `.env`, then run:
+
+```bash
+docker compose --profile bot up -d --build
+docker compose --profile bot logs bot   # shows the address of the bot: send it some chipnet coins
+```
+
+It settles options and does nothing else. What it pays, and what limits that, is described in [crates/optn-mm](crates/optn-mm/README.md).
+
+### 4. Public HTTPS
 
 Point a domain's DNS at the server and open ports 80 and 443. In `.env` set `DOMAIN=your.domain`, `WEB_BIND=127.0.0.1` and `WEB_PORT=8081`, then:
 
@@ -167,7 +179,7 @@ docker compose --profile https up -d --build
 
 Caddy (`Caddyfile`) obtains and renews the certificate itself, redirects HTTP to HTTPS, and adds HSTS and the usual security headers.
 
-### 4. Check before you open
+### 5. Check before you open
 
 `docker compose run --rm server optn-server preflight` (without Docker: `optn-server preflight`) reads the same settings as the server and reports what is wrong or missing: payout addresses and their network, every Electrum server's height, the oracle's price age and end date, the Chainlink check, the database, backups and the order size cap. It changes nothing and exits with an error while a check fails.
 
