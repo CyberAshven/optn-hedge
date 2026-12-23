@@ -3,6 +3,8 @@
 //! takes both back. `apps/web/src/core/core.ts` is the other end.
 
 mod hedge;
+#[cfg(test)]
+mod hedge_tests;
 
 use hedge::{
     cancel_offer, choose_coins, close_contract, offer_limits, prove_cancel, prove_order,
