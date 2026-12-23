@@ -224,13 +224,17 @@ export function App() {
     setOffers((prev) => prev.filter((o) => o.id !== offerId));
   };
 
+  const openContract = (address: string) => {
+    setSelectedContractAddr(address);
+    openTab('contracts');
+  };
+
   const handleContractMatched = (contract: MatchedContract) => {
     setContracts((prev) => [
       contract,
       ...prev.filter((c) => c.contractAddress !== contract.contractAddress),
     ]);
-    setSelectedContractAddr(contract.contractAddress);
-    openTab('contracts');
+    openContract(contract.contractAddress);
   };
 
   const handleContractUpdated = (contract: MatchedContract) => {
@@ -278,6 +282,7 @@ export function App() {
             wallet={wallet}
             walletStatus={walletStatus}
             onOpenWallet={() => setWalletOpen(true)}
+            onOpenContract={openContract}
           />
         )}
         {activeTab === 'offers' && (
@@ -315,6 +320,7 @@ export function App() {
             selectedAddress={selectedContractAddr}
             onSelectAddress={setSelectedContractAddr}
             onContractUpdated={handleContractUpdated}
+            identity={identity}
             wallet={wallet}
             walletStatus={walletStatus}
             onOpenWallet={() => setWalletOpen(true)}

@@ -2,6 +2,8 @@ import { useEffect, useState, type JSX } from 'react';
 import QRCode from 'qrcode';
 import { api } from '../api';
 import { FeeBreakdown } from '../components/FeeBreakdown';
+import type { UserIdentity } from '../components/Navbar';
+import { sortContracts } from '../contracts';
 import { useCore } from '../core/useCore';
 import type { MatchedContract } from '../types';
 import {
@@ -21,6 +23,7 @@ interface ContractsPageProps {
   selectedAddress: string | null;
   onSelectAddress: (address: string) => void;
   onContractUpdated: (contract: MatchedContract) => void;
+  identity: UserIdentity | null;
   wallet: WizardConnectWallet | null;
   walletStatus: WalletStatus;
   onOpenWallet: () => void;
@@ -268,18 +271,55 @@ function saveContractFile(contract: MatchedContract): void {
   URL.revokeObjectURL(url);
 }
 
+function ContractList({ title, contracts, selected, onSelect }: {
+  title: string;
+  contracts: MatchedContract[];
+  selected: MatchedContract | null;
+  onSelect: (address: string) => void;
+}) {
+  return (
+    <section className="contract-list">
+      <h3>{title}</h3>
+      {contracts.map(({ contractAddress, unitCode, mode, status }) => (
+        <button
+          key={contractAddress}
+          type="button"
+          aria-pressed={contractAddress === selected?.contractAddress}
+          onClick={() => onSelect(contractAddress)}
+        >
+          <span>
+            <strong>
+              {unitCode}/BCH ({mode.toUpperCase()})
+            </strong>
+            <span className="tag tag-sky">{status}</span>
+          </span>
+          <span className="mono">{contractAddress}</span>
+        </button>
+      ))}
+    </section>
+  );
+}
+
 export function ContractsPage({
   contracts,
   selectedAddress,
   onSelectAddress,
   onContractUpdated,
+  identity,
   wallet,
   walletStatus,
   onOpenWallet,
 }: ContractsPageProps) {
+  const records = loadOrderRecords();
+  const isMine = (contract: MatchedContract) =>
+    [contract.shortMutualRedeemPublicKey, contract.longMutualRedeemPublicKey].includes(identity?.publicKey ?? '') ||
+    myOrder(contract, records) !== undefined ||
+    (wallet !== null && walletSideForContract(wallet, contract) !== null);
+  const { mine, others } = sortContracts(contracts, isMine);
   const selected =
     contracts.find((c) => c.contractAddress === selectedAddress) ??
-    contracts[0] ??
+    mine[0] ??
+    others[0] ??
     null;
 
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
@@ -380,52 +420,17 @@ export function ContractsPage({
       ) : (
         <div className="grid-trade">
           <div className="card">
-            <h3 style={{ marginTop: 0 }}>Contract History ({contracts.length})</h3>
-            <div style={{ display: 'grid', gap: 8 }}>
-              {contracts.map((c) => (
-                <button
-                  key={c.contractAddress}
-                  type="button"
-                  onClick={() => onSelectAddress(c.contractAddress)}
-                  style={{
-                    textAlign: 'left',
-                    padding: '10px 12px',
-                    borderRadius: 9,
-                    border:
-                      selected?.contractAddress === c.contractAddress
-                        ? '1px solid var(--emerald)'
-                        : '1px solid var(--border)',
-                    background: 'var(--bg-input)',
-                    color: 'var(--text)',
-                    cursor: 'pointer',
-                  }}
-                >
-                  <div
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      gap: 8,
-                    }}
-                  >
-                    <strong>
-                      {c.unitCode}/BCH ({c.mode.toUpperCase()})
-                    </strong>
-                    <span className="tag tag-sky">{c.status}</span>
-                  </div>
-                  <div
-                    className="mono"
-                    style={{
-                      fontSize: '0.76rem',
-                      color: 'var(--text-muted)',
-                      marginTop: 4,
-                      wordBreak: 'break-all',
-                    }}
-                  >
-                    {c.contractAddress}
-                  </div>
-                </button>
-              ))}
-            </div>
+            {mine.length > 0 && (
+              <ContractList title={`Yours (${mine.length})`} contracts={mine} selected={selected} onSelect={onSelectAddress} />
+            )}
+            {others.length > 0 && (
+              <ContractList
+                title={mine.length > 0 ? `Everybody else (${others.length})` : `All contracts (${others.length})`}
+                contracts={others}
+                selected={selected}
+                onSelect={onSelectAddress}
+              />
+            )}
           </div>
 
           {selected && (

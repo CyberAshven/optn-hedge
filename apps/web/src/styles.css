@@ -436,6 +436,47 @@ th {
   letter-spacing: 0.04em;
 }
 
+.contract-list {
+  display: grid;
+  gap: 8px;
+}
+
+.contract-list + .contract-list {
+  margin-top: 24px;
+}
+
+.contract-list h3 {
+  margin: 0 0 4px;
+}
+
+.contract-list button {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  text-align: left;
+  color: var(--text);
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.contract-list button[aria-pressed='true'] {
+  border-color: var(--emerald);
+}
+
+.contract-list button > span:first-child {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.contract-list button > .mono {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  word-break: break-all;
+}
+
 .tag {
   display: inline-block;
   padding: 3px 8px;

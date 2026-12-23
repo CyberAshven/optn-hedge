@@ -14,9 +14,10 @@ interface AuctionPageProps {
   wallet: WizardConnectWallet | null;
   walletStatus: WalletStatus;
   onOpenWallet: () => void;
+  onOpenContract: (address: string) => void;
 }
 
-export function AuctionPage({ wallet, walletStatus, onOpenWallet }: AuctionPageProps) {
+export function AuctionPage({ wallet, walletStatus, onOpenWallet, onOpenContract }: AuctionPageProps) {
   const [series, setSeries] = useState<SeriesSummaryDto[]>([]);
   const [unavailable, setUnavailable] = useState<string | null>(null);
   const [product, setProduct] = useState('HEDGE');
@@ -281,11 +282,14 @@ export function AuctionPage({ wallet, walletStatus, onOpenWallet }: AuctionPageP
               {order?.rejectReason && (
                 <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>Reason: {order.rejectReason}</div>
               )}
-              {order?.contractAddresses.length ? (
-                <div style={{ fontSize: '0.8rem' }}>
-                  {order.contractAddresses.length} contract(s); fund them on the Contracts tab.
+              {order?.contractAddresses.map((address) => (
+                <div key={address} style={{ marginTop: 6, fontSize: '0.8rem' }}>
+                  Matched. Both sides have to fund a new contract soon, or it is cancelled.{' '}
+                  <button type="button" className="btn btn-sm btn-primary" onClick={() => onOpenContract(address)}>
+                    Open the contract
+                  </button>
                 </div>
-              ) : null}
+              ))}
               {order?.status === 'open' && connected && (
                 <button
                   type="button"
