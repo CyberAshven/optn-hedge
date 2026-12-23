@@ -1,0 +1,120 @@
+//! What a writer of options starts from: about what a right is worth, and when
+//! options usually end. No contract knows either of them.
+
+use crate::offer::CHANGE_DUST;
+use crate::option::OptionKind;
+
+/// How far BCH moves in a year, in percent: what the page and the bot expect.
+pub const USUAL_VOLATILITY: u32 = 70;
+const DAY: i64 = 86_400;
+/// The least of a premium that is not a round number of these.
+const STEP: f64 = 100.0;
+
+/// The cumulative normal distribution (Abramowitz and Stegun 26.2.17).
+fn normal(x: f64) -> f64 {
+    let t = 1.0 / (1.0 + 0.2316419 * x.abs());
+    let factors = [
+        1.330274429,
+        -1.821255978,
+        1.781477937,
+        -0.356563782,
+        0.31938153,
+    ];
+    let series = factors.iter().fold(0.0, |sum, factor| (sum + factor) * t);
+    let tail = series * (-x * x / 2.0).exp() / std::f64::consts::TAU.sqrt();
+    if x > 0.0 {
+        1.0 - tail
+    } else {
+        tail
+    }
+}
+
+/// About what a right is worth, as a part of the BCH it is for, when BCH moves by
+/// `volatility` percent a year (Black and Scholes, without interest). `level` is
+/// the price of the right as a part of the market's.
+pub fn fair_share(kind: OptionKind, level: f64, seconds: i64, volatility: u32) -> f64 {
+    let years = seconds as f64 / (365 * DAY) as f64;
+    let spread = f64::from(volatility) / 100.0 * years.sqrt();
+    let upper = spread / 2.0 - level.ln() / spread;
+    let call = normal(upper) - level * normal(upper - spread);
+    match kind {
+        OptionKind::Call => call,
+        OptionKind::Put => call + level - 1.0,
+    }
+}
+
+/// What to ask for `share` of so many satoshis: a round number, and never less
+/// than the contract wants.
+pub fn premium(satoshis: i64, share: f64) -> i64 {
+    let round = (satoshis as f64 * share / STEP).ceil() * STEP;
+    (round as i64).max(CHANGE_DUST as i64)
+}
+
+/// When an option ends that runs for at least `days` from `start` on: at 12:00
+/// UTC, and from a week on always on a Friday. What many people write ends
+/// together that way, so it can be compared, and bought together.
+pub fn usual_end(start: i64, days: i64) -> i64 {
+    let noon = |day: i64| day * DAY + DAY / 2;
+    let earliest = start + days * DAY;
+    let first = (earliest - DAY / 2 + DAY - 1).div_euclid(DAY);
+    // The first of January 1970 was a Thursday.
+    let to_friday = if days < 7 {
+        0
+    } else {
+        (1 - first).rem_euclid(7)
+    };
+    noon(first + to_friday)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_right_is_worth_more_the_longer_it_runs_and_the_nearer_it_is() {
+        let share = |kind, level, days: i64| fair_share(kind, level, days * DAY, 70);
+        let near = |found: f64, expected: f64| {
+            assert!((found - expected).abs() < 1e-6, "{found} is not {expected}");
+        };
+        // Worked out with an exact normal distribution.
+        near(share(OptionKind::Call, 1.0, 28), 0.077226);
+        near(share(OptionKind::Put, 1.0, 28), 0.077226);
+        near(share(OptionKind::Put, 0.95, 7), 0.017843);
+        near(share(OptionKind::Call, 1.05, 7), 0.019535);
+        // Far away it is worth nothing, and deep in it the difference to the market.
+        near(share(OptionKind::Put, 0.5, 7), 0.0);
+        near(share(OptionKind::Call, 0.5, 7), 0.5);
+        near(share(OptionKind::Put, 1.5, 7), 0.5);
+        let calm = fair_share(OptionKind::Call, 1.0, 28 * DAY, 35);
+        assert!((0.038..0.039).contains(&calm), "{calm}");
+    }
+
+    #[test]
+    fn a_premium_is_a_round_number_that_the_contract_takes() {
+        assert_eq!(premium(1_000_000, 0.017843), 17_900);
+        assert_eq!(premium(1_000_000, 0.0179), 17_900);
+        assert_eq!(premium(1_000_000, 0.0), 546);
+        assert_eq!(premium(1_000_000, 0.000546), 600);
+        // The normal distribution above can be a little off below nothing.
+        assert_eq!(premium(1_000_000, -0.00001), 546);
+    }
+
+    #[test]
+    fn options_end_together() {
+        // Friday, 1 January 2027 at 12:00 UTC.
+        let friday = 1_798_804_800i64;
+        assert_eq!(friday.rem_euclid(DAY), DAY / 2);
+        let week = 7 * DAY;
+        assert_eq!(usual_end(friday - week, 7), friday);
+        assert_eq!(usual_end(friday - week + 1, 7), friday + week);
+        assert_eq!(usual_end(friday - 2 * week + 1, 7), friday);
+        assert_eq!(usual_end(friday - 30 * DAY, 30), friday);
+        assert_eq!(usual_end(friday - 30 * DAY + 1, 30), friday + week);
+        // A short one ends on any day.
+        assert_eq!(usual_end(friday - DAY, 1), friday);
+        assert_eq!(usual_end(friday - DAY + 1, 1), friday + DAY);
+        assert_eq!(usual_end(friday - 6 * DAY, 6), friday);
+        assert_eq!(usual_end(friday, 0), friday);
+        assert_eq!(usual_end(friday + 1, 0), friday + DAY);
+    }
+}

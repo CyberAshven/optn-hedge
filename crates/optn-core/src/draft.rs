@@ -1,10 +1,15 @@
 //! Transactions for a wallet to sign. A draft starts with what a contract needs
 //! to spend and to pay; coins of the wallet make up the difference.
 
-use crate::crypto::{hash160, parse_public_key};
-use crate::offer::{Coin, Unsigned, CHANGE_DUST, P2PKH_INPUT_BYTES, P2PKH_OUTPUT_BYTES};
-use crate::script::p2pkh_locking_bytecode;
-use crate::tx::{parse_txid, Assets, TokenAmount, TxInput, TxOutput, SEQUENCE_FINAL};
+use crate::crypto::{hash160, parse_public_key, Key};
+use crate::offer::{
+    Coin, Unsigned, CHANGE_DUST, P2PKH_INPUT_BYTES, P2PKH_OUTPUT_BYTES, SIGNATURE_PLACEHOLDER,
+};
+use crate::script::{p2pkh_locking_bytecode, read_pushes};
+use crate::tx::{
+    parse_txid, Assets, TokenAmount, Transaction, TxInput, TxOutput, SEQUENCE_FINAL,
+    SIGHASH_ALL_UTXOS_FORKID,
+};
 use crate::wallet_connect::{sign_request, ContractCall};
 use crate::{bail, Result};
 use serde::{Deserialize, Serialize};
@@ -230,6 +235,34 @@ impl Draft {
         let outpoint = coin.outpoint();
         let inputs = &self.unsigned.transaction.inputs;
         inputs.iter().any(|input| input.outpoint() == outpoint)
+    }
+
+    /// The transaction with every signature that is asked for, all by one key.
+    pub fn sign(self, key: &Key) -> Result<Transaction> {
+        let sources = self.unsigned.sources;
+        let mut transaction = self.unsigned.transaction;
+        for (index, signer) in self.signers {
+            if signer != key.public_key_hex() {
+                bail!("Input {index} is signed by {signer}, which is another key.");
+            }
+            let unlocking = &transaction.inputs[index].unlocking_bytecode;
+            let Some(redeem_script) = read_pushes(unlocking)?.pop() else {
+                transaction.sign_p2pkh_input(index, key, &sources)?;
+                continue;
+            };
+            let sighash_type = SIGHASH_ALL_UTXOS_FORKID;
+            let digest = transaction.sighash(index, &redeem_script, &sources, sighash_type)?;
+            // The first thing on the stack of a contract is the signature it wants.
+            let unlocking = &mut transaction.inputs[index].unlocking_bytecode;
+            let place = unlocking.get_mut(1..=SIGNATURE_PLACEHOLDER.len());
+            let Some(place) = place.filter(|place| **place == SIGNATURE_PLACEHOLDER) else {
+                bail!("Input {index} has no place for a signature.");
+            };
+            let (signature, kind) = place.split_at_mut(64);
+            signature.copy_from_slice(&key.sign_schnorr(&digest));
+            kind.copy_from_slice(&[sighash_type]);
+        }
+        Ok(transaction)
     }
 
     /// The request for a wallet to sign its inputs.

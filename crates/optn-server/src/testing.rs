@@ -576,7 +576,7 @@ impl World {
         let writer = &self.short;
         self.fund(writer, 100_000_000 * (lots as i64 + 1));
         self.fund_dollars(writer, 100_000 * lots as i64);
-        let draft = build_offers(terms, collateral, lots, &self.wallet(writer));
+        let draft = build_offers(terms, collateral, lots, &[], &self.wallet(writer));
         writer.sign_draft(draft.unwrap())
     }
 

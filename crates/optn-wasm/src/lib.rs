@@ -182,7 +182,10 @@ impl Request {
                 lots,
                 wallet,
                 prompt,
-            } => (build_offers(&terms, &collateral, lots, &wallet)?, prompt),
+            } => (
+                build_offers(&terms, &collateral, lots, &[], &wallet)?,
+                prompt,
+            ),
             Request::TakeOptions {
                 offers,
                 wallet,
