@@ -23,8 +23,8 @@ pub struct DollarToken {
 /// Test dollars one claim gives: 10,000.00.
 pub const TEST_DOLLARS_PER_CLAIM: i64 = 1_000_000;
 const TEST_DOLLAR: DollarToken = DollarToken {
-    category: "0000000000000000000000000000000000000000000000000000000000000000",
-    symbol: "tUSD",
+    category: "9b785712700e540bd2cdf87a62588c7d19987c4da9d93c2a32d00188b90bc7ef",
+    symbol: "TEST-USD",
     name: "OPTN Hedge test dollar",
     decimals: 2,
 };

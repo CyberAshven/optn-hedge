@@ -2,7 +2,6 @@
  * The Rust core (`crates/optn-wasm`) in the browser: it builds every transaction of an option from the terms this page
  * shows, so what the wallet signs never depends on what a server says. `npm run build:core` makes `optn.wasm`.
  */
-import wasmUrl from './optn.wasm?url';
 
 export type Network = 'mainnet' | 'chipnet';
 
@@ -103,7 +102,7 @@ let core: Promise<Core> | undefined;
 
 /** Loads the core once, when a page first needs it. */
 export function loadCore(): Promise<Core> {
-  core ??= fetch(wasmUrl)
+  core ??= fetch(new URL('./optn.wasm', import.meta.url))
     .then((response) => {
       if (!response.ok) throw new Error(`The page could not load its core (HTTP ${response.status}).`);
       return response.arrayBuffer();

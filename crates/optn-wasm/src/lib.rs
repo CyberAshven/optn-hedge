@@ -177,7 +177,7 @@ mod tests {
     fn a_bad_request_is_answered_with_the_reason() {
         let ask = |request: &str| answer(request.as_bytes());
         let tokens = ask(r#"{"method":"dollarTokens","network":"chipnet"}"#);
-        assert_eq!(tokens["ok"][0]["symbol"], "tUSD");
+        assert_eq!(tokens["ok"][0]["symbol"], "TEST-USD");
         let none = ask(r#"{"method":"dollarTokens","network":"mainnet"}"#);
         assert_eq!(none, json!({ "ok": [] }));
         let faucet = ask(r#"{"method":"faucetAddress","network":"mainnet"}"#);
