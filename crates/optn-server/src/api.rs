@@ -6,7 +6,7 @@ use crate::auction::{required_funds, SubmitOrderRequest, MAX_LISTED_BATCHES, MAX
 use crate::chain::{all, Utxo};
 use crate::close::MutualCloseRequest;
 use crate::funding::{FundingInputsRequest, FundingSignatureRequest};
-use crate::limits::classify;
+use crate::limits::{classify, RateLimiter, TrustProxy};
 use crate::offers::{SubmitOfferRequest, MAX_LISTED_OFFERS};
 use crate::options::OptionsQuery;
 use crate::orderbook::{CancelRequest, CreateOfferRequest, OfferFilter, TakeRequest};
@@ -60,10 +60,10 @@ const SECURITY_HEADERS: [(HeaderName, HeaderValue); 3] = [
 ];
 
 type Server = State<Arc<App>>;
-type Reply = Result<Response, Refusal>;
+pub type Reply = Result<Response, Refusal>;
 
 /// An answer that is not a result: `{"error": "..."}` with its status.
-struct Refusal(StatusCode, String);
+pub struct Refusal(StatusCode, String);
 
 impl From<Error> for Refusal {
     fn from(error: Error) -> Refusal {
@@ -105,7 +105,7 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Body<T> {
 }
 
 /// What stands after the `?`.
-struct Params<T>(T);
+pub struct Params<T>(pub T);
 
 impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for Params<T> {
     type Rejection = Refusal;
@@ -190,27 +190,36 @@ pub fn router(app: Arc<App>) -> Router {
         .with_state(app)
 }
 
+async fn admit(
+    State(app): Server,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let (trust, limiter) = (&app.config.trust_proxy, &app.limiter);
+    answer_within_limits(trust, limiter, app.now_ms(), peer, request, next).await
+}
+
 #[derive(Clone, Copy)]
 struct Client(IpAddr);
 
 /// Every request passes here: it is counted against its sender's limit, and
 /// the answer gets the security headers.
-async fn admit(
-    State(app): Server,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+pub async fn answer_within_limits(
+    trust: &TrustProxy,
+    limiter: &RateLimiter,
+    now_ms: i64,
+    peer: SocketAddr,
     mut request: Request,
     next: Next,
 ) -> Response {
     let forwarded = request.headers().get_all("x-forwarded-for").iter();
     let forwarded: Vec<&str> = forwarded.filter_map(|value| value.to_str().ok()).collect();
-    let trust = &app.config.trust_proxy;
     let client = trust.client(peer.ip(), &forwarded.join(","));
     request.extensions_mut().insert(Client(client));
 
     let class = classify(request.method().as_str(), request.uri().path());
-    let admitted = class.map_or(Ok(()), |class| {
-        app.limiter.take(class, client, app.now_ms())
-    });
+    let admitted = class.map_or(Ok(()), |class| limiter.take(class, client, now_ms));
     let mut response = match admitted {
         Ok(()) => next.run(request).await,
         Err(seconds) => {
@@ -242,7 +251,7 @@ async fn needs_chain(State(app): Server, request: Request, next: Next) -> Respon
     Refusal(StatusCode::SERVICE_UNAVAILABLE, reason.into()).into_response()
 }
 
-async fn no_such_route() -> Refusal {
+pub async fn no_such_route() -> Refusal {
     Refusal(StatusCode::NOT_FOUND, "There is no such API route.".into())
 }
 

@@ -6,8 +6,8 @@ use crate::http::Http;
 use crate::records::{OptionRecord, OptionStatus};
 use crate::store::Store;
 use crate::testing::{
-    dollars, funding_of, option_coins, option_collateral, payment_of, spending, TempDir, Trader,
-    World, COIN, SERIES, WEEK,
+    self, dollars, funding_of, option_coins, option_collateral, payment_of, spending, TempDir,
+    Trader, World, COIN, SERIES, WEEK,
 };
 use optn_core::address::Network;
 use optn_core::draft::{Holding, WalletCoin};
@@ -21,15 +21,10 @@ use optn_mm::{Bot, Config as BotConfig};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 
-/// Serves the API on a free port of this machine.
 async fn serve(app: &Arc<App>) -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let service = router(app.clone()).into_make_service_with_connect_info::<SocketAddr>();
-    tokio::spawn(async move { axum::serve(listener, service).await });
-    address
+    testing::serve(router(app.clone())).await
 }
 
 /// Serves the API behind a proxy that loses the answers to the requests in
@@ -46,11 +41,7 @@ async fn serve_behind_proxy(app: &Arc<App>, lost: Arc<Mutex<String>>) -> Endpoin
             }
         }
     });
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let service = router(app.clone()).layer(proxy);
-    let service = service.into_make_service_with_connect_info::<SocketAddr>();
-    tokio::spawn(async move { axum::serve(listener, service).await });
+    let address = testing::serve(router(app.clone()).layer(proxy)).await;
     Endpoint::parse(&format!("http://{address}")).unwrap()
 }
 

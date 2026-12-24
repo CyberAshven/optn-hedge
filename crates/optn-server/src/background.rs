@@ -12,20 +12,28 @@ use tokio::task::JoinSet;
 use tokio::time::{Interval, MissedTickBehavior};
 
 const FUNDING_POLL: Duration = Duration::from_secs(15);
-const LIMITER_CLEANUP: Duration = Duration::from_secs(60);
+pub const LIMITER_CLEANUP: Duration = Duration::from_secs(60);
 
 /// Becomes `true` when the server stops.
 pub type Stop = watch::Receiver<bool>;
 
 /// Rounds of one job. A round that takes longer than the period delays the next.
-struct Rounds {
+pub struct Rounds {
     timer: Interval,
     stop: Stop,
 }
 
 impl Rounds {
+    /// The first round is due at once.
+    pub fn every(period: Duration, stop: &Stop) -> Rounds {
+        let mut timer = tokio::time::interval(period);
+        timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let stop = stop.clone();
+        Rounds { timer, stop }
+    }
+
     /// Waits for the next round; `false` when the server stops.
-    async fn next(&mut self) -> bool {
+    pub async fn next(&mut self) -> bool {
         tokio::select! {
             _ = self.stop.wait_for(|stop| *stop) => false,
             _ = self.timer.tick() => true,
@@ -36,12 +44,7 @@ impl Rounds {
 /// Starts every job. They end after `stop` turns true, each at the end of its round.
 pub fn start(app: &Arc<App>, stop: &Stop) -> JoinSet<()> {
     let mut jobs = JoinSet::new();
-    let every = |period: Duration| {
-        let mut timer = tokio::time::interval(period);
-        timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let stop = stop.clone();
-        (app.clone(), Rounds { timer, stop })
-    };
+    let every = |period| (app.clone(), Rounds::every(period, stop));
 
     let (priced, new_prices) = watch::channel(());
     let (this, mut rounds) = every(app.config.oracle_poll);

@@ -1,6 +1,6 @@
 # Chipnet demo
 
-A public test deployment on BCH chipnet (test coins, no real value): the server, the web app and the reference market maker (`crates/optn-mm`), each in a locked-down container (read-only filesystem, no Linux capabilities, non-root where the image allows, memory and process limits). Only the web container is published, on `127.0.0.1`.
+A public test deployment on BCH chipnet (test coins, no real value): the server, a relay for the oracle prices, the web app and the reference market maker (`crates/optn-mm`), each in a locked-down container (read-only filesystem, no Linux capabilities, non-root where the image allows, memory and process limits). Only the web container is published, on `127.0.0.1`.
 
 1. Create `deploy/chipnet-demo/.env` (never commit it):
 

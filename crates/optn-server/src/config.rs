@@ -9,7 +9,7 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
-const DEFAULT_RELAY_URL: &str = "https://oracles.generalprotocols.com";
+pub const DEFAULT_RELAY_URL: &str = "https://oracles.generalprotocols.com";
 const DEFAULT_CHAINLINK_RPC_URLS: &str =
     "https://bsc-dataseed.binance.org,https://bsc-rpc.publicnode.com";
 const DEFAULT_ELECTRUM_MAINNET: &str = "fulcrum.greyh.at:50002,bch.imaginary.cash:50002";
@@ -62,15 +62,16 @@ pub struct Config {
     pub ws_max_per_ip: usize,
 }
 
-struct Settings<F>(F);
+/// Reads settings by name. One that is not understood stops the start.
+pub struct Settings<F>(pub F);
 
 impl<F: Fn(&str) -> Option<String>> Settings<F> {
-    fn text(&self, name: &str) -> Option<String> {
+    pub fn text(&self, name: &str) -> Option<String> {
         let value = (self.0)(name)?.trim().to_string();
         (!value.is_empty()).then_some(value)
     }
 
-    fn list(&self, name: &str, default: &str) -> Vec<String> {
+    pub fn list(&self, name: &str, default: &str) -> Vec<String> {
         let text = self.text(name).unwrap_or_else(|| default.to_string());
         text.split(',')
             .map(str::trim)
@@ -79,13 +80,13 @@ impl<F: Fn(&str) -> Option<String>> Settings<F> {
             .collect()
     }
 
-    fn url(&self, name: &str) -> Option<String> {
+    pub fn url(&self, name: &str) -> Option<String> {
         let url = self.text(name)?.trim_end_matches('/').to_string();
         (!url.is_empty()).then_some(url)
     }
 
     /// A whole number from `min`; unset gives the default.
-    fn number(&self, name: &str, min: u32, default: u32) -> Result<u32> {
+    pub fn number(&self, name: &str, min: u32, default: u32) -> Result<u32> {
         let Some(text) = self.text(name) else {
             return Ok(default);
         };
@@ -95,8 +96,35 @@ impl<F: Fn(&str) -> Option<String>> Settings<F> {
         }
     }
 
-    fn millis(&self, name: &str, default: u32) -> Result<Duration> {
+    pub fn port(&self, name: &str, default: u32) -> Result<u16> {
+        match self.number(name, 1, default)?.try_into() {
+            Ok(port) => Ok(port),
+            Err(_) => bail!("{name} must be at most 65535."),
+        }
+    }
+
+    pub fn millis(&self, name: &str, default: u32) -> Result<Duration> {
         Ok(Duration::from_millis(self.number(name, 1, default)?.into()))
+    }
+
+    pub fn chainlink_rpc_urls(&self) -> Vec<String> {
+        match self.text("CHAINLINK_BSC_RPC_URLS") {
+            Some(text) if text.eq_ignore_ascii_case("off") => Vec::new(),
+            _ => self.list("CHAINLINK_BSC_RPC_URLS", DEFAULT_CHAINLINK_RPC_URLS),
+        }
+    }
+
+    pub fn trust_proxy(&self) -> Result<TrustProxy> {
+        TrustProxy::parse(self.text("TRUST_PROXY").as_deref())
+    }
+
+    pub fn limits(&self) -> Result<Limits> {
+        Ok(Limits {
+            read_per_minute: self.number("RATE_LIMIT_READ_PER_MIN", 0, 600)?,
+            write_per_minute: self.number("RATE_LIMIT_WRITE_PER_MIN", 0, 60)?,
+            heavy_per_minute: self.number("RATE_LIMIT_HEAVY_PER_MIN", 0, 30)?,
+            exempt: exempt_addresses(&self.list("RATE_LIMIT_EXEMPT_IPS", ""))?,
+        })
     }
 }
 
@@ -140,10 +168,7 @@ impl Config {
         }
         Ok(Config {
             host: settings.text("HOST").unwrap_or("0.0.0.0".into()),
-            port: match settings.number("PORT", 1, 8080)?.try_into() {
-                Ok(port) => port,
-                Err(_) => bail!("PORT must be at most 65535."),
-            },
+            port: settings.port("PORT", 8080)?,
             docs_archive_dir: settings
                 .text("DOCS_ARCHIVE_DIR")
                 .unwrap_or("docs/archive".into())
@@ -171,10 +196,7 @@ impl Config {
                 .number("MAX_ORDER_LOTS", 1, optn_core::offer::MAX_LOTS as u32)?
                 .min(optn_core::offer::MAX_LOTS as u32)
                 .into(),
-            chainlink_rpc_urls: match settings.text("CHAINLINK_BSC_RPC_URLS") {
-                Some(text) if text.eq_ignore_ascii_case("off") => Vec::new(),
-                _ => settings.list("CHAINLINK_BSC_RPC_URLS", DEFAULT_CHAINLINK_RPC_URLS),
-            },
+            chainlink_rpc_urls: settings.chainlink_rpc_urls(),
             guard_max_deviation_bps: settings
                 .number("PRICE_GUARD_MAX_DEVIATION_BPS", 1, 200)?
                 .into(),
@@ -205,13 +227,8 @@ impl Config {
             data_dir,
             backup_interval: settings.millis("BACKUP_INTERVAL_MS", 6 * 3_600_000)?,
             backups_kept: settings.number("BACKUP_KEEP", 1, 28)? as usize,
-            trust_proxy: TrustProxy::parse(settings.text("TRUST_PROXY").as_deref())?,
-            limits: Limits {
-                read_per_minute: settings.number("RATE_LIMIT_READ_PER_MIN", 0, 600)?,
-                write_per_minute: settings.number("RATE_LIMIT_WRITE_PER_MIN", 0, 60)?,
-                heavy_per_minute: settings.number("RATE_LIMIT_HEAVY_PER_MIN", 0, 30)?,
-                exempt: exempt_addresses(&settings.list("RATE_LIMIT_EXEMPT_IPS", ""))?,
-            },
+            trust_proxy: settings.trust_proxy()?,
+            limits: settings.limits()?,
             ws_max_per_ip: settings.number("WS_MAX_PER_IP", 0, 20)? as usize,
         })
     }

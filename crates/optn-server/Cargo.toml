@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+base64 = "0.23"
 getrandom = "0.4"
 hex = "0.4"
 optn-core = { path = "../optn-core" }
