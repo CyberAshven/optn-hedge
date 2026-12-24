@@ -147,7 +147,7 @@ git clone https://github.com/CyberAshven/optn-hedge.git; cd optn-hedge; $env:BCH
 
 Stop it with `docker compose down` in the `optn-hedge` folder.
 
-A public chipnet test deployment (server, web app and the reference market maker, each in a locked-down container) is described in [deploy/chipnet-demo](deploy/chipnet-demo/README.md).
+A public chipnet test deployment (server, oracle relay, web app and the reference market maker, each in a locked-down container) is described in [deploy/chipnet-demo](deploy/chipnet-demo/README.md).
 
 ### 2. With an oracle relay of your own
 
@@ -157,7 +157,9 @@ Set `PRIMARY_ORACLE_RELAY_URL=http://oracle:7080` in `.env`, then run:
 docker compose --profile oracle up -d --build
 ```
 
-This runs `optn-server oracle` next to the server. Every 30 seconds it reads what the public oracles have signed, checks the signatures and keeps the prices of two weeks. Other programs can read it like the public relay: `/api/v1/oracleMessages?publicKey=&count=&minDataSequence=&maxDataSequence=`, with `/api/v1/oracles` for the newest price of each oracle and `/api/v1/health` for its state. If it goes down, the server reads `FALLBACK_ORACLE_RELAY_URL`, and goes back to it once it answers again.
+This runs `optn-server oracle` next to the server. Every 30 seconds it reads what the public oracles have signed, checks the signatures and keeps the newest 20,000 prices of each one, which is two weeks (`ORACLE_KEEP_PRICES`). When the relay goes down, or when its newest price is more than ten minutes old, the server reads `FALLBACK_ORACLE_RELAY_URL`, and goes back to the relay once that has new prices again.
+
+Other programs can read it like the public relay: `/api/v1/oracleMessages?publicKey=&count=` gives the newest prices of one oracle, at most 500 at once. `minDataSequence`, `maxDataSequence`, `minMessageTimestamp` and `maxMessageTimestamp` narrow that down, and any other question gets an error. `/api/v1/oracles` has the newest price of each oracle, and `/api/v1/health` says how the relay is doing and how many prices it still lacks.
 
 With a key (`OPTN_ORACLE_PRIVATE_KEY_WIF` and `ORACLE_ENDING_TIMESTAMP`) it is an oracle as well. Every minute it signs a BCH/USD price: the median of what the dollar books of exchanges say, what their USDT books say, and what Chainlink and the public oracle say. When too few of them answer, or when they do not agree, it signs nothing, and `/api/v1/health` says why. No contract uses that price unless a server names the key in `OPTN_ORACLE_PUBLIC_KEYS`. OPTN leaves that empty and does not sign the prices that contracts settle on.
 
@@ -165,8 +167,10 @@ A contract accepts any two signed prices with consecutive numbers. A key that si
 
 - run one service for each key, never two;
 - set `ORACLE_SIGNER_ALLOW_FRESH_START=true` only for the first start of a new key;
-- never bring back an older copy of `oracle.db` for a key that has signed since then, and take a new key instead;
-- name the relays that pass on its prices in `ORACLE_SEQUENCE_CHECK_URLS`, and the service refuses to start when one of them has newer messages than it has itself.
+- to move the service, stop it and move its whole data folder. Never go on from an older copy: take a new key instead;
+- run a second relay on another machine that reads this one: there, set `UPSTREAM_ORACLE_RELAY_URL` to this service and `ORACLE_MIRROR_PUBLIC_KEYS` to its public key. Here, set `ORACLE_SEQUENCE_CHECK_URLS` to that relay. After a start this service then signs nothing before the relay has confirmed which price was the last one, and it stops when the relay holds a price of its key that it does not have itself.
+
+The prices of its own key are never deleted, because a contract can need them months later.
 
 ### 3. With a bot
 

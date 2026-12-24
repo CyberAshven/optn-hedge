@@ -15,6 +15,8 @@ services:
       ORACLE_MODE: "${ORACLE_MODE:-}"
       UPSTREAM_ORACLE_RELAY_URL: "${UPSTREAM_ORACLE_RELAY_URL:-}"
       ORACLE_POLL_MS: "${ORACLE_POLL_MS:-}"
+      ORACLE_KEEP_PRICES: "${ORACLE_KEEP_PRICES:-}"
+      ORACLE_MIRROR_PUBLIC_KEYS: "${ORACLE_MIRROR_PUBLIC_KEYS:-}"
       TRUST_PROXY: "${TRUST_PROXY:-}"
       RATE_LIMIT_READ_PER_MIN: "${RATE_LIMIT_READ_PER_MIN:-}"
       RATE_LIMIT_EXEMPT_IPS: "${RATE_LIMIT_EXEMPT_IPS:-}"
@@ -35,7 +37,7 @@ services:
       DIFFICULTY_REF_USD_PER_MWH: "${DIFFICULTY_REF_USD_PER_MWH:-}"
       DIFFICULTY_REF_REFRESH_MS: "${DIFFICULTY_REF_REFRESH_MS:-}"
     volumes:
-      - optn_oracle_data:/data
+      - optn_oracle_prices:/data
     ports:
       - "${ORACLE_EXTERNAL_PORT:-7080}:7080"
 
@@ -160,6 +162,7 @@ secrets:
 
 volumes:
   optn_hedge_data:
-  optn_oracle_data:
+  # A new name: the volume of the earlier service belongs to root, and nothing in it is read any more.
+  optn_oracle_prices:
   caddy_data:
   caddy_config:

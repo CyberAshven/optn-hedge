@@ -127,6 +127,10 @@ impl Signer {
                 "{data_dir:?} holds the {EARLIER_STATE_FILE} of an earlier version, which is \
                  not read any more. Use a new key: the old one has signed messages already."
             ),
+            None if archive.last_number(&public_key)? > 0 => bail!(
+                "{data_dir:?} holds prices that were read from another service with the key \
+                 {public_key}. It has signed before: go on with the data of that service."
+            ),
             None if is_new_key => Counted {
                 public_key,
                 ..Counted::default()
@@ -355,6 +359,14 @@ pub mod tests {
         start(&dir, &operator(42), true).unwrap();
         let refused = refusal(start(&dir, &operator(43), true));
         assert!(refused.contains("belongs to the key"), "{refused}");
+
+        // A relay that has read this key is told to sign with it.
+        let (dir, key) = (TempDir::new(), &operator(42).key);
+        let archive = Archive::open(dir.path()).unwrap();
+        let read = sign_price(key, START, 7, 18_800);
+        archive.add(&key.public_key_hex(), &[read], 9).unwrap();
+        let refused = refusal(start(&dir, &operator(42), true));
+        assert!(refused.contains("has signed before"), "{refused}");
     }
 
     #[test]

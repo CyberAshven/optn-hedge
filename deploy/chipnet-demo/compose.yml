@@ -1,4 +1,4 @@
-# Public chipnet demo: server + web + reference market maker, locked down.
+# Public chipnet demo: server + oracle relay + web + reference market maker, locked down.
 # Only the web container is published, and only on 127.0.0.1; put a tunnel
 # (for example `tailscale funnel`) in front of it. See README.md here.
 name: optn-chipnet-demo
@@ -25,6 +25,8 @@ services:
       BCH_NETWORK: chipnet
       ELECTRUM_SERVERS: ""
       DATA_DIR: /data
+      # The public relay stands in when this one does not answer.
+      PRIMARY_ORACLE_RELAY_URL: http://oracle:7080
       OPTN_HEDGE_FEE_RECIPIENT_1: "${DEMO_FEE_ADDRESS:?Set DEMO_FEE_ADDRESS (a bchtest: address) in .env}"
       SERIES_UNITS: USD
       # People sign by hand from phone wallets: give them more time than a bot needs.
@@ -39,6 +41,21 @@ services:
     networks:
       demo:
         ipv4_address: 172.31.250.2
+
+  oracle:
+    <<: *hardening
+    build:
+      context: ../..
+      dockerfile: Dockerfile.server
+    command: ["optn-server", "oracle"]
+    mem_limit: 128m
+    environment:
+      ORACLE_DATA_DIR: /data
+    volumes:
+      - oracle_prices:/data
+    networks:
+      demo:
+        ipv4_address: 172.31.250.4
 
   web:
     <<: *hardening
@@ -98,6 +115,10 @@ services:
     networks:
       demo:
         ipv4_address: 172.31.250.10
+
+volumes:
+  # Only prices that can be read again.
+  oracle_prices:
 
 secrets:
   mm_wallet:
