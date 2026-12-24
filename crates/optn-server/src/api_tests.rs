@@ -41,11 +41,7 @@ async fn serve_behind_proxy(app: &Arc<App>, lost: Arc<Mutex<String>>) -> Endpoin
             }
         }
     });
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let service = router(app.clone()).layer(proxy);
-    let service = service.into_make_service_with_connect_info::<SocketAddr>();
-    tokio::spawn(async move { axum::serve(listener, service).await });
+    let address = testing::serve(router(app.clone()).layer(proxy)).await;
     Endpoint::parse(&format!("http://{address}")).unwrap()
 }
 

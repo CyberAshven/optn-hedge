@@ -29,6 +29,15 @@ pub enum Http {
     Fake(FakeHttp),
 }
 
+/// The host in an address, with its port. Errors name only that: the rest of an
+/// address can hold a login or the key to an account, and anybody can read the
+/// errors of a server in its health route.
+pub fn host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    host.rsplit('@').next().unwrap_or(host)
+}
+
 impl Http {
     pub fn new() -> Http {
         let tls = TlsConfig::builder()
@@ -95,9 +104,55 @@ impl Http {
                 body.read_to_string()
             })
             .map_err(|error| {
-                // The address without its query, which can be long.
-                let host = url.split('?').next().unwrap_or(url);
-                Error::new(format!("{host}: {error}"))
+                let reason = match error {
+                    ureq::Error::BadUri(_) => "the address is not valid".to_string(),
+                    error => error.to_string(),
+                };
+                Error::new(format!("{}: {reason}", host(url)))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_host_is_named_without_what_may_be_secret() {
+        for (url, named) in [
+            ("https://rpc.example.org/v1/secret", "rpc.example.org"),
+            ("https://user:secret@example.org/", "example.org"),
+            ("http://127.0.0.1:8332", "127.0.0.1:8332"),
+            ("https://example.org?key=secret", "example.org"),
+            ("https://example.org/a@secret", "example.org"),
+            ("example.org/secret", "example.org"),
+        ] {
+            assert_eq!(host(url), named);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_error_names_the_host_only() {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = server.local_addr().unwrap();
+        // Nobody listens there any more.
+        drop(server);
+        for (url, named) in [
+            (
+                format!("http://{address}/v1/secret?a=secret"),
+                address.to_string(),
+            ),
+            (
+                "secret".to_string(),
+                "secret: the address is not valid".to_string(),
+            ),
+        ] {
+            let error = Http::new().fetch(url, None).await.unwrap_err().to_string();
+            assert!(error.starts_with(&named), "{error}");
+            assert_eq!(
+                error.matches("secret").count(),
+                named.matches("secret").count()
+            );
+        }
     }
 }

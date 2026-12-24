@@ -805,6 +805,11 @@ fn server(
 /// Serves these routes on a free port of this machine.
 pub async fn serve(router: Router) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    serve_on(listener, router)
+}
+
+/// The same for a port that is known before.
+pub fn serve_on(listener: TcpListener, router: Router) -> SocketAddr {
     let address = listener.local_addr().unwrap();
     let service = router.into_make_service_with_connect_info::<SocketAddr>();
     tokio::spawn(async move { axum::serve(listener, service).await });

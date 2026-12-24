@@ -6,10 +6,12 @@
 //!
 //! - signs one message at a time and has it on disk before anybody can read it;
 //! - never counts from the start again, unless it is told that the key is new;
-//! - stops for good, until somebody looks at it, when a write fails, when its
-//!   clock runs back, or when a relay knows more of its messages than it does.
+//! - stops, until somebody has looked at it and starts it again, when a write
+//!   fails, when its clock runs back, or when a relay holds a price of its key
+//!   that is not in the data here.
 
 use super::archive::Archive;
+use crate::prices::OraclePrice;
 use optn_core::crypto::Key;
 use optn_core::oracle::{metadata_message, parse_price_message, public_oracles, Oracle};
 use optn_core::oracle::{PriceMessage, SignedPrice};
@@ -108,7 +110,15 @@ impl Signer {
     ) -> Result<Signer> {
         let public_key = operator.key.public_key_hex();
         let counted = match archive.counted()? {
-            Some(counted) if counted.public_key == public_key => counted,
+            Some(counted) if counted.public_key == public_key => {
+                if is_new_key {
+                    eprintln!(
+                        "Take ORACLE_SIGNER_ALLOW_FRESH_START out of the settings: the key has \
+                         signed, and without its data it must not start again."
+                    );
+                }
+                counted
+            }
             Some(other) => bail!(
                 "The oracle data in {data_dir:?} belongs to the key {}, not to {public_key}.",
                 other.public_key
@@ -155,15 +165,26 @@ impl Signer {
         ))
     }
 
-    /// `published` is the highest message sequence that a relay holds.
-    pub fn check_not_behind(&self, published: i64) -> Result<()> {
+    pub fn has_signed_a_price(&self) -> bool {
+        self.state.lock().unwrap().counted.price_sequence > 0
+    }
+
+    /// Stops when a relay holds a price of this key that was not signed here.
+    /// Then the data here is old, or somebody else signs with the key.
+    pub fn check_is_ours(&self, published: &OraclePrice) -> Result<()> {
         let mut state = self.state.lock().unwrap();
-        let known = state.counted.message_sequence;
-        if published <= known {
+        let last = state.counted.price_sequence;
+        let number = published.message.price_sequence;
+        let ours = self
+            .archive
+            .prices(&self.public_key(), 1, (number, number))?;
+        let ours = ours.first().map(|signed| &signed.message_hex);
+        if ours == Some(&published.signed.message_hex) {
             return Ok(());
         }
         Err(state.halt(format!(
-            "a relay holds message {published} of this key, but the data here ends at {known}"
+            "a relay holds price {number} of this key, which is not in the data here (these end \
+             at {last}). The data is old, or another program signs with this key"
         )))
     }
 
@@ -175,7 +196,10 @@ impl Signer {
         price: Option<(&PriceMessage, &SignedPrice)>,
         metadata: &[(i64, SignedPrice)],
     ) -> Result<()> {
-        if let Err(error) = self.archive.publish(&counted, price, metadata) {
+        let stored = self
+            .archive
+            .publish(&state.counted, &counted, price, metadata);
+        if let Err(error) = stored {
             return Err(state.halt(format!("a signed message could not be stored: {error}")));
         }
         state.counted = counted;
@@ -185,6 +209,7 @@ impl Signer {
     /// Says who signs and until when, if that is new.
     pub fn publish_about(&self, operator: &Operator, now_seconds: i64) -> Result<()> {
         let mut state = self.state.lock().unwrap();
+        state.check_running()?;
         let about = operator.about();
         let mut counted = state.counted.clone();
         counted.about = serde_json::to_string(&about).expect("these are numbers and texts");
@@ -228,7 +253,7 @@ impl Signer {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::testing::{TempDir, START};
+    use crate::testing::{sign_price, TempDir, START};
     use std::collections::BTreeSet;
 
     pub fn operator(byte: u8) -> Operator {
@@ -333,14 +358,44 @@ pub mod tests {
     }
 
     #[test]
-    fn a_relay_that_knows_more_stops_the_signer() {
+    fn a_price_that_was_not_signed_here_stops_the_signer() {
+        let of_this_key = |sequence, price| sign_price(&operator(42).key, START, sequence, price);
         let signer = new_signer();
-        let last = signer.sign(188.0, START).unwrap().message_sequence;
-        assert_eq!(signer.check_not_behind(last), Ok(()));
+        signer.sign(188.0, START).unwrap();
+        signer.sign(189.0, START).unwrap();
+        let first = signer.archive.prices(&signer.public_key(), 1, (1, 1));
+        let first = OraclePrice {
+            message: parse_price_message(&first.as_ref().unwrap()[0].message_hex).unwrap(),
+            signed: first.unwrap().remove(0),
+        };
+        assert_eq!(signer.check_is_ours(&first), Ok(()));
         assert!(signer.sign(188.0, START).is_ok());
-        assert!(signer.check_not_behind(last + 2).is_err());
+        assert!(signer.check_is_ours(&of_this_key(4, 18_800)).is_err());
         assert!(refusal(signer.sign(189.0, START)).contains("has stopped"));
-        assert!(signer.halted().unwrap().contains("a relay holds message"));
+        assert!(refusal(signer.publish_about(&operator(42), START)).contains("has stopped"));
+        let halted = signer.halted().unwrap();
+        assert!(halted.contains("holds price 4"), "{halted}");
+        assert!(halted.contains("end at 3"), "{halted}");
+
+        // The number is known, but the price under it is another one.
+        let signer = new_signer();
+        signer.sign(188.0, START).unwrap();
+        assert!(signer.check_is_ours(&of_this_key(1, 18_900)).is_err());
+        assert!(signer.halted().is_some());
+    }
+
+    /// The newest number has to be in the one file that somebody copies.
+    #[test]
+    fn a_copy_of_the_file_counts_on_from_the_last_price() {
+        let (dir, copy) = (TempDir::new(), TempDir::new());
+        let signer = start(&dir, &operator(42), true).unwrap();
+        for _ in 0..3 {
+            signer.sign(188.0, START).unwrap();
+        }
+        let file = |dir: &TempDir| dir.path().join("oracle.db");
+        std::fs::copy(file(&dir), file(&copy)).unwrap();
+        let copied = start(&copy, &operator(42), false).unwrap();
+        assert_eq!(copied.sign(188.0, START).unwrap().price_sequence, 4);
     }
 
     #[test]
@@ -377,6 +432,16 @@ pub mod tests {
         one.sign(188.0, START).unwrap();
         assert!(refusal(other.sign(189.0, START)).contains("could not be stored"));
         assert_eq!(other.last_price(), Ok(Some(188.0)));
+
+        // Nor does it take back how far the first one has counted.
+        let other = start(&dir, &operator(42), false).unwrap();
+        one.sign(190.0, START).unwrap();
+        let mut renamed = operator(42);
+        renamed.name = "Somebody else".into();
+        let refused = refusal(other.publish_about(&renamed, START));
+        assert!(refused.contains("another program signs"), "{refused}");
+        assert_eq!(published(&one).len(), 6);
+        assert_eq!(one.sign(191.0, START).unwrap().price_sequence, 3);
     }
 
     #[test]

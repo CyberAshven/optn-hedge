@@ -49,8 +49,10 @@ pub struct Observation {
 }
 
 impl Observation {
-    fn is_fresh(&self, now_ms: i64) -> bool {
-        (-MAX_AHEAD_MS..=self.max_age_ms).contains(&(now_ms - self.observed_at_ms))
+    pub fn is_fresh(&self, now_ms: i64) -> bool {
+        // A source can name any time at all.
+        let age_ms = now_ms.saturating_sub(self.observed_at_ms);
+        (-MAX_AHEAD_MS..=self.max_age_ms).contains(&age_ms)
     }
 }
 

@@ -3,7 +3,7 @@
 
 use crate::app::Clock;
 use crate::chain::all;
-use crate::http::Http;
+use crate::http::{host, Http};
 use optn_core::oracle::{parse_price_message, Oracle, PriceMessage, SignedPrice};
 use optn_core::types::PriceTick;
 use optn_core::{bail, Error, Result};
@@ -16,6 +16,9 @@ use std::sync::Mutex;
 pub const MAX_HISTORY: usize = 20_000;
 /// A price fetched more recently than this is not fetched again.
 const TICK_FRESH_MS: i64 = 20_000;
+/// Oracles sign every minute. With nothing newer than this an own relay may
+/// stand still, and the next relay is asked as well.
+const STANDS_STILL_SECONDS: i64 = 600;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OraclePrice {
@@ -100,8 +103,12 @@ pub async fn read_relay(
         url += &format!("&minDataSequence={first}&maxDataSequence={last}");
     }
     let body = http.fetch(url, None).await?;
-    let answer: RelayAnswer = serde_json::from_str(&body)
-        .map_err(|_| Error::new(format!("{relay}: the answer is not a list of messages")))?;
+    let answer: RelayAnswer = serde_json::from_str(&body).map_err(|_| {
+        Error::new(format!(
+            "{}: the answer is not a list of messages",
+            host(relay)
+        ))
+    })?;
     let mut signed_by_oracle = 0;
     let mut prices = Vec::new();
     for item in &answer.oracle_messages {
@@ -119,9 +126,19 @@ pub async fn read_relay(
         }
     }
     if signed_by_oracle == 0 && !answer.oracle_messages.is_empty() {
-        bail!("{relay} returned messages with invalid signatures for {public_key}");
+        bail!(
+            "{}: messages with invalid signatures for {public_key}",
+            host(relay)
+        );
     }
     Ok(prices)
+}
+
+/// The price with the highest number.
+pub fn newest(prices: &[OraclePrice]) -> Option<&OraclePrice> {
+    prices
+        .iter()
+        .max_by_key(|price| price.message.price_sequence)
 }
 
 impl Prices {
@@ -260,53 +277,69 @@ impl Prices {
             .collect()
     }
 
-    /// The newest `count` prices, from the first relay that answers. An own
-    /// relay without messages has failed; the public one may have none yet.
+    /// The newest `count` prices, from the first relay that has recent ones. An
+    /// own relay without messages has failed, and so has one whose prices are
+    /// old while another relay has newer ones. The public one may have none yet.
     async fn fetch_newest(&self, public_key: &str, count: usize) -> Result<Vec<OraclePrice>> {
+        let now_ms = (self.clock)();
         let mut errors: Vec<String> = Vec::new();
+        let mut best: Option<(Source, Vec<OraclePrice>)> = None;
         for (source, relay) in &self.relays {
-            let mut answer = read_relay(&self.http, relay, public_key, count, None).await;
-            if *source != Source::Fallback && answer.as_ref().is_ok_and(Vec::is_empty) {
-                answer = Err(Error::new(format!("no messages for {public_key}")));
+            let is_public = *source == Source::Fallback;
+            let answer = read_relay(&self.http, relay, public_key, count, None).await;
+            if is_public {
+                self.state.lock().unwrap().status.fallback_healthy = answer.is_ok();
             }
-            {
-                let status = &mut self.state.lock().unwrap().status;
-                match source {
-                    Source::Primary => status.primary_healthy = answer.is_ok(),
-                    Source::Fallback => status.fallback_healthy = answer.is_ok(),
-                    _ => {}
-                }
-                if answer.is_ok() {
-                    status.active_source = *source;
-                    if !errors.is_empty() {
-                        status.last_failover_at = Some((self.clock)());
-                    }
-                    status.last_error = (!errors.is_empty()).then(|| errors.join("; "));
-                }
-            }
-            match answer {
+            let error = match answer {
                 Ok(prices) => {
                     self.remember(public_key, &prices);
-                    return Ok(prices);
+                    let last = newest(&prices).map(|price| price.message);
+                    let known = best.as_ref().and_then(|(_, prices)| newest(prices));
+                    let known = known.map(|price| price.message.price_sequence);
+                    let is_newer = last.map(|last| last.price_sequence) > known;
+                    if is_newer || (is_public && best.is_none()) {
+                        best = Some((*source, prices));
+                    }
+                    let age = last.map(|last| now_ms.div_euclid(1_000) - last.timestamp);
+                    match age {
+                        _ if is_public => break,
+                        Some(age) if age <= STANDS_STILL_SECONDS => break,
+                        Some(age) => Error::new(format!("its newest price is {age} s old")),
+                        None => Error::new(format!("no messages for {public_key}")),
+                    }
                 }
-                Err(error) => errors.push(format!("{} relay: {error}", source.as_str())),
-            }
+                Err(error) => error,
+            };
+            errors.push(format!("{} relay: {error}", source.as_str()));
         }
-        if errors.is_empty() {
+        if self.relays.is_empty() {
             errors.push("No oracle relay URL configured.".into());
         }
-        let error = errors.join("; ");
         let status = &mut self.state.lock().unwrap().status;
-        status.active_source = Source::None;
-        status.last_error = Some(error.clone());
-        Err(Error::new(error))
+        let source = best.as_ref().map_or(Source::None, |(source, _)| *source);
+        status.active_source = source;
+        status.primary_healthy = source == Source::Primary;
+        // Old prices are no fault of the first relay when no other has newer ones.
+        let is_first = self
+            .relays
+            .first()
+            .is_some_and(|(first, _)| *first == source);
+        status.last_error = (!is_first).then(|| errors.join("; "));
+        match best {
+            Some((_, prices)) => {
+                if !is_first {
+                    status.last_failover_at = Some(now_ms);
+                }
+                Ok(prices)
+            }
+            None => Err(Error::new(errors.join("; "))),
+        }
     }
 
     /// Fetches the newest price. `None` when the oracle has not signed one yet.
     async fn refresh(&self, oracle: &Oracle) -> Result<Option<PriceTick>> {
         let prices = self.fetch_newest(&oracle.public_key, 2).await?;
-        let latest = prices.iter().max_by_key(|p| p.message.price_sequence);
-        let Some(latest) = latest else {
+        let Some(latest) = newest(&prices) else {
             return Ok(None);
         };
         self.accept(oracle, latest);
@@ -496,6 +529,55 @@ mod tests {
         assert_eq!(relays.questions().len(), 1);
         assert_eq!(relays.prices.ticks()[0].price_sequence, 3);
         assert_eq!(relays.prices.bch_usd(), Some(400.03));
+    }
+
+    /// A relay that no longer reads anything answers all the same.
+    #[tokio::test]
+    async fn an_own_relay_that_stands_still_is_passed_over() {
+        let relays = Relays::new();
+        relays.say("primary", &[relays.price(3)]);
+        relays.say("fallback", &[relays.price(9), relays.price(8)]);
+        relays.clock.store((START + 600) * 1_000, Ordering::Relaxed);
+        relays.prices.refresh_all().await;
+        assert_eq!(relays.prices.status().active_source, Source::Primary);
+        assert_eq!(relays.prices.ticks()[0].price_sequence, 3);
+
+        relays.clock.store((START + 601) * 1_000, Ordering::Relaxed);
+        relays.prices.refresh_all().await;
+        let status = relays.prices.status();
+        assert_eq!(status.active_source, Source::Fallback);
+        assert!(status.fallback_healthy && !status.primary_healthy);
+        assert_eq!(status.last_failover_at, Some((START + 601) * 1_000));
+        assert_eq!(
+            status.last_error.unwrap(),
+            "primary relay: its newest price is 601 s old; backup relay: no answer"
+        );
+        assert_eq!(relays.prices.ticks()[0].price_sequence, 9);
+        // The settlement of contracts gets what the own relay lacks.
+        assert_eq!(relays.sequences_from(8, 5).await, [8, 9]);
+    }
+
+    /// Nobody has a newer price when the oracle itself signs nothing.
+    #[tokio::test]
+    async fn old_prices_are_no_fault_of_a_relay_when_no_other_has_newer_ones() {
+        let relays = Relays::new();
+        relays.clock.store(START * 2_000, Ordering::Relaxed);
+        relays.say("primary", &[relays.price(3)]);
+        for fallback in [&[relays.price(3)][..], &[]] {
+            relays.say("fallback", fallback);
+            relays.prices.refresh_all().await;
+            let status = relays.prices.status();
+            assert_eq!(status.active_source, Source::Primary);
+            assert!(status.primary_healthy && status.fallback_healthy);
+            assert_eq!((status.last_error, status.last_failover_at), (None, None));
+        }
+        relays.messages.lock().unwrap().remove("fallback");
+        relays.say("backup", &[relays.price(4)]);
+        relays.prices.refresh_all().await;
+        let status = relays.prices.status();
+        assert_eq!(status.active_source, Source::Backup);
+        assert!(!status.primary_healthy && !status.fallback_healthy);
+        assert_eq!(relays.prices.ticks()[0].price_sequence, 4);
     }
 
     #[tokio::test]

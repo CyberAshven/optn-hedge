@@ -99,17 +99,18 @@ fn load<T: DeserializeOwned>(db: &Connection, sql: &str) -> Result<Vec<T>> {
 
 /// Opens the database in `path`, or an empty one in memory, and brings it to
 /// the last of the `schema` steps. A change is on disk before it counts as done.
-pub fn open_database(path: Option<&Path>, schema: &[&str]) -> Result<Connection> {
+pub fn open_database(path: Option<&Path>, journal: &str, schema: &[&str]) -> Result<Connection> {
     let db = match path {
         Some(path) => Connection::open(path),
         None => Connection::open_in_memory(),
     };
     let db = db.map_err(database)?;
     if path.is_some() {
-        db.pragma_update(None, "journal_mode", "WAL")
+        db.pragma_update(None, "journal_mode", journal)
             .map_err(database)?;
     }
-    db.pragma_update(None, "synchronous", "FULL")
+    // Less than this can lose the last change when the power goes.
+    db.pragma_update(None, "synchronous", "EXTRA")
         .map_err(database)?;
     db.busy_timeout(Duration::from_secs(5)).map_err(database)?;
     let version: i64 = db
@@ -136,12 +137,12 @@ impl Store {
     pub fn open(data_dir: &Path) -> Result<Store> {
         create_directory(data_dir)?;
         let path = data_dir.join(DATABASE_FILE);
-        Store::load(open_database(Some(&path), &SCHEMA)?, Some(path))
+        Store::load(open_database(Some(&path), "WAL", &SCHEMA)?, Some(path))
     }
 
     /// Forgotten when dropped: for commands that keep nothing, and for tests.
     pub fn in_memory() -> Result<Store> {
-        Store::load(open_database(None, &SCHEMA)?, None)
+        Store::load(open_database(None, "WAL", &SCHEMA)?, None)
     }
 
     fn load(db: Connection, path: Option<PathBuf>) -> Result<Store> {

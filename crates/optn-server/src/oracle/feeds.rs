@@ -217,38 +217,44 @@ pub mod tests {
     /// 23 December 2026, 22:11:19.
     pub const NOW: i64 = 1_798_063_879_000;
 
-    /// What each venue answers when one BCH costs `price`, as they did on the
-    /// day in `NOW`, shortened to what is read.
-    pub fn answer(url: &str, body: Option<&str>, price: f64) -> Result<String> {
-        let (bid, ask) = (
-            format!("{:.4}", price - 0.05),
-            format!("{:.4}", price + 0.05),
-        );
-        let seconds = NOW / 1_000;
-        let host = url.split('/').nth(2).unwrap_or(url);
+    /// What each address answers when one BCH costs `price`, as they did on the
+    /// day in `NOW`, shortened to what is read. Any other address is a mistake.
+    pub fn answer(url: &str, body: Option<&str>, price: f64, now_ms: i64) -> Result<String> {
         let is_usdt = url.to_lowercase().contains("usdtusd") || url.contains("USDT-USD");
         let (bid, ask) = match is_usdt {
             true => ("0.99879".to_string(), "0.99881".to_string()),
-            false => (bid, ask),
+            false => (
+                format!("{:.4}", price - 0.05),
+                format!("{:.4}", price + 0.05),
+            ),
         };
-        let answer = match host {
-            "api.exchange.coinbase.com" => {
+        let seconds = now_ms / 1_000;
+        let answer = match url {
+            "https://api.exchange.coinbase.com/products/BCH-USD/ticker"
+            | "https://api.exchange.coinbase.com/products/USDT-USD/ticker" => {
                 json!({"ask": ask, "bid": bid, "time": "2026-12-23T22:11:10.288422740Z"})
             }
-            "api.kraken.com" => {
-                let pair = if is_usdt { "USDTZUSD" } else { "BCHUSD" };
-                json!({"result": {pair: {"a": [ask, "1"], "b": [bid, "12"]}}, "error": []})
+            "https://api.kraken.com/0/public/Ticker?pair=BCHUSD" => {
+                json!({"result": {"BCHUSD": {"a": [ask, "1"], "b": [bid, "12"]}}, "error": []})
             }
-            "www.bitstamp.net" => {
+            "https://api.kraken.com/0/public/Ticker?pair=USDTUSD" => {
+                json!({"result": {"USDTZUSD": {"a": [ask, "1"], "b": [bid, "12"]}}, "error": []})
+            }
+            "https://www.bitstamp.net/api/v2/ticker/bchusd/"
+            | "https://www.bitstamp.net/api/v2/ticker/usdtusd/" => {
                 json!({"timestamp": seconds.to_string(), "bid": bid, "ask": ask})
             }
-            "api.crypto.com" => json!({"result": {"data": [{"b": bid, "k": ask, "t": NOW}]}}),
-            "api.binance.com" => json!({"bidPrice": bid, "askPrice": ask, "closeTime": NOW}),
-            "www.okx.com" => {
-                json!({"data": [{"askPx": ask, "bidPx": bid, "ts": NOW.to_string()}]})
+            "https://api.crypto.com/exchange/v1/public/get-tickers?instrument_name=BCH_USD" => {
+                json!({"result": {"data": [{"b": bid, "k": ask, "t": now_ms}]}})
             }
-            "api.bybit.com" => {
-                json!({"result": {"list": [{"bid1Price": bid, "ask1Price": ask}]}, "time": NOW})
+            "https://api.binance.com/api/v3/ticker/24hr?symbol=BCHUSDT" => {
+                json!({"bidPrice": bid, "askPrice": ask, "closeTime": now_ms})
+            }
+            "https://www.okx.com/api/v5/market/ticker?instId=BCH-USDT" => {
+                json!({"data": [{"askPx": ask, "bidPx": bid, "ts": now_ms.to_string()}]})
+            }
+            "https://api.bybit.com/v5/market/tickers?category=spot&symbol=BCHUSDT" => {
+                json!({"result": {"list": [{"bid1Price": bid, "ask1Price": ask}]}, "time": now_ms})
             }
             "chainlink" if body.is_some() => {
                 json!({"result": round((price * 1e8) as i64, seconds)})
@@ -260,7 +266,7 @@ pub mod tests {
 
     #[tokio::test]
     async fn every_venue_is_understood() {
-        let http = Http::Fake(Arc::new(|url, body| answer(url, body, 182.8)));
+        let http = Http::Fake(Arc::new(|url, body| answer(url, body, 182.8, NOW)));
         let clock: Clock = Arc::new(|| NOW);
         let rpc = ["chainlink".to_string()];
         let inputs = read(&http, &clock, true, &rpc).await;
@@ -291,7 +297,7 @@ pub mod tests {
             if url.contains("kraken") {
                 bail!("busy");
             }
-            answer(url, body, 182.8)
+            answer(url, body, 182.8, NOW)
         }));
         let clock: Clock = Arc::new(|| NOW);
         let inputs = read(&http, &clock, true, &["nowhere".into()]).await;
@@ -323,11 +329,22 @@ pub mod tests {
         assert!(BOOKS[2].read("<html>", NOW).is_err());
     }
 
+    /// Such an answer must not stop the program.
+    #[test]
+    fn a_time_out_of_range_makes_a_price_too_old() {
+        for time in [json!(1e300), json!(-1e300), json!("1e300"), json!("-inf")] {
+            let answer = json!({"bid": "182", "ask": "182", "timestamp": time}).to_string();
+            let observation = BOOKS[2].read(&answer, NOW).unwrap();
+            assert!(!observation.is_fresh(NOW), "{time}");
+        }
+    }
+
     #[test]
     fn times_come_in_three_forms() {
         assert_eq!(time_ms(&json!("1798063879")), Some(NOW));
         assert_eq!(time_ms(&json!(NOW)), Some(NOW));
         assert_eq!(time_ms(&json!("2026-12-23T22:11:19.5Z")), Some(NOW));
+        assert_eq!(time_ms(&json!("9999-99-99T99:99:99Z")), None);
         assert_eq!(time_ms(&json!("yesterday")), None);
         assert_eq!(time_ms(&Value::Null), None);
     }
