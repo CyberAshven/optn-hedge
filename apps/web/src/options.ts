@@ -1,5 +1,5 @@
 import type { OptionRecord } from './api';
-import type { Assets, DollarToken } from './core/core';
+import type { Assets, Core, DollarToken } from './core/core';
 
 /**
  * The numbers and sentences of the options page. BCH amounts are in satoshis and dollar amounts in the smallest unit
@@ -75,15 +75,6 @@ export const dollarText = (dollars: bigint, token: DollarToken): string =>
 export const timeText = (seconds: number): string =>
   new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
-/**
- * Where a writer starts: the first 12:00 UTC that is late enough for a buyer who wants the usual number of days at any
- * time while the offer stands. Offers that end at the same time can be bought together.
- */
-export function usualEnd(now: number): number {
-  const earliest = now + USUAL_OFFER_HOURS * HOUR + USUAL_DAYS * DAY;
-  return Math.ceil((earliest - DAY / 2) / DAY) * DAY + DAY / 2;
-}
-
 /** What a `datetime-local` field shows for this moment. */
 export function timeField(seconds: number): string {
   const offset = new Date(seconds * 1000).getTimezoneOffset() * 60;
@@ -93,6 +84,56 @@ export function timeField(seconds: number): string {
 /** Dollars for this much BCH at a price for one whole BCH, both in smallest units. */
 export const dollarsAt = (satoshis: bigint, price: bigint): bigint =>
   (satoshis * price + SATOSHIS_PER_BCH / 2n) / SATOSHIS_PER_BCH;
+
+/** About what the right is worth. Empty while something to work it out from is missing. */
+function usualPremium(core: Core, form: Omit<OptionForm, 'premium'>, price: number, token: DollarToken, now: number): string {
+  const [satoshis, strike] = [parseAmount(form.size, BCH_DECIMALS), parseAmount(form.strike, token.decimals)];
+  const seconds = Math.floor(new Date(form.end).getTime() / 1000) - now;
+  if (!satoshis || !strike || !(seconds > 0)) return '';
+  try {
+    const right = { kind: form.kind, satoshis: satoshis.toString(), strike: Number(strike) };
+    return formatAmount(BigInt(core('usualPremium', { ...right, price, seconds })), BCH_DECIMALS);
+  } catch {
+    // More than any coin can hold.
+    return '';
+  }
+}
+
+/**
+ * The form with what the writer has not typed: a round price a little away from the market's, the end that others
+ * choose too, and what that is about worth. `market` is dollars for one BCH.
+ */
+export function completeForm(
+  core: Core,
+  kind: Swap['kind'],
+  typed: Partial<OptionForm>,
+  market: number | null,
+  token: DollarToken,
+  now: number,
+): OptionForm {
+  const unit = 10 ** token.decimals;
+  const price = market === null ? 0 : Math.round(market * unit);
+  const { size = '0.01', offerHours = `${USUAL_OFFER_HOURS}`, lots = '5' } = typed;
+  // Late enough for a buyer who wants the usual number of days at any time while the offer stands.
+  const { end = timeField(core('usualEnd', { start: now + USUAL_OFFER_HOURS * HOUR, days: USUAL_DAYS })) } = typed;
+  const [usualStrike] = core('roundPrices', { kind, price, count: 3 }).slice(-1);
+  const { strike = usualStrike === undefined ? '' : String(usualStrike / unit) } = typed;
+  const form = { kind, size, strike, offerHours, end, lots };
+  const { premium = price > 0 ? usualPremium(core, form, price, token, now) : '' } = typed;
+  return { ...form, premium };
+}
+
+/**
+ * What counts as typed once the writer changes a field. The price and the end that they see stay from then on. If they
+ * moved with the market, a premium that somebody typed would soon stand beside a right that it does not fit.
+ */
+export function typeInto(
+  typed: Partial<OptionForm>,
+  { strike, end }: OptionForm,
+  change: Partial<OptionForm>,
+): Partial<OptionForm> {
+  return { ...(strike && { strike }), end, ...typed, ...change };
+}
 
 export function readForm(form: OptionForm, token: DollarToken, now: number): ReadForm {
   const [satoshis, premium] = [form.size, form.premium].map((text) => parseAmount(text, BCH_DECIMALS));
@@ -160,7 +201,19 @@ const besides = ({ kind }: Swap, count: number): string => {
   return kind === 'put' ? '' : ` The dollars need ${bchText(satoshis)} to sit on, which you pay as well.`;
 };
 
-/** What the wallet shows before the holder of a right signs for it. */
+/** What the wallet shows before somebody signs for an option. */
+export function writePrompt(
+  { swap, premium, lots, expiry }: Exclude<ReadForm, { problem: string }>,
+  token: DollarToken,
+): string {
+  const { locked, paid } = sidesText(swap, token);
+  const [options, each] = lots === 1 ? ['an option', ''] : [`each of ${lots} options`, ' each'];
+  return (
+    `Lock ${locked} in ${options} and ask ${bchText(premium)}${each}.` +
+    ` Until ${timeText(expiry)} a buyer may pay you ${paid} for it.`
+  );
+}
+
 export const buyPrompt = ({ premium, swap, expiry }: Plan, token: DollarToken): string =>
   `Pay ${bchText(premium)} for the right to ${rightText(swap, token)} until ${timeText(expiry)}.`;
 
@@ -171,39 +224,6 @@ export const usePrompt = (one: Swap, count: number, token: DollarToken): string 
 export function gainAt({ kind, satoshis, dollars }: Swap, token: DollarToken, price: number): number {
   const difference = Number(dollars) / 10 ** token.decimals - (Number(satoshis) / 1e8) * price;
   return kind === 'put' ? difference : -difference;
-}
-
-/** The cumulative normal distribution (Abramowitz and Stegun 26.2.17). */
-function normal(x: number): number {
-  const t = 1 / (1 + 0.2316419 * Math.abs(x));
-  const series = [1.330274429, -1.821255978, 1.781477937, -0.356563782, 0.31938153];
-  const tail = series.reduce((sum, factor) => (sum + factor) * t, 0) * (Math.exp((-x * x) / 2) / Math.sqrt(2 * Math.PI));
-  return x > 0 ? 1 - tail : tail;
-}
-
-/**
- * About what a right is worth, as a part of the BCH it is for, when BCH moves by 70% a year (Black and Scholes, no
- * interest). `level` is its price as a part of the market's. Only the premium that a writer starts from.
- */
-export function fairShare(kind: Swap['kind'], level: number, seconds: number): number {
-  const spread = 0.7 * Math.sqrt(seconds / (365 * DAY));
-  const upper = -Math.log(level) / spread + spread / 2;
-  const call = normal(upper) - level * normal(upper - spread);
-  return kind === 'call' ? call : call + level - 1;
-}
-
-/** The premium a writer starts from. Empty while something to work it out from is missing. */
-export function usualPremium(
-  { kind, size, strike, end }: Pick<OptionForm, 'kind' | 'size' | 'strike' | 'end'>,
-  price: number | null,
-  now: number,
-): string {
-  const [satoshis, cents] = [parseAmount(size, BCH_DECIMALS), parseAmount(strike, 2)];
-  const seconds = new Date(end).getTime() / 1000 - now;
-  if (price === null || !satoshis || !cents || !(seconds > 0)) return '';
-  const share = fairShare(kind, Number(cents) / 100 / price, seconds);
-  const hundreds = BigInt(Math.round((Number(satoshis) * share) / 100));
-  return formatAmount(hundreds * 100n > MIN_PREMIUM ? hundreds * 100n : MIN_PREMIUM, BCH_DECIMALS);
 }
 
 /** What a buyer typed. With a problem, nothing fits: it is for no BCH at all. */

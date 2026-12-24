@@ -17,15 +17,16 @@ use optn_core::offer::OfferTerms;
 use optn_core::offer_series::OnchainOffer;
 use optn_core::option::{
     build_cancel, build_exercise, build_offers, build_reclaim, build_settle, build_take,
-    OptionCoin, OptionTerms,
+    OptionCoin, OptionKind, OptionTerms, MIN_SATOSHIS,
 };
+use optn_core::premium::{premium, round_prices, usual_end, worth, USUAL_VOLATILITY};
 use optn_core::series::Side;
 use optn_core::tokens::{
     build_claim, dollar_tokens, faucet_locking_bytecode, TEST_DOLLARS_PER_CLAIM,
 };
 use optn_core::tx::Assets;
 use optn_core::types::{Contract, MutualCloseKind};
-use optn_core::{bail, Error, Result};
+use optn_core::{bail, Error, Result, SATS_PER_BCH};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -155,6 +156,27 @@ enum Request {
     OptionPrice {
         offers: Vec<OptionCoin>,
     },
+    /// Prices of one BCH at which others write options too, farther and farther away.
+    RoundPrices {
+        kind: OptionKind,
+        price: i64,
+        count: usize,
+    },
+    /// When options end that run for at least so many days.
+    UsualEnd {
+        start: i64,
+        days: i64,
+    },
+    /// About what the right is worth to sell or to buy so many satoshis at
+    /// `strike` for one BCH, while it costs `price`.
+    UsualPremium {
+        kind: OptionKind,
+        #[serde(with = "optn_core::number::text")]
+        satoshis: i64,
+        strike: i64,
+        price: i64,
+        seconds: i64,
+    },
 }
 
 impl Request {
@@ -182,7 +204,10 @@ impl Request {
                 lots,
                 wallet,
                 prompt,
-            } => (build_offers(&terms, &collateral, lots, &wallet)?, prompt),
+            } => (
+                build_offers(&terms, &collateral, lots, &[], &wallet)?,
+                prompt,
+            ),
             Request::TakeOptions {
                 offers,
                 wallet,
@@ -264,6 +289,25 @@ impl Request {
                 premium_bps,
             } => return Ok(json!(hedge_price(deal, price, premium_bps))),
             Request::OptionPrice { offers } => return Ok(json!(options_price(&offers))),
+            Request::RoundPrices { kind, price, count } => {
+                return Ok(json!(round_prices(kind, price, count)))
+            }
+            Request::UsualEnd { start, days } => return Ok(json!(usual_end(start, days))),
+            Request::UsualPremium {
+                kind,
+                satoshis,
+                strike,
+                price,
+                seconds,
+            } => {
+                if satoshis < MIN_SATOSHIS || strike <= 0 || price <= 0 || seconds <= 0 {
+                    bail!("A right without an amount, a price or an end has no premium.");
+                }
+                let dollars = strike as f64 * satoshis as f64 / SATS_PER_BCH as f64;
+                let volatility = USUAL_VOLATILITY;
+                let worth = worth(kind, satoshis, dollars, price as f64, seconds, volatility);
+                return Ok(json!(premium(worth).to_string()));
+            }
         };
         to_sign(&draft, &prompt)
     }
@@ -359,5 +403,33 @@ mod tests {
         });
         let price = ask(json!({"method": "optionPrice", "offers": [option]}));
         assert_eq!(price, json!(15_926));
+    }
+
+    #[test]
+    fn a_writer_starts_from_what_others_choose_too() {
+        let ask = |request: Value| answer(request.to_string().as_bytes());
+        let prices =
+            ask(json!({"method": "roundPrices", "kind": "put", "price": 18_255, "count": 3}));
+        assert_eq!(prices["ok"], json!([18_500, 18_000, 17_500]));
+        let end = ask(json!({"method": "usualEnd", "start": 1_798_200_001, "days": 7}));
+        assert_eq!(end["ok"], json!(1_799_409_600));
+        let premium = |satoshis: i64, strike: i64, price: i64, seconds: i64| {
+            ask(json!({
+                "method": "usualPremium", "kind": "put", "satoshis": satoshis.to_string(),
+                "strike": strike, "price": price, "seconds": seconds,
+            }))
+        };
+        assert_eq!(premium(1_000_000, 38_000, 40_000, 604_800)["ok"], "19600");
+        // Half the price, and at once.
+        assert_eq!(premium(10_000, 1, 2, 1)["ok"], "546");
+        for (satoshis, strike, price, seconds) in [
+            (9_999, 1, 1, 1),
+            (10_000, 0, 1, 1),
+            (10_000, 1, 0, 1),
+            (10_000, 1, 1, 0),
+        ] {
+            let refused = premium(satoshis, strike, price, seconds)["error"].to_string();
+            assert!(refused.contains("has no premium"), "{refused}");
+        }
     }
 }

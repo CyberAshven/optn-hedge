@@ -1,11 +1,14 @@
 use super::*;
 use crate::records::Absence;
+use crate::store::Store;
 use crate::testing::{
-    dollars, option_coins, option_collateral, payment, payment_of, spending, Trader, World, DAY,
+    dollars, option_coins, option_collateral, payment, payment_of, spending, TempDir, Trader,
+    World, DAY,
 };
 use optn_core::address::{p2pkh_address, Network};
 use optn_core::option::{
-    build_cancel, build_exercise, build_settle, OptionTerms, MAX_RECLAIM_FEE, SETTLE_SECONDS,
+    build_cancel, build_exercise, build_offers, build_settle, OptionTerms, MAX_RECLAIM_FEE,
+    SETTLE_SECONDS,
 };
 use optn_core::tokens::{build_claim, TEST_DOLLARS_PER_CLAIM};
 use optn_core::tx::{Assets, TxOutput};
@@ -441,18 +444,50 @@ async fn nobody_can_hide_an_option_behind_others() {
     assert_eq!(book.len(), MAX_LISTED_OPTIONS);
     assert!(book.contains(&call.id) && !book.contains(&put.id));
 
-    // Anybody can write options in the name of the holder, but not sell them one.
+    // Anybody can write options in the name of the holder, but not sign for them or sell them one.
     let mine = OptionsQuery {
         public_keys: Some(world.long.public_key()),
         ..OptionsQuery::default()
     };
+    fill(&world, 1, &put, |option| {
+        option.terms.writer_pubkey = world.long.public_key();
+        tokens(option, 1);
+    });
+    let written = format!("{:064x}:0", world.app.store.options().len() - 1);
     fill(&world, MAX_LISTED_OPTIONS, &put, |option| {
         option.terms.writer_pubkey = world.long.public_key();
+        option.signed_by_writer = false;
         tokens(option, largest + 1);
     });
     let own = listed(&world.app, mine);
     assert_eq!(own.len(), MAX_LISTED_OPTIONS);
+    assert!(own.contains(&written));
     assert_eq!(own.last(), Some(&held.id), "newest first");
+}
+
+/// A bot that sells thousands of them still finds those of today.
+#[tokio::test]
+async fn a_long_list_keeps_the_newest_options_of_a_key() {
+    let world = World::new(&[]);
+    let put = offer(&world, OptionKind::Put).await;
+    let used = |amount| {
+        move |option: &mut OptionRecord| {
+            option.status = OptionStatus::Exercised;
+            option.coin.assets.token.as_mut().unwrap().amount = amount;
+        }
+    };
+    fill(&world, MAX_LISTED_OPTIONS, &put, used(1_000));
+    world.advance(1);
+    fill(&world, 1, &put, used(1));
+    let newest = format!("{:064x}:0", world.app.store.options().len() - 1);
+    let mine = OptionsQuery {
+        status: Some(OptionStatus::Exercised),
+        public_keys: Some(world.short.public_key()),
+        ..OptionsQuery::default()
+    };
+    let list = listed(&world.app, mine);
+    assert_eq!(list.len(), MAX_LISTED_OPTIONS);
+    assert_eq!(list[0], newest);
 }
 
 #[tokio::test]
@@ -542,6 +577,146 @@ async fn another_server_needs_nothing_but_the_chain() {
     let refused = world.another_server(&[]);
     let refused = refused.submit_options(from_txid(txid)).await;
     assert!(refused.unwrap_err().to_string().contains("still open"));
+}
+
+/// Anybody can write options in the name of any key. The record says whether the
+/// key itself did.
+#[tokio::test]
+async fn a_record_says_whether_the_writer_signed_the_offer() {
+    let world = World::new(&[]);
+    let (writer, stranger) = (&world.short, &world.third);
+    let terms = world.option_terms(OptionKind::Call);
+    let held = option_collateral(OptionKind::Call);
+    let own = world.offer_options(OptionKind::Call, 2).await;
+    assert!(own.iter().all(|option| option.signed_by_writer));
+    let other = world.another_server(&[]);
+    let known = other.submit_options(from_txid(&own[0].coin.txid)).await;
+    assert!(known.unwrap()[0].signed_by_writer, "from the chain alone");
+
+    // One new offer takes the place of two. They also pay the fee, so no coin of the wallet is in it.
+    let draft = build_offers(&terms, &held, 1, &option_coins(&own), &[]).unwrap();
+    let renewal = writer.sign_draft(draft);
+    let renewed = world.app.submit_options(from_hex(renewal.clone())).await;
+    assert!(renewed.unwrap()[0].signed_by_writer);
+
+    // A stranger pays for the next ones.
+    let by_stranger = |writer_pubkey: String| {
+        world.fund(stranger, 3 * BCH);
+        let named = OptionTerms {
+            writer_pubkey,
+            ..terms.clone()
+        };
+        let draft = build_offers(&named, &held, 1, &[], &world.wallet(stranger));
+        decode(&stranger.sign_draft(draft.unwrap()))
+    };
+    let foreign = by_stranger(writer.public_key());
+    let listed = world
+        .app
+        .submit_options(from_hex(foreign.encode_hex()))
+        .await;
+    assert!(!listed.unwrap()[0].signed_by_writer);
+
+    // Their inputs look like those of the writer, but they spend something else.
+    let offered = world.chain.transaction(&own[0].coin.txid).unwrap();
+    let paid = &offered.inputs[0].unlocking_bytecode;
+    let taken_back = &decode(&renewal).inputs[0].unlocking_bytecode;
+    let coin_of_stranger = &hex::encode(foreign.inputs[0].prev_txid);
+    let offer_of_stranger = &world.chain.add(by_stranger(stranger.public_key()));
+    let change = offered.outputs.len() as u32 - 1;
+    for (unlocking, txid, vout) in [
+        (paid, coin_of_stranger, 0),
+        (paid, coin_of_stranger, 1),
+        (paid, &own[0].coin.txid, 0),
+        (taken_back, coin_of_stranger, 0),
+        (taken_back, offer_of_stranger, 0),
+        (taken_back, &own[0].coin.txid, change),
+    ] {
+        let mut forged = by_stranger(writer.public_key());
+        forged.inputs[0].unlocking_bytecode = unlocking.clone();
+        forged.inputs[0].prev_txid = hex::decode(txid).unwrap().try_into().unwrap();
+        forged.inputs[0].prev_vout = vout;
+        let forged = world.chain.add(forged);
+        let listed = world.app.submit_options(from_txid(&forged)).await.unwrap();
+        assert!(!listed[0].signed_by_writer, "{txid}:{vout}");
+    }
+}
+
+/// What the writer signs to put as many new offers in the place of old ones.
+fn signed_renewal(world: &World, old: &[OptionRecord]) -> String {
+    world.fund(&world.short, BCH);
+    let terms = OptionTerms {
+        premium_satoshis: PREMIUM + 1_000,
+        ..old[0].terms.clone()
+    };
+    let (held, coins) = (option_collateral(old[0].kind), option_coins(old));
+    let wallet = world.wallet(&world.short);
+    let draft = build_offers(&terms, &held, old.len(), &coins, &wallet);
+    world.short.sign_draft(draft.unwrap())
+}
+
+#[tokio::test]
+async fn offers_that_pay_for_new_ones_are_over_at_once() {
+    for kind in KINDS {
+        let world = World::new(&[]);
+        let old = world.offer_options(kind, 2).await;
+        let other = world.another_server(&[]);
+        let known = other.submit_options(from_txid(&old[0].coin.txid)).await;
+        assert_eq!(known.unwrap().len(), 2);
+
+        let signed = signed_renewal(&world, &old);
+        let new = world.app.submit_options(from_hex(signed)).await.unwrap();
+        // The other server is only told where to look.
+        let txid = &new[0].coin.txid;
+        let told = other.submit_options(from_txid(txid)).await.unwrap();
+        assert_eq!(told.len(), 2);
+        for app in [&*world.app, &*other] {
+            let mut open = listed(app, OptionsQuery::default());
+            open.sort();
+            assert_eq!(open, [format!("{txid}:0"), format!("{txid}:1")]);
+            for option in &old {
+                let now = now_on(app, option);
+                assert_eq!(now.status, OptionStatus::Cancelled);
+                assert_eq!(now.closed_txid.as_ref(), Some(txid));
+            }
+        }
+    }
+}
+
+/// Somebody buys an old offer while the new one goes out, and one of both locks
+/// is held by each of them.
+#[tokio::test]
+async fn new_offers_hold_nobody_up_while_they_wait_for_the_old_ones() {
+    let world = World::new(&[]);
+    let old = world.offer_options(OptionKind::Call, 1).await;
+    let signed = signed_renewal(&world, &old);
+    let txid = decode(&signed).txid();
+    let busy = world.app.locks.lock(&old[0].coin.txid).await;
+    let app = world.app.clone();
+    let listing = tokio::spawn(async move { app.submit_options(from_hex(signed)).await });
+    while world.app.stored_option(&format!("{txid}:0")).is_err() {
+        tokio::task::yield_now().await;
+    }
+    assert!(world.app.locks.try_lock(&txid).is_some());
+    assert_eq!(status(&world, &old[0]), OptionStatus::Open);
+    drop(busy);
+    listing.await.unwrap().unwrap();
+    assert_eq!(status(&world, &old[0]), OptionStatus::Cancelled);
+}
+
+/// Whether the writer signed has to be known before the offer goes out.
+#[tokio::test]
+async fn an_offer_waits_until_the_chain_shows_what_paid_for_it() {
+    let world = World::new(&[]);
+    let terms = world.option_terms(OptionKind::Call);
+    let signed = world.sign_options(&terms, &option_collateral(OptionKind::Call), 1);
+    let paid_by = hex::encode(decode(&signed).inputs[0].prev_txid);
+    let gone = world.chain.forget(&paid_by);
+    let refused = world.app.submit_options(from_hex(signed.clone())).await;
+    assert!(refused.unwrap_err().to_string().contains("No such"));
+    assert_eq!(world.chain.ledger().attempts, 0);
+    world.chain.add(gone);
+    let listed = world.app.submit_options(from_hex(signed)).await.unwrap();
+    assert!(listed[0].signed_by_writer);
 }
 
 #[tokio::test]
@@ -843,6 +1018,40 @@ async fn one_option_that_cannot_be_sent_home_does_not_hold_up_the_rest() {
     assert_eq!(status(&world, &stuck), OptionStatus::Bought);
 }
 
+/// A writer who follows the price makes many offers. What somebody bought stays for good.
+#[tokio::test]
+async fn offers_that_nobody_bought_are_forgotten_a_week_after_their_end() {
+    let dir = TempDir::new();
+    let world = World::with_store(Store::open(dir.path()).unwrap(), &[]);
+    let lots = world.offer_options(OptionKind::Put, 3).await;
+    let end = lots[0].terms.offer_end;
+    let taken_back = submit(&world.app, &signed_cancel(&world, &lots[0])).await;
+    buy(&world, &world.long, &lots[1]).await;
+    fill(&world, 1, &lots[0], |option| {
+        option.status = OptionStatus::Dropped
+    });
+    set_time(&world, end + 1);
+    assert_eq!(world.app.reclaim_ended_options().await, Ok(1));
+    let left_at = |seconds: i64| {
+        world.set_clock((end + seconds) * 1_000);
+        world.app.forget_unsold_options().unwrap();
+        world.app.store.options().len()
+    };
+    assert_eq!(left_at(7 * DAY - 1), 4);
+    // The two that were spent may still come back while no block has that. The dropped one has gone.
+    assert_eq!(left_at(7 * DAY), 3);
+    let refunded = now_on(&world.app, &lots[2]);
+    for option in [taken_back.unwrap(), refunded] {
+        world.chain.confirm(&option.closed_txid.unwrap());
+    }
+    world.app.refresh_options().await;
+    assert_eq!(left_at(7 * DAY - 1), 3);
+    assert_eq!(left_at(7 * DAY), 1);
+    let left = Store::open(dir.path()).unwrap().options();
+    assert_eq!((left.len(), &left[0].option.id), (1, &lots[1].id));
+    assert_eq!(left[0].option.status, OptionStatus::Bought);
+}
+
 // -- following the chain ----------------------------------------------------
 
 #[tokio::test]
@@ -932,14 +1141,15 @@ async fn what_strangers_send_to_a_script_is_read_once() {
             let asked = world.chain.ledger().asked - before;
             (refused.unwrap_err().to_string(), asked)
         };
+        // The offer, the coin that paid for it, and then the same look.
         let (refused, count) = post().await;
-        assert_eq!(count, 1 + 2 + MAX_READS);
+        assert_eq!(count, 2 + 2 + MAX_READS);
         if payments == MAX_READS {
             assert!(refused.contains("more transactions than one look"));
         }
         let (refused, count) = post().await;
         assert!(refused.contains("still open"), "{refused}");
-        assert_eq!(count, 1 + 2 + 1);
+        assert_eq!(count, 2 + 2 + 1);
     }
 }
 

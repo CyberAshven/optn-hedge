@@ -4,6 +4,8 @@ Both contracts let two people agree today on a price for later. So every offer i
 
 **These prices are only shown.** No contract settles on them and none is liquidated by them. While the order book is small, one person can move them with little money. So do not pay anybody by them either.
 
+**The price of now comes from outside.** The page shows the one that the oracle signs and the one of Chainlink. Our own order book adds what the later days cost. For the options that comes from the offers alone.
+
 ## Where a price comes from
 
 | | With an oracle: hedge contract | Without an oracle: options |
@@ -23,6 +25,8 @@ The hedge side pays the premium to the long side, and gets it when it is negativ
 - **Nothing on offer.** A side that nobody offers is empty, and then there is no spread and no middle either. No price is ever made up or guessed from other dates.
 - **Paused.** When no hedge contract could start, there are no prices for one. That is so while the last signed price is more than two minutes old, or does not agree with Chainlink.
 - **Last trade.** For hedge contracts the premium of the last round that matched somebody. For options the last sale of 0.01 BCH or more that this server saw, among the options that have not ended. Anybody can trade with themselves, so the last trade proves nothing.
+
+**Who makes these prices.** Everybody who places an offer. On chipnet most of them come from [our bot](../crates/optn-mm), which keeps both sides on offer for every end date. It takes the signed price of now and adds its premium, so these prices follow the outside price and do not find one of their own. That changes only when others offer something better.
 
 The leveraged series and the offers on the Orderbook page are not in it. The Orderbook page has contracts with dates and limits of their own, which cannot be compared.
 

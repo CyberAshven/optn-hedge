@@ -58,7 +58,7 @@ Chipnet coins are free and worth nothing.
 1. Start the site on your own computer with the one-line command in the [README](../README.md#server-deployment-docker-compose), or open a chipnet deployment somebody runs for you.
 2. Set Paytaca or Selene to chipnet and get coins from a chipnet faucet, for example [tbch.googol.cash](https://tbch.googol.cash).
 3. Connect the wallet, open the Auction or the On-chain offers page and choose a series that lasts 1 day.
-4. The other side has to come from somebody. The public demo runs a small market maker bot that quotes both sides. On your own machine use a second wallet.
+4. The other side has to come from somebody. The public demo runs a small market maker bot that quotes both sides. On your own machine use a second wallet, or [run that bot](../README.md#3-with-a-bot) yourself.
 5. Watch it on the Contracts page. It pays out by itself after a day, or earlier when you both sign an early close.
 
 ## 2. The option contract, without an oracle
@@ -84,9 +84,9 @@ You need a chipnet wallet with a little chipnet BCH, as for contract 1. The doll
 
 1. Connect the wallet and open the page **Options (no oracle)**. The address of the site with `#options` at the end leads straight to it.
 2. Press **Get test dollars**. Each time you get 10,000 TEST-USD. You need them to use a right to buy, and to write a right to sell.
-3. Under **Buy**, say how much BCH you want to protect and for how many days, and press **Buy** at the price you like. The page picks cheap offers that together cover it, and one signature buys them all. They appear under **My options**.
+3. Under **Buy**, say how much BCH you want to protect and for how many days, and press **Buy** at the price you like. The page picks cheap offers that together cover it, and one signature buys them all. They appear under **My options**. On the public demo a bot keeps offers there for about 1, 7 and 30 days.
 4. Press **Use now**, and the swap happens in one transaction. That also works when it does not pay off, so you can try it right away. The page tells you which of the two is the case.
-5. Or do nothing. If the right is worth something at the end, a bot normally pays you out within about half a day. On your own machine you have to [run that bot](../README.md#3-with-a-bot-that-pays-out-options) yourself.
+5. Or do nothing. If the right is worth something at the end, a bot normally pays you out within about half a day. On your own machine you have to [run that bot](../README.md#3-with-a-bot) yourself.
 6. Write options yourself: choose which side you lock, the price, the premium and when they end. To play the buyer as well, open the page in a second browser with a second wallet. Until somebody buys them, you can take them back.
 
 To watch a payout on the same day, write a right to sell at ten times the market price, on offer for 1 hour and ending 3 hours from now, and buy it with the second wallet: enter 0 days there. The bot pays the holder within the first hour after the end, and the clock of the network may add another one.

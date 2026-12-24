@@ -7,7 +7,11 @@ import { artifactOf, runInput, verify } from './testing';
 interface Case {
   name: string;
   transactionHex: string;
-  sources: Array<{ satoshis: string; lockingBytecodeHex: string }>;
+  sources: Array<{
+    satoshis: string;
+    token: { category: string; amount: string } | null;
+    lockingBytecodeHex: string;
+  }>;
   /** The input to run, or the whole transaction. */
   input: number | null;
   /** 'ok', the check of the contract that fails, or what the VM itself says. */
@@ -21,9 +25,10 @@ describe('the contract of an offer', () => {
   it.each(cases)('$name: $expected', ({ transactionHex, sources, input, expected }) => {
     const transaction = decodeTransactionCommon(hexToBin(transactionHex));
     if (typeof transaction === 'string') throw new Error(transaction);
-    const sourceOutputs = sources.map(({ satoshis, lockingBytecodeHex }) => ({
+    const sourceOutputs = sources.map(({ satoshis, token, lockingBytecodeHex }) => ({
       valueSatoshis: BigInt(satoshis),
       lockingBytecode: hexToBin(lockingBytecodeHex),
+      ...(token && { token: { category: hexToBin(token.category), amount: BigInt(token.amount) } }),
     }));
     const spend = { transaction, sourceOutputs };
     if (input === null) expect(verify(spend)).toBe(true);

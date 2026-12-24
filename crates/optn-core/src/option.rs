@@ -331,16 +331,27 @@ fn check_lots(count: usize) -> Result<()> {
 }
 
 /// Locks `collateral` in each of `lots` equal offers, next to one announcement.
+/// They take the place of `old` ones by the same writer, which pay for them first.
 pub fn build_offers(
     terms: &OptionTerms,
     collateral: &Assets,
     lots: usize,
+    old: &[OptionCoin],
     wallet: &[WalletCoin],
 ) -> Result<Draft> {
     terms.check_collateral(collateral)?;
     check_lots(lots)?;
     let offer = terms.locking_bytecode(None)?;
     let mut draft = Draft::new(0);
+    if old.len() > MAX_LOTS {
+        bail!("New offers take the place of at most {MAX_LOTS} old ones.");
+    }
+    for OptionCoin { terms: other, coin } in old {
+        if other.writer_pubkey != terms.writer_pubkey {
+            bail!("Only the writer of an offer can take it back.");
+        }
+        take_back(&mut draft, other, coin)?;
+    }
     for _ in 0..lots {
         draft.pay(collateral, &offer)?;
     }
@@ -410,19 +421,26 @@ pub fn build_exercise(
 /// Takes unsold offers back that hold the same kind of coin. The writer signs.
 pub fn build_cancel(terms: &OptionTerms, coins: &[Holding]) -> Result<Draft> {
     check_lots(coins.len())?;
-    let offer = terms.locking_bytecode(None)?;
     let mut draft = Draft::new(0);
+    for coin in coins {
+        take_back(&mut draft, terms, coin)?;
+    }
+    send_home(terms, draft)
+}
+
+/// Spends an unsold offer with the signature of its writer, who may do whatever
+/// they like with it.
+fn take_back(draft: &mut Draft, terms: &OptionTerms, coin: &Holding) -> Result<()> {
     draft.call = Some(ContractCall {
         contract_name: CONTRACT_NAME,
         function: "cancel",
         signature_arguments: &["writerSignature"],
     });
-    for (index, coin) in coins.iter().enumerate() {
-        let unlocking = terms.unlocking(None, 1, Some(&SIGNATURE_PLACEHOLDER))?;
-        draft.signers.push((index, terms.writer_pubkey.clone()));
-        draft.spend(coin, &offer, unlocking, SEQUENCE_FINAL)?;
-    }
-    send_home(terms, draft)
+    let index = draft.unsigned.sources.len();
+    draft.signers.push((index, terms.writer_pubkey.clone()));
+    let offer = terms.locking_bytecode(None)?;
+    let unlocking = terms.unlocking(None, 1, Some(&SIGNATURE_PLACEHOLDER))?;
+    draft.spend(coin, &offer, unlocking, SEQUENCE_FINAL)
 }
 
 /// Sends the collateral of an unsold offer or an unused option home after its
@@ -716,7 +734,7 @@ mod tests {
                 },
             ),
         ];
-        let draft = build_offers(&terms, &collateral, 3, &wallet).unwrap();
+        let draft = build_offers(&terms, &collateral, 3, &[], &wallet).unwrap();
         check_balance(&draft);
         assert_eq!(draft.signers, [(0, key(5).public_key_hex())]);
         let offer = terms.locking_bytecode(None).unwrap();
@@ -725,9 +743,9 @@ mod tests {
         let outputs = &draft.unsigned.transaction.outputs;
         let announced = decode_announcement(&outputs[3].locking_field);
         assert_eq!((outputs[3].value, announced), (0, Some(terms.clone())));
-        assert!(build_offers(&terms, &collateral, 0, &wallet).is_err());
-        assert!(build_offers(&terms, &sats(10_000), 20, &wallet).is_ok());
-        assert!(build_offers(&terms, &sats(10_000), 21, &wallet).is_err());
+        assert!(build_offers(&terms, &collateral, 0, &[], &wallet).is_err());
+        assert!(build_offers(&terms, &sats(10_000), 20, &[], &wallet).is_ok());
+        assert!(build_offers(&terms, &sats(10_000), 21, &[], &wallet).is_err());
 
         // The tokens of a put come from two coins, and the rest goes back.
         let (terms, collateral) = put();
@@ -741,7 +759,7 @@ mod tests {
             coin(2, 3, sats(50_000)),
             coin(2, 4, held(9)),
         ];
-        let draft = build_offers(&terms, &collateral, 1, &wallet).unwrap();
+        let draft = build_offers(&terms, &collateral, 1, &[], &wallet).unwrap();
         check_balance(&draft);
         let spent: Vec<_> = draft
             .unsigned
@@ -768,7 +786,7 @@ mod tests {
             [coin(2, 1, tokens), coin(2, 2, sats(satoshis))]
         };
         let build =
-            |tokens, satoshis| build_offers(&terms, &collateral, 1, &wallet(tokens, satoshis));
+            |tokens, satoshis| build_offers(&terms, &collateral, 1, &[], &wallet(tokens, satoshis));
         assert!(build(40_000, 100_000).is_ok());
         let error = build(39_999, 100_000).unwrap_err().to_string();
         assert!(error.contains("1 are missing"), "{error}");
@@ -789,7 +807,7 @@ mod tests {
         let (terms, collateral) = call();
         let build = |satoshis| {
             let wallet = [coin(2, 1, sats(satoshis))];
-            build_offers(&terms, &collateral, 1, &wallet).unwrap()
+            build_offers(&terms, &collateral, 1, &[], &wallet).unwrap()
         };
         let writer = key(2).p2pkh_locking_bytecode();
         let size = build(200_000_000).signed_size() as i64;
@@ -806,7 +824,7 @@ mod tests {
     fn a_transaction_takes_a_hundred_coins_of_the_wallet_at_most() {
         let (terms, _) = call();
         let wallet: Vec<_> = (0..150).map(|n| coin(2, n, sats(10_000))).collect();
-        let build = |satoshis| build_offers(&terms, &sats(satoshis), 1, &wallet);
+        let build = |satoshis| build_offers(&terms, &sats(satoshis), 1, &[], &wallet);
         // With change, which the largest offer that a hundred coins pay for does not have.
         let size = build(980_000).unwrap().signed_size() as i64 - 34;
         let most = 1_000_000 - size;
@@ -1130,6 +1148,65 @@ mod tests {
             second.assets.token = Some(token);
             let coins = [holding(8, tokens(1)), second];
             assert!(build_cancel(&terms, &coins).is_err());
+        }
+    }
+
+    #[test]
+    fn new_offers_take_the_place_of_old_ones() {
+        let writer = key(2);
+        let home = writer.p2pkh_locking_bytecode();
+        for (terms, collateral) in [call(), put()] {
+            let dearer = OptionTerms {
+                premium_satoshis: terms.premium_satoshis + 1,
+                ..terms.clone()
+            };
+            let old = [(7, &terms), (8, &dearer)].map(|(n, terms)| OptionCoin {
+                terms: terms.clone(),
+                coin: holding(n, collateral.clone()),
+            });
+            // What the old ones hold pays for as many new ones, and the wallet only for the miner.
+            let wallet = [coin(2, 1, sats(10_000)), coin(2, 2, tokens(500))];
+            let draft = build_offers(&terms, &collateral, 2, &old, &wallet).unwrap();
+            check_balance(&draft);
+            let signers = [0, 1, 2].map(|index| (index, terms.writer_pubkey.clone()));
+            assert_eq!(draft.signers, signers);
+            let inputs = &draft.unsigned.transaction.inputs;
+            assert_eq!(inputs[2].outpoint(), wallet[0].coin.outpoint());
+            for input in &inputs[..2] {
+                let spend = decode_spend(&input.unlocking_bytecode);
+                assert_eq!(spend, Ok(OptionSpend::Cancel));
+            }
+            let offer = (terms.locking_bytecode(None).unwrap(), collateral.clone());
+            assert_eq!(outputs(&draft)[..2], [offer.clone(), offer.clone()]);
+            assert_eq!(outputs(&draft)[2].0, terms.announcement().unwrap());
+
+            // The signatures of the core fit both kinds of input.
+            let sources = draft.unsigned.sources.clone();
+            assert!(draft.clone().sign(&key(3)).is_err());
+            let signed = draft.sign(&writer).unwrap();
+            assert!(signed.verify_p2pkh_input(2, &sources).is_ok());
+            for input in &signed.inputs[..2] {
+                let pushes = read_pushes(&input.unlocking_bytecode).unwrap();
+                assert_eq!((pushes[0].len(), pushes[0][64]), (65, 0x61));
+                assert_ne!(pushes[0][..64], [0; 64]);
+            }
+
+            // What is left over goes to the writer.
+            let draft = build_offers(&terms, &collateral, 1, &old, &wallet).unwrap();
+            check_balance(&draft);
+            assert_eq!(outputs(&draft)[0], offer);
+            let tokens = collateral.token.as_ref().map_or(0, |token| token.amount);
+            assert_eq!(paid_to(&draft, &home).1, tokens);
+
+            let stranger = OptionTerms {
+                writer_pubkey: key(3).public_key_hex(),
+                ..terms.clone()
+            };
+            assert!(build_offers(&stranger, &collateral, 1, &old, &wallet).is_err());
+            let many = vec![old[0].clone(); MAX_LOTS + 1];
+            let build = |old| build_offers(&terms, &collateral, 1, old, &wallet);
+            assert!(build(&many).is_err());
+            assert!(build(&many[..MAX_LOTS]).is_ok());
         }
     }
 

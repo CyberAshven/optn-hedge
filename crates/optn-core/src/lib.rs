@@ -22,6 +22,7 @@ pub mod offer;
 pub mod offer_series;
 pub mod option;
 pub mod oracle;
+pub mod premium;
 pub mod proof;
 pub mod script;
 pub mod series;

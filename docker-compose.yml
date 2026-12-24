@@ -82,7 +82,8 @@ services:
       # With the https profile, set WEB_BIND=127.0.0.1 and WEB_PORT=8081 so Caddy owns 80/443.
       - "${WEB_BIND:-0.0.0.0}:${WEB_PORT:-80}:80"
 
-  # Pays out options that have ended, so that their holders have nothing to do.
+  # Pays out options that have ended, so that their holders have nothing to do. It can keep
+  # offers in the order book as well: that begins with MM_SERIES and MM_OPTION_DAYS.
   bot:
     profiles: ["bot"]
     build:
@@ -99,7 +100,17 @@ services:
       MM_WIF_FILE: "/run/secrets/bot_wallet"
       # The comma means no series. Name some to let the bot trade the hedge contracts too.
       MM_SERIES: "${MM_SERIES:-,}"
+      MM_LOTS: "${MM_LOTS:-}"
+      MM_HALF_SPREAD_BPS: "${MM_HALF_SPREAD_BPS:-}"
       MM_SETTLE_DAILY_SATS: "${MM_SETTLE_DAILY_SATS:-30000000}"
+      # Without days it writes no options. An empty value below is the default of the bot.
+      MM_OPTION_DAYS: "${MM_OPTION_DAYS:-}"
+      MM_OPTION_SATS: "${MM_OPTION_SATS:-}"
+      MM_OPTION_LOTS: "${MM_OPTION_LOTS:-}"
+      MM_OPTION_PRICES: "${MM_OPTION_PRICES:-}"
+      MM_OPTION_VOLATILITY: "${MM_OPTION_VOLATILITY:-}"
+      MM_OPTION_MARGIN_BPS: "${MM_OPTION_MARGIN_BPS:-}"
+      MM_OPTION_MAX_SATS: "${MM_OPTION_MAX_SATS:-}"
     secrets:
       - bot_wallet
 

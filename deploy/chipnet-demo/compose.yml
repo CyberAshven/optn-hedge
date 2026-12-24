@@ -78,11 +78,21 @@ services:
       OPTN_API_URL: http://server:8080
       MM_NETWORK: chipnet
       MM_WIF_FILE: /run/secrets/mm_wallet
-      MM_SERIES: "${MM_SERIES:-USD-HEDGE-1D,USD-LONG_2X-1D,USD-HEDGE-7D,USD-SHORT_2X-1D}"
+      # Every end date of the Market page, and two series with leverage.
+      MM_SERIES: "${MM_SERIES:-USD-HEDGE-1D,USD-HEDGE-7D,USD-HEDGE-30D,USD-HEDGE-90D,USD-LONG_2X-1D,USD-SHORT_2X-1D}"
       MM_LOTS: "${MM_LOTS:-1}"
       MM_HALF_SPREAD_BPS: "${MM_HALF_SPREAD_BPS:-25}"
       # Test dollars are free, so this is what strangers can take from the bot in a day.
       MM_SETTLE_DAILY_SATS: "${MM_SETTLE_DAILY_SATS:-30000000}"
+      # How many days the options on offer run at least. If this is empty, the bot takes its offers back.
+      # Below, an empty value stands for the default of the bot.
+      MM_OPTION_DAYS: "${MM_OPTION_DAYS-1,7,30}"
+      MM_OPTION_SATS: "${MM_OPTION_SATS:-}"
+      MM_OPTION_LOTS: "${MM_OPTION_LOTS:-}"
+      MM_OPTION_PRICES: "${MM_OPTION_PRICES:-}"
+      MM_OPTION_VOLATILITY: "${MM_OPTION_VOLATILITY:-}"
+      MM_OPTION_MARGIN_BPS: "${MM_OPTION_MARGIN_BPS:-}"
+      MM_OPTION_MAX_SATS: "${MM_OPTION_MAX_SATS:-}"
     secrets:
       - mm_wallet
     networks:

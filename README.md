@@ -24,7 +24,7 @@ Non-custodial, peer-to-peer derivatives for **Bitcoin Cash**. Open hedged positi
 - **Settle Without OPTN:** `optn-server settle contract.json --broadcast` pays out a contract from its saved file ("Save contract file" on the Contracts page, or `GET /api/v1/contracts/:address`) using any Electrum server and oracle relay, so traders never depend on OPTN's server to get paid. Build it with `cargo build --locked --release -p optn-server`.
 - **Rust Server (`crates/optn-server`):** One small binary with the API, the order books, contract funding and settlement. The contract math, scripts and signatures are in `crates/optn-core`, which gives the same bytes as the vendored AnyHedge library.
 - **Rust Matching Engine (`crates/optn-match`):** Deterministic batch auction for premium series, cleared once per oracle price update. Anyone can re-run a published batch and get the same fills and hashes.
-- **Reference Market Maker (`crates/optn-mm`):** A Rust bot that quotes both sides of each series around a mid premium and funds its own fills automatically, so the book is never empty. It also settles options that have ended.
+- **Reference Market Maker (`crates/optn-mm`):** A Rust bot that quotes both sides of each series around a mid premium and funds its own fills automatically, so the book is never empty. It also keeps options of both kinds on offer around the price of now, and settles those that have ended.
 - **On-Chain Offers:** Lock coins once with the terms you accept, then walk away. Anyone can fill the offer into a contract with exactly those terms, in full or in part, and nobody needs your signature again. Cancel at any time; an expired offer is sent back to you. See [docs/onchain-offers.md](docs/onchain-offers.md).
 - **Options Without an Oracle:** The writer locks BCH or dollar tokens, the buyer pays a premium for the right to swap at a fixed price until a fixed date. A holder who does nothing is normally paid out too: after the end anybody may swap for them, and has to give them a share that starts at everything and falls until it pays somebody to do it. Our bot does, but nobody has to, so with a lot at stake the holder should swap before the end. The contract never reads a price, so nothing can be liquidated. On chipnet only until it is audited. See [docs/options.md](docs/options.md).
 - **Market Prices From Our Own Order Book:** The Market page and `GET /api/v1/market` show for every end date at which price BCH can be sold and bought right now, in both contracts, with the spread. Every price is a link to the form that trades it. The prices are only shown: no contract settles on them. See [docs/market.md](docs/market.md).
@@ -160,7 +160,7 @@ docker compose --profile oracle up -d --build
 
 If `oracle` ever goes down, `server` automatically fails over to `FALLBACK_ORACLE_RELAY_URL` and automatically switches back once `oracle` recovers.
 
-### 3. With a bot that pays out options
+### 3. With a bot
 
 On chipnet the site offers options too, and somebody has to pay them out at the end. Run a bot for that next to the server. Give it a wallet of its own, put the key of that wallet into a file that only you can read, set `BOT_WALLET_FILE=/abs/path/bot-wallet.json` in `.env`, then run:
 
@@ -169,7 +169,14 @@ docker compose --profile bot up -d --build
 docker compose --profile bot logs bot   # shows the address of the bot: send it some chipnet coins
 ```
 
-It settles options and does nothing else. What it pays, and what limits that, is described in [crates/optn-mm](crates/optn-mm/README.md).
+It settles options and does nothing else, unless you ask for more. With these two lines in `.env` it also keeps both sides of the Market page on offer. It then takes the other side of every trade with its own coins, so on mainnet it can lose real money:
+
+```bash
+MM_SERIES=USD-HEDGE-1D,USD-HEDGE-7D,USD-HEDGE-30D,USD-HEDGE-90D   # contracts with an oracle
+MM_OPTION_DAYS=1,7,30                                             # options without one, on chipnet only so far
+```
+
+What it asks and pays, and what limits that, is described in [crates/optn-mm](crates/optn-mm/README.md).
 
 ### 4. Public HTTPS
 

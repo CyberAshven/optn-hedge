@@ -18,13 +18,23 @@
 //! - `MM_MAX_FEE_BPS`      highest settlement fee accepted when taking short (default 100)
 //! - `MM_SETTLE_MARGIN_BPS` what settling an ended option has to earn, in bps of its strike, or `none` (default 50)
 //! - `MM_SETTLE_DAILY_SATS` most BCH to pay for the strikes of ended options in 24 hours, in sats (default 100000000)
+//! - `MM_OPTION_DAYS`      end dates of the options to keep on offer, as a comma list of the days they run at least (default none: take back what is on offer)
+//! - `MM_OPTION_SATS`      BCH that one option is about, in sats (default 1000000)
+//! - `MM_OPTION_LOTS`      equal options at each price (default 5)
+//! - `MM_OPTION_PRICES`    prices of each kind at each end date (default 3)
+//! - `MM_OPTION_VOLATILITY` how far BCH moves in a year, in percent (default 70)
+//! - `MM_OPTION_MARGIN_BPS` what to ask above the fair premium, in bps of the BCH (default 100)
+//! - `MM_OPTION_MAX_SATS`  most BCH the options of each kind are about, on offer and sold (default 100000000)
 //! - `MM_POLL_SECONDS`     funding check interval (default 5)
 //! - `MM_REQUOTE_SECONDS`  quote refresh interval (default 30)
 
 use optn_core::address::Network;
 use optn_core::crypto::Key;
+use optn_core::premium::USUAL_VOLATILITY;
+use optn_core::tokens::dollar_tokens;
 use optn_mm::http::Endpoint;
 use optn_mm::keeper::dollar_oracle;
+use optn_mm::writer::Shelf;
 use optn_mm::{Bot, Config};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -43,6 +53,30 @@ fn env_num<T: std::str::FromStr>(name: &str, default: T) -> Result<T, String> {
             .parse()
             .map_err(|_| format!("{name} is not a valid number: {v}")),
     }
+}
+
+/// The options to keep on offer, if any.
+fn shelf(network: Network) -> Result<Option<Shelf>, String> {
+    let days = env_or("MM_OPTION_DAYS", "");
+    let days = days.split(',').map(str::trim).filter(|day| !day.is_empty());
+    let days: Result<Vec<i64>, _> = days.map(str::parse).collect();
+    let shelf = Shelf {
+        days: days.map_err(|_| "MM_OPTION_DAYS is a list of numbers, such as 1,7,30")?,
+        satoshis: env_num("MM_OPTION_SATS", 1_000_000)?,
+        lots: env_num("MM_OPTION_LOTS", 5)?,
+        prices: env_num("MM_OPTION_PRICES", 3)?,
+        volatility: env_num("MM_OPTION_VOLATILITY", USUAL_VOLATILITY)?,
+        margin_bps: env_num("MM_OPTION_MARGIN_BPS", 100)?,
+        most_satoshis: env_num("MM_OPTION_MAX_SATS", 100_000_000)?,
+    };
+    if shelf.days.is_empty() {
+        return Ok(None);
+    }
+    if dollar_tokens(network).is_empty() {
+        return Err("MM_OPTION_DAYS: there is no dollar token for options on this network".into());
+    }
+    shelf.validate().map_err(|e| format!("MM_OPTION: {e}"))?;
+    Ok(Some(shelf))
 }
 
 fn load_key() -> Result<Key, String> {
@@ -99,6 +133,7 @@ fn run() -> Result<(), String> {
             _ => Some(env_num("MM_SETTLE_MARGIN_BPS", 50u32)?),
         },
         settle_daily_satoshis: env_num("MM_SETTLE_DAILY_SATS", 100_000_000i64)?,
+        shelf: shelf(network)?,
         network,
     };
     if config.lots == 0 || config.half_spread_bps < 0 {
@@ -120,6 +155,7 @@ fn run() -> Result<(), String> {
             print_log(bot.refresh_quotes(now_ms()));
             print_log(bot.take_offers(now_ms() / 1000));
             print_log(bot.settle_options(&dollar, now_ms() / 1000));
+            print_log(bot.write_options(&dollar, now_ms() / 1000));
             Ok(())
         }
         "run" => {
@@ -136,6 +172,7 @@ fn run() -> Result<(), String> {
                     print_log(bot.refresh_quotes(now_ms()));
                     print_log(bot.take_offers(now_ms() / 1000));
                     print_log(bot.settle_options(&dollar, now_ms() / 1000));
+                    print_log(bot.write_options(&dollar, now_ms() / 1000));
                     last_quote = Some(Instant::now());
                 }
                 std::thread::sleep(poll);

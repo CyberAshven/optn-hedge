@@ -4,9 +4,9 @@
 //! series, priced `mid ± half_spread` basis points, each backed by one of its
 //! own coins. When an order is matched it commits that coin to the contract's
 //! funding and signs its inputs, so its fills fund without a human. It also
-//! takes on-chain offers that are at least as good as its own quotes, and pays
-//! out options that have ended (see [`keeper`]). It holds no one else's funds: it
-//! is just another trader with a key.
+//! takes on-chain offers that are at least as good as its own quotes, pays out
+//! options that have ended (see [`keeper`]) and keeps new ones on offer (see
+//! [`writer`]). It holds no one else's funds: it is just another trader with a key.
 //!
 //! The server only prepares transactions. The bot signs one when the checks of
 //! [`optn_core::checks`] say it is what the bot itself ordered.
@@ -19,6 +19,8 @@
 
 pub mod http;
 pub mod keeper;
+mod wallet;
+pub mod writer;
 
 use optn_core::address::{p2pkh_address, Network};
 use optn_core::checks::{
@@ -28,14 +30,14 @@ use optn_core::checks::{
 use optn_core::crypto::{hash160, Key};
 use optn_core::offer::{sign_coins, Coin};
 use optn_core::offer_series::{OnchainOffer, OnchainOfferStatus, PreparedOfferSpend};
-use optn_core::oracle::{check_signed_price, public_oracles, Oracle, SignedPrice};
+use optn_core::oracle::{check_signed_price, public_oracles, Oracle, PriceMessage, SignedPrice};
 use optn_core::series::{funding_inputs_signing_digest, parse_series_id, Side};
 use optn_core::types::{Contract, ContractStatus, SessionStatus};
 use optn_match::types::Order;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Oldest price the bot lets an offer it takes start from. The oracle's
 /// signature proves a price is real; the server could still pick an old one.
@@ -89,6 +91,20 @@ impl BookOrder {
             signature: self.signature.clone(),
         }
     }
+}
+
+/// Whether an open order is what these settings ask for. A partly filled one is
+/// not: the coin behind it goes into a contract.
+pub fn is_wanted(order: &BookOrder, config: &Config) -> bool {
+    let limits = quote_limits(config.mid_bps, config.half_spread_bps);
+    let limit = match order.side {
+        Side::Short => limits.0,
+        Side::Long => limits.1,
+    };
+    config.series.contains(&order.series_id)
+        && order.lots == u64::from(config.lots)
+        && order.limit_premium_bps == limit
+        && order.filled_lots == 0
 }
 
 /// What the bot must do next for one of its contracts.
@@ -175,6 +191,8 @@ pub struct Config {
     pub settle_margin_bps: Option<u32>,
     /// Most satoshis to pay the strikes of ended options with in 24 hours.
     pub settle_daily_satoshis: i64,
+    /// The options to keep on offer. `None` writes none.
+    pub shelf: Option<writer::Shelf>,
     pub network: Network,
 }
 
@@ -184,7 +202,66 @@ pub struct Bot {
     pub config: Config,
     pub address: String,
     order_counter: u64,
-    settlements: keeper::Settlements,
+    /// The strikes it paid in BCH: when, and how many satoshis.
+    paid_strikes: Vec<(i64, i64)>,
+    resting: Resting,
+    /// The options it has written, as far as they are not over.
+    written: Vec<writer::Written>,
+    /// The last price that the options on offer went by.
+    last_price: Option<PriceMessage>,
+    /// When it first looked at the options on offer.
+    first_look: Option<i64>,
+}
+
+/// Options that the bot could not settle or take back, and until when it leaves
+/// them alone.
+#[derive(Default)]
+struct Resting(HashMap<String, i64>);
+
+impl Resting {
+    fn add(&mut self, id: String, now_seconds: i64, seconds: i64) {
+        self.0.retain(|_, until| *until > now_seconds);
+        self.0.insert(id, now_seconds + seconds);
+    }
+
+    fn contains(&self, id: &str, now_seconds: i64) -> bool {
+        self.0.get(id).is_some_and(|until| *until > now_seconds)
+    }
+}
+
+/// Why something that the bot wanted did not happen.
+#[derive(Debug)]
+enum Failure {
+    /// The server would say the same again, or the bot did not even ask.
+    Refused(String),
+    /// Nobody has said whether it did happen.
+    Unclear(String),
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Failure::Refused(reason) | Failure::Unclear(reason)) = self;
+        f.write_str(reason)
+    }
+}
+
+impl From<Failure> for String {
+    fn from(failure: Failure) -> String {
+        failure.to_string()
+    }
+}
+
+/// What goes wrong before anything is sent.
+impl From<String> for Failure {
+    fn from(reason: String) -> Failure {
+        Failure::Refused(reason)
+    }
+}
+
+impl From<optn_core::Error> for Failure {
+    fn from(error: optn_core::Error) -> Failure {
+        Failure::Refused(error.into())
+    }
 }
 
 fn read<T: DeserializeOwned>(value: &Value, what: &str) -> Result<T, String> {
@@ -200,26 +277,32 @@ impl Bot {
             config,
             address,
             order_counter: 0,
-            settlements: Default::default(),
+            paid_strikes: Vec::new(),
+            resting: Resting::default(),
+            written: Vec::new(),
+            last_price: None,
+            first_look: None,
         }
     }
 
-    fn call(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+    fn call(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Failure> {
+        let unclear = |reason: String| Failure::Unclear(format!("{method} {path}: {reason}"));
         let raw = body.map(|b| b.to_string().into_bytes());
-        let response = self
-            .api
-            .request(method, path, raw.as_deref())
-            .map_err(|e| format!("{method} {path}: {e}"))?;
+        let response = self.api.request(method, path, raw.as_deref());
+        let response = response.map_err(|e| unclear(e.to_string()))?;
         let value: Value = serde_json::from_slice(&response.body)
-            .map_err(|e| format!("{method} {path}: bad JSON ({e})"))?;
-        if response.status >= 400 {
-            let message = value
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("error");
-            return Err(format!("{method} {path} -> {}: {message}", response.status));
+            .map_err(|e| unclear(format!("bad JSON ({e})")))?;
+        let status = response.status;
+        if status < 400 {
+            return Ok(value);
         }
-        Ok(value)
+        let message = value["error"].as_str().unwrap_or("error");
+        let reason = format!("{method} {path} -> {status}: {message}");
+        // Too many requests, or trouble behind the server. Later it can be another answer.
+        Err(match status {
+            429 | 500.. => Failure::Unclear(reason),
+            _ => Failure::Refused(reason),
+        })
     }
 
     fn my_open_orders(&self) -> Result<Vec<BookOrder>, String> {
@@ -376,20 +459,27 @@ impl Bot {
     }
 
     /// The latest price the server has, if the oracle signed it a short while ago.
-    fn current_price(&self, oracle: &Oracle, now_seconds: i64) -> Result<i64, String> {
-        let value = self.call("GET", "/api/v1/oracles", None)?;
-        let tick = value["oracles"]
-            .as_array()
-            .into_iter()
-            .flatten()
+    fn signed_price(&self, oracle: &Oracle, now_seconds: i64) -> Result<PriceMessage, String> {
+        let oracles = self.call("GET", "/api/v1/oracles", None)?;
+        let mut entries = oracles["oracles"].as_array().into_iter().flatten();
+        let tick = entries
             .find(|entry| entry["publicKey"] == oracle.public_key.as_str())
             .map(|entry| &entry["latestTick"])
+            .filter(|tick| !tick.is_null())
             .ok_or("the server has no price of this oracle")?;
         let signed = SignedPrice {
             message_hex: read(&tick["rawMessageHex"], "price message")?,
             signature_hex: read(&tick["signatureHex"], "price signature")?,
         };
-        Ok(check_signed_price(&signed, &oracle.public_key, now_seconds)?.price)
+        Ok(check_signed_price(
+            &signed,
+            &oracle.public_key,
+            now_seconds,
+        )?)
+    }
+
+    fn current_price(&self, oracle: &Oracle, now_seconds: i64) -> Result<i64, String> {
+        Ok(self.signed_price(oracle, now_seconds)?.price)
     }
 
     fn coins(&self) -> Result<Vec<Coin>, String> {
@@ -534,23 +624,23 @@ impl Bot {
         Ok(checked.taker_pays)
     }
 
-    /// Cancels partly filled orders (their coin is going into a contract) and
-    /// places any missing quotes.
+    /// Cancels orders that are partly filled or not what the settings ask for,
+    /// and places any missing quotes.
     pub fn refresh_quotes(&mut self, now_ms: i64) -> Result<Vec<String>, String> {
         let mut log = Vec::new();
         let mut open = self.my_open_orders()?;
-        for order in open.iter().filter(|o| o.filled_lots > 0) {
+        for order in open.iter().filter(|o| !is_wanted(o, &self.config)) {
             let digest = optn_match::cancel_signing_digest(&order.id);
             match self.call(
                 "DELETE",
                 &format!("/api/v1/orders/{}", order.id),
                 Some(json!({ "signature": hex::encode(self.key.sign_digest_der(&digest)) })),
             ) {
-                Ok(_) => log.push(format!("cancelled partly filled {}", order.id)),
+                Ok(_) => log.push(format!("cancelled {}", order.id)),
                 Err(e) => log.push(format!("cancel {} failed: {e}", order.id)),
             }
         }
-        open.retain(|o| o.filled_lots == 0);
+        open.retain(|o| is_wanted(o, &self.config));
 
         let coins = self.coins()?;
         let mut reserved = self.reserved_coins(&open)?;

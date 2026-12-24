@@ -4,11 +4,13 @@
 //! `npm run build:cases` writes the file.
 
 use optn_core::crypto::{sha256, Key};
+use optn_core::draft::{Holding, WalletCoin};
 use optn_core::offer::{
     build_fill, build_offer_cancel, build_offer_funding, build_offer_refund, fixed_cost_satoshis,
     legs_for_take, sign_coins, sign_offer_cancel, Coin, FillLeg, FillPlan, FillRequest, OfferCoin,
     OfferShape, OfferTerms, Party, Unsigned,
 };
+use optn_core::option::{build_offers, OptionCoin, OptionTerms, PUT_SATOSHIS};
 use optn_core::oracle::SignedPrice;
 use optn_core::script::{push_data, read_pushes};
 use optn_core::series::Side;
@@ -37,6 +39,7 @@ fn main() {
     fills_in_the_wrong_place(&mut cases);
     cancels(&mut cases);
     refunds(&mut cases);
+    renewed_options(&mut cases);
     println!("{}", Value::Array(cases.0));
 }
 
@@ -45,7 +48,14 @@ struct Cases(Vec<Value>);
 
 impl Cases {
     fn add(&mut self, name: &str, unsigned: &Unsigned, input: Option<usize>, expected: &str) {
-        let source = |source: &TxOutput| json!({ "satoshis": source.value.to_string(), "lockingBytecodeHex": hex::encode(&source.locking_field) });
+        let source = |source: &TxOutput| {
+            let (Assets { satoshis, token }, locking) = source.contents().unwrap();
+            json!({
+                "satoshis": satoshis.to_string(),
+                "token": token,
+                "lockingBytecodeHex": hex::encode(locking),
+            })
+        };
         self.0.push(json!({
             "name": name,
             "transactionHex": unsigned.transaction.encode_hex(),
@@ -727,4 +737,64 @@ fn refunds(cases: &mut Cases) {
         refund.sources.push(refund.sources[0].clone());
     });
     cases.input("two sent home at once", &two, 0, "refund must be alone");
+}
+
+/// Options that take the place of others, signed by the core: no wallet has a
+/// part in that, only a bot.
+fn renewed_options(cases: &mut Cases) {
+    let writer = key(MAKER);
+    let category = "ab".repeat(32);
+    let dollars = |satoshis, amount| Assets {
+        satoshis,
+        token: Some(TokenAmount {
+            category: category.clone(),
+            amount,
+        }),
+    };
+    let sats = |satoshis| Assets {
+        satoshis,
+        token: None,
+    };
+    let coin = |n: u8, assets| Holding {
+        txid: hex::encode([n; 32]),
+        vout: 0,
+        assets,
+    };
+    let own = |n, assets| WalletCoin {
+        public_key: writer.public_key_hex(),
+        coin: coin(n, assets),
+    };
+    let wallet = [own(1, sats(5_000_000)), own(2, dollars(1_000, 2_500))];
+    for name in ["calls", "puts"] {
+        let option = |amount, premium_satoshis| {
+            let (strike, collateral) = match name {
+                "calls" => (dollars(1_000, amount), sats(1_000_000)),
+                _ => (sats(1_000_000), dollars(PUT_SATOSHIS, amount)),
+            };
+            let terms = OptionTerms {
+                writer_pubkey: writer.public_key_hex(),
+                premium_satoshis,
+                offer_end: T0 + 3_600,
+                expiry: T0 + 86_400,
+                strike,
+            };
+            (terms, collateral)
+        };
+        let old = [(3, 1_800, 40_000), (4, 1_750, 30_000)].map(|(n, amount, premium)| {
+            let (terms, collateral) = option(amount, premium);
+            let coin = coin(n, collateral);
+            OptionCoin { terms, coin }
+        });
+        let (terms, collateral) = option(1_850, 45_000);
+        for (lots, what) in [(3, "more"), (1, "fewer")] {
+            let draft = build_offers(&terms, &collateral, lots, &old, &wallet).unwrap();
+            let sources = draft.unsigned.sources.clone();
+            let transaction = draft.sign(&writer).unwrap();
+            let renewed = Unsigned {
+                transaction,
+                sources,
+            };
+            cases.valid(&format!("{what} {name} in the place of old ones"), &renewed);
+        }
+    }
 }

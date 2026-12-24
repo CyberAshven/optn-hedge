@@ -7,22 +7,19 @@
 //!
 //! Anybody can write an option, buy it and let the bot settle it. With real
 //! dollars that is a trade at the market price. Test dollars are free, so there
-//! the bot gives its BCH away: `settle_daily_satoshis` limits how much.
+//! the bot gives its BCH away: `settle_daily_satoshis` limits how much. The
+//! strike of a put that the bot wrote itself comes back to it and does not count.
 
 use crate::{read, Bot};
-use optn_core::address::{locking_bytecode_to_address, Network};
-use optn_core::draft::{Draft, Holding, WalletCoin};
-use optn_core::option::{build_settle, OptionCoin, OptionTerms};
+use optn_core::address::Network;
+use optn_core::draft::{Draft, WalletCoin};
+use optn_core::option::{build_settle, OptionCoin, OptionKind, OptionTerms};
 use optn_core::oracle::{public_oracles, Oracle};
-use optn_core::tokens::{
-    build_claim, dollar_tokens, faucet_locking_bytecode, DollarToken, TEST_DOLLARS_PER_CLAIM,
-};
+use optn_core::tokens::{dollar_tokens, DollarToken};
 use optn_core::tx::Assets;
 use optn_core::SATS_PER_BCH;
 use serde::Deserialize;
-use serde_json::json;
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
 
 /// What a settlement usually costs the bot besides the strike at most, in
 /// satoshis: the miner fee, and what the writer gets under tokens.
@@ -30,17 +27,8 @@ pub const USUAL_COSTS: i128 = 2_000;
 /// Settlements sent in one round at most. Matched contracts wait for the bot meanwhile.
 const MAX_PER_ROUND: usize = 5;
 /// How long the bot leaves an option alone that it could not settle.
-const RETRY_SECONDS: i64 = 600;
+const REST_SECONDS: i64 = 600;
 const DAY_SECONDS: i64 = 86_400;
-
-/// What the bot remembers from one round of settlements to the next.
-#[derive(Default)]
-pub(crate) struct Settlements {
-    /// The strikes it paid in BCH: when, and how many satoshis.
-    paid: Vec<(i64, i64)>,
-    /// The options it could not settle, and when it tries them again.
-    waiting: HashMap<String, i64>,
-}
 
 /// An option that has ended, as the server lists it.
 #[derive(Debug, Deserialize)]
@@ -66,6 +54,11 @@ fn dollar_of(network: Network, option: &OptionCoin) -> Option<&'static DollarTok
     let token = sides.into_iter().find_map(|side| side.token.as_ref())?;
     let mut known = dollar_tokens(network).iter();
     known.find(|dollar| dollar.category == token.category)
+}
+
+/// From the units of the oracle's price to those of a dollar token.
+pub(crate) fn in_token_units(price: i64, oracle: &Oracle, dollar: &DollarToken) -> i64 {
+    price * 10i64.pow(dollar.decimals.into()) / oracle.attestation_scaling
 }
 
 /// What the bot goes by when it settles an option.
@@ -124,15 +117,13 @@ impl Bot {
         now_seconds: i64,
     ) -> Result<Vec<String>, String> {
         let mut log = Vec::new();
-        let Settlements { paid, waiting } = &mut self.settlements;
-        paid.retain(|(when, _)| *when > now_seconds - DAY_SECONDS);
-        waiting.retain(|_, until| *until > now_seconds);
+        let is_recent = |(when, _): &(i64, i64)| *when > now_seconds - DAY_SECONDS;
+        self.paid_strikes.retain(is_recent);
         let due = self.due_options(oracle, now_seconds)?;
         if due.is_empty() {
             return Ok(log);
         }
-        let reserved = self.reserved_coins(&self.my_open_orders()?)?;
-        let mut wallet = self.wallet(&reserved)?;
+        let mut wallet = self.wallet()?;
         let mut sent = 0;
         for due in due {
             let settlement = self.settlement(&due, &mut wallet);
@@ -156,7 +147,7 @@ impl Bot {
         };
         let value = self.call("GET", "/api/v1/options?status=bought&ended=true", None)?;
         let mut ended: Vec<EndedOption> = read(&value["options"], "ended options")?;
-        ended.retain(|option| !self.settlements.waiting.contains_key(&option.id));
+        ended.retain(|option| !self.resting.contains(&option.id, now_seconds));
         if ended.is_empty() {
             return Ok(Vec::new());
         }
@@ -166,10 +157,8 @@ impl Bot {
         let signed_price = self.current_price(oracle, now_seconds)?;
         let due = ended.into_iter().filter_map(|option| {
             let dollar = dollar_of(self.config.network, &option.held)?;
-            // From the oracle's units to the token's.
-            let units = 10i64.pow(dollar.decimals.into());
             let rate = Rate {
-                price: signed_price * units / oracle.attestation_scaling,
+                price: in_token_units(signed_price, oracle, dollar),
                 margin_bps,
                 time,
             };
@@ -191,24 +180,27 @@ impl Bot {
         Ok(due)
     }
 
+    /// The BCH that settling an option takes from the bot. The strike of a put
+    /// that the bot wrote itself comes back to it.
+    fn pays_away(&self, terms: &OptionTerms) -> i64 {
+        let is_own = terms.writer_pubkey == self.key.public_key_hex();
+        match terms.kind() {
+            OptionKind::Put if !is_own => terms.strike.satoshis,
+            _ => 0,
+        }
+    }
+
     /// The settlement of one option, and what its holder gets.
     fn settlement(&self, due: &Due, wallet: &mut Vec<WalletCoin>) -> Result<(Draft, i64), String> {
         let OptionCoin { terms, coin } = &due.option.held;
         let mut under_dollars = 0;
         if let Some(strike) = &terms.strike.token {
             under_dollars = i128::from(terms.strike.satoshis);
-            let tokens = wallet
-                .iter()
-                .filter_map(|coin| coin.coin.assets.token.as_ref());
-            let dollars = tokens.filter(|token| token.category == strike.category);
-            let held: i128 = dollars.map(|token| i128::from(token.amount)).sum();
-            if held < i128::from(strike.amount) && self.config.network == Network::Chipnet {
-                self.claim_test_dollars(&strike.category, wallet)?;
-            }
+            self.fill_up_dollars(strike, wallet)?;
         } else {
-            let paid: i64 = self.settlements.paid.iter().map(|(_, paid)| paid).sum();
+            let paid: i64 = self.paid_strikes.iter().map(|(_, paid)| paid).sum();
             let left = self.config.settle_daily_satoshis - paid;
-            let strike = terms.strike.satoshis;
+            let strike = self.pays_away(terms);
             if strike > left {
                 return Err(format!(
                     "the strike is {strike} sats, and {left} are left of the bot's daily limit"
@@ -237,87 +229,24 @@ impl Bot {
         let OptionCoin { terms, coin } = &due.option.held;
         match result {
             Ok(payout) => {
-                if terms.strike.token.is_none() {
-                    let strike = (now_seconds, terms.strike.satoshis);
-                    self.settlements.paid.push(strike);
-                }
+                self.paid_strikes.push((now_seconds, self.pays_away(terms)));
                 let whole = coin.assets.amount();
                 let token = coin.assets.token.as_ref();
                 let unit = token.map_or("sats", |_| due.dollar.symbol);
                 format!("settled {id}, the holder got {payout} of {whole} {unit}")
             }
             Err(e) => {
-                let until = now_seconds + RETRY_SECONDS;
-                self.settlements.waiting.insert(id.clone(), until);
+                self.resting.add(id.clone(), now_seconds, REST_SECONDS);
                 format!("settle {id} failed: {e}")
             }
         }
-    }
-
-    /// Fetches test dollars to pay the strike of calls with. They are free.
-    fn claim_test_dollars(
-        &self,
-        category: &str,
-        wallet: &mut Vec<WalletCoin>,
-    ) -> Result<(), String> {
-        let faucet = faucet_locking_bytecode();
-        let faucet = locking_bytecode_to_address(self.config.network.prefix(), &faucet)?;
-        let has_enough = |coin: &&Holding| {
-            let token = coin.assets.token.as_ref();
-            token.is_some_and(|t| t.category == category && t.amount > TEST_DOLLARS_PER_CLAIM)
-        };
-        let coins = self.holdings(&faucet)?;
-        let coin = coins.iter().find(has_enough);
-        let coin = coin.ok_or("the faucet has no test dollars left")?;
-        self.submit("/api/v1/test-dollars", build_claim(coin, wallet)?, wallet)
-    }
-
-    /// Signs the bot's own inputs of a draft and sends it through the server, which
-    /// lists the old coins for a moment longer: `wallet` is what the bot has now.
-    fn submit(&self, path: &str, draft: Draft, wallet: &mut Vec<WalletCoin>) -> Result<(), String> {
-        let (mut transaction, sources) = (draft.unsigned.transaction, &draft.unsigned.sources);
-        for (index, _) in &draft.signers {
-            transaction.sign_p2pkh_input(*index, &self.key, sources)?;
-        }
-        let signed = json!({ "signedTransactionHex": transaction.encode_hex() });
-        self.call("POST", path, Some(signed))?;
-        let inputs = transaction.inputs.iter();
-        let spent: HashSet<String> = inputs.map(|input| input.outpoint()).collect();
-        wallet.retain(|coin| !spent.contains(&coin.coin.outpoint()));
-        let own = self.key.p2pkh_locking_bytecode();
-        let outputs = (0..).zip(&transaction.outputs);
-        wallet.extend(outputs.filter_map(|(vout, output)| {
-            let (assets, locking) = output.contents().ok()?;
-            let txid = transaction.txid();
-            (locking == own).then(|| self.wallet_coin(Holding { txid, vout, assets }))
-        }));
-        Ok(())
-    }
-
-    /// Everything on the bot's address that no quote of it needs, tokens too.
-    fn wallet(&self, reserved: &HashSet<String>) -> Result<Vec<WalletCoin>, String> {
-        let coins = self.holdings(&self.address)?.into_iter();
-        let free = coins.filter(|coin| !reserved.contains(&coin.outpoint()));
-        Ok(free.map(|coin| self.wallet_coin(coin)).collect())
-    }
-
-    fn wallet_coin(&self, coin: Holding) -> WalletCoin {
-        WalletCoin {
-            public_key: self.key.public_key_hex(),
-            coin,
-        }
-    }
-
-    fn holdings(&self, address: &str) -> Result<Vec<Holding>, String> {
-        let request = json!({ "addresses": [address], "tokens": true });
-        let value = self.call("POST", "/api/v1/chain/utxos", Some(request))?;
-        read(&value["utxos"], "coins")
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn only_dollars_the_bot_knows_count() {

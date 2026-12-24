@@ -56,7 +56,8 @@ export function MarketPage({ hasOptions }: { hasOptions: boolean }) {
       </p>
       {market?.network === 'chipnet' && (
         <div className="alert alert-info">
-          These offers are for test coins on chipnet. They show how the market works, not what BCH is worth.
+          These offers are for test coins on chipnet, and most of them come from a bot. They show how the market works,
+          not what BCH is worth.
         </div>
       )}
       {problem && <div className="alert alert-error">{problem}</div>}
