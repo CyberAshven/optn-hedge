@@ -84,7 +84,8 @@ services:
       MM_HALF_SPREAD_BPS: "${MM_HALF_SPREAD_BPS:-25}"
       # Test dollars are free, so this is what strangers can take from the bot in a day.
       MM_SETTLE_DAILY_SATS: "${MM_SETTLE_DAILY_SATS:-30000000}"
-      # Options that run for these many days. An empty value means none, and below the default of the bot.
+      # How many days the options on offer run at least. If this is empty, the bot takes its offers back.
+      # Below, an empty value stands for the default of the bot.
       MM_OPTION_DAYS: "${MM_OPTION_DAYS-1,7,30}"
       MM_OPTION_SATS: "${MM_OPTION_SATS:-}"
       MM_OPTION_LOTS: "${MM_OPTION_LOTS:-}"

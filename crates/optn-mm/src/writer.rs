@@ -4,8 +4,8 @@
 //!
 //! It asks what a right is about worth, and a margin. When BCH moves, an offer
 //! becomes too cheap or too dear, and a new one takes its place in the same
-//! transaction. Without a price the bot takes all of them back, and so does a bot
-//! that is told to write none any more. While it is off, the server sends them
+//! transaction. After ten minutes without a price the bot takes all of them back,
+//! and so does a bot that is told to write none any more. While it is off, the server sends them
 //! home at their end. With both of them off nobody does, and they stay on sale
 //! at the price of yesterday.
 //!
@@ -37,6 +37,10 @@ const RENEW_SECONDS: i64 = 90 * 60;
 /// How long the bot leaves offers alone that it could not take back. Somebody
 /// may have bought one, and the server sees that within half a minute.
 const REST_SECONDS: i64 = 60;
+/// How long offers stand after the last price, or after the bot has started. A
+/// server that has just started has no price for a moment. That is no reason to
+/// take everything back, because the miners want a fee for it.
+const PATIENCE_SECONDS: i64 = MAX_SIGNED_PRICE_AGE_SECONDS;
 /// Transactions in one round at most. Matched contracts wait for the bot meanwhile.
 const MAX_PER_ROUND: usize = 6;
 const LEAST_MARGIN_BPS: u32 = 50;
@@ -362,11 +366,18 @@ impl Bot {
         };
         let shelf = self.config.shelf.clone();
         let (mut book, unclear) = self.own_book(now_seconds)?;
+        let first_look = *self.first_look.get_or_insert(now_seconds);
         let price = match &shelf {
             None => None,
             Some(_) => match self.recent_price(oracle, now_seconds) {
                 Ok(price) => Some(in_token_units(price, oracle, dollar)),
                 Err(e) if book.offers.is_empty() => return Err(e),
+                // The server may have started just now too.
+                Err(e)
+                    if self.last_price.is_none() && now_seconds < first_look + PATIENCE_SECONDS =>
+                {
+                    return Err(e)
+                }
                 // Somebody else may know the price, and buy what is too cheap by now.
                 Err(e) => {
                     log.push(format!("nothing is on offer without a price: {e}"));
@@ -450,12 +461,10 @@ impl Bot {
         Ok(log)
     }
 
-    /// The last signed price, if it is recent. A server that has just started may
-    /// have none for a moment. That is no reason yet to take everything back,
-    /// because the miner wants a fee for it.
+    /// The last signed price, if it is recent, also when the server has none.
     fn recent_price(&mut self, oracle: &Oracle, now_seconds: i64) -> Result<i64, String> {
         let price = self.signed_price(oracle, now_seconds).or_else(|e| {
-            let oldest = now_seconds - MAX_SIGNED_PRICE_AGE_SECONDS;
+            let oldest = now_seconds - PATIENCE_SECONDS;
             let last = self.last_price.filter(|last| last.timestamp >= oldest);
             last.ok_or(e)
         })?;

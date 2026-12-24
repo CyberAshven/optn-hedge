@@ -41,7 +41,7 @@ The market maker bot in [crates/optn-mm](../crates/optn-mm) settles options too.
 
 ## Who writes them
 
-Anybody who has the coins to lock. The form on the page starts with a price and a date that many writers use, so that their options can be compared and bought together: a round price near the one of now, and 12:00 UTC as the end, from a week on always on a Friday. The premium it starts with is about what the option is worth if BCH moves by 70% in a year. Whoever wants to earn something for the risk asks for more. All of that can be changed.
+Anybody who has the coins to lock. The form on the page starts with a price and a date that many writers use, so that their options can be compared and bought together: a round price near the one of now, and 12:00 UTC as the end, from a week on always on a Friday. The premium it starts with is about what the option is worth if BCH moves by 70% in a year, with the 12 hours after the end and the satoshis that the dollars sit on. Whoever wants to earn something for the risk asks for more. All of that can be changed. Once you have typed something, the price and the end stay as they are, and only a premium that you have not typed follows the market.
 
 The bot can do it too. If whoever runs it names some days, it keeps rights to sell and rights to buy on offer around the price of now, and puts new ones in the place of the old when BCH moves. On chipnet ours does. What it asks, what limits it and what it can lose is in [crates/optn-mm](../crates/optn-mm/README.md#options-on-offer). The premium is all that a writer earns, and what a sold option costs them when BCH moves far is limited only by the coins they locked.
 
@@ -105,13 +105,13 @@ The list of dollar tokens is part of the code of the page and the server ([crate
 | --- | --- | --- |
 | GET | `/api/v1/options?status=&ended=&publicKeys=&limit=` | Options, newest first. By default those on offer that have not ended; with `publicKeys` (separated by commas) all that one of these keys wrote or bought. `status=bought&ended=true` lists what a bot may settle |
 | GET | `/api/v1/options/:id` | One option. The id is the coin of the offer, `txid:vout`, and stays the same when it is bought |
-| POST | `/api/v1/options` | List offers: `{ "transactionHex" }` to broadcast, or `{ "txid" }` of a transaction that is already on the network. Listed offers that the same transaction takes back are over with it |
+| POST | `/api/v1/options` | List offers: `{ "transactionHex" }` to broadcast, or `{ "txid" }` of a transaction that is already on the network. Listed offers that the same transaction takes back are over with it. An error with status 502 means that nobody knows whether the network has the transaction: send the same one again, not a new one |
 | POST | `/api/v1/options/submit` | Broadcast a signed transaction that buys, uses, settles or takes back listed options: `{ "signedTransactionHex" }`. Returns all of them |
 | GET | `/api/v1/chain/tip` | `height` and `medianTimePast`, the clock that the contract goes by. The time of a settlement has to be earlier than that |
 | POST | `/api/v1/chain/utxos` | Coins of `{ "addresses", "tokens": true }`, with those that carry fungible tokens |
 | POST | `/api/v1/test-dollars` | Broadcast a claim of test dollars, on chipnet only: `{ "signedTransactionHex" }` |
 
-A list has at most 2,000 options. When there are more, those stay that one of the `publicKeys` has bought or signed as the writer, and after them the largest, with room for both kinds. So filling the book never hides an option from whoever bought it or wrote it, and pushing out an offer takes a thousand others that each lock more. An offer that nobody bought leaves the list for good a week after its end.
+A list has at most 2,000 options. When there are more, those stay that one of the `publicKeys` has bought or signed as the writer, the newest first, and after them the largest, with room for both kinds. So filling the book never hides an option from whoever bought it or wrote it, and pushing out an offer takes a thousand others that each lock more. An offer that nobody bought leaves the list for good a week after its end.
 
 `signedByWriter` says whether the key of the writer signed the transaction that made the offer. Anybody can make one in the name of somebody else, and give away their own coins with it. A bot that keeps count of its options has to count those only that it signed.
 

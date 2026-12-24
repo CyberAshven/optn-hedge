@@ -173,7 +173,7 @@ It settles options and does nothing else, unless you ask for more. With these tw
 
 ```bash
 MM_SERIES=USD-HEDGE-1D,USD-HEDGE-7D,USD-HEDGE-30D,USD-HEDGE-90D   # contracts with an oracle
-MM_OPTION_DAYS=1,7,30                                             # options without one
+MM_OPTION_DAYS=1,7,30                                             # options without one, on chipnet only so far
 ```
 
 What it asks and pays, and what limits that, is described in [crates/optn-mm](crates/optn-mm/README.md).

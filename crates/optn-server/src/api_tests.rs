@@ -1035,6 +1035,16 @@ impl Writer {
         self.bot.lock().unwrap().api = endpoint;
     }
 
+    /// The bot starts anew, and remembers nothing.
+    fn restart(&self) {
+        let mut bot = self.bot.lock().unwrap();
+        let config = BotConfig {
+            shelf: bot.config.shelf.clone(),
+            ..bot_config()
+        };
+        *bot = Bot::new(bot.api.clone(), Trader::new(77).key, config);
+    }
+
     /// The answers to these requests get lost from now on, or to none.
     fn lose(&self, requests: &str) {
         *self.lost.lock().unwrap() = requests.into();
@@ -1249,6 +1259,26 @@ async fn the_bot_offers_nothing_ten_minutes_after_the_last_price() {
     assert!(writer.round_without_news(time + 602).await.is_err());
     writer.round_at(time + 660, 40_000).await;
     assert_eq!(count(OptionStatus::Open), 4);
+
+    // It starts anew together with a server that has no price yet.
+    writer.restart();
+    writer.lose("GET /api/v1/oracles");
+    let time = time + 720;
+    for seconds in [0, 599] {
+        assert!(writer.round_without_news(time + seconds).await.is_err());
+        assert_eq!(count(OptionStatus::Open), 4);
+    }
+    let log = writer.round_without_news(time + 600).await.unwrap();
+    assert_eq!(log.len(), 3, "{log:?}");
+    assert_eq!(count(OptionStatus::Open), 0);
+    // Once it has heard a price, it goes by the age of that alone.
+    writer.lose("");
+    writer.round_at(time + 660, 40_000).await;
+    writer.restart();
+    let last_look = time + 660 + 540;
+    assert_eq!(writer.round_without_news(last_look).await.unwrap(), [""; 0]);
+    let log = writer.round_without_news(last_look + 61).await.unwrap();
+    assert_eq!(log.len(), 3, "{log:?}");
 }
 
 /// Nobody looks after the offers of a bot that writes none any more.
@@ -1437,11 +1467,13 @@ async fn its_own_puts_do_not_count_as_bch_that_the_bot_pays() {
     };
     let other = world.app.submit_options(offer).await.unwrap();
     writer.sell(&other).await;
-    writer.change(|config| {
-        config.settle_margin_bps = Some(50);
-        config.settle_daily_satoshis = COIN;
-    });
-    for (end, settled) in [(own[0].terms.expiry, 2), (terms.expiry, 1)] {
+    writer.change(|config| config.settle_margin_bps = Some(50));
+    // It settles its own without any BCH for others, and then has all of that left.
+    for (end, daily, settled) in [
+        (own[0].terms.expiry, 0, 2),
+        (terms.expiry, terms.strike.satoshis, 1),
+    ] {
+        writer.change(|config| config.settle_daily_satoshis = daily);
         let clock = end + SETTLE_SECONDS * 8 / 10;
         world.chain.ledger().tip.median_time_past = clock + 1;
         world.price_at(clock, 36_000);
@@ -1451,10 +1483,6 @@ async fn its_own_puts_do_not_count_as_bch_that_the_bot_pays() {
         let log = tokio::task::spawn_blocking(round).await.unwrap().unwrap();
         assert_eq!(log.len(), settled, "{log:?}");
         assert!(all_begin_with(&log, "settled "), "{log:?}");
-        // With no BCH for others at all it would settle its own as well.
-        if settled == 2 {
-            assert_eq!(writer.options(OptionStatus::Settled).len(), 2);
-        }
     }
 }
 

@@ -209,6 +209,8 @@ pub struct Bot {
     written: Vec<writer::Written>,
     /// The last price that the options on offer went by.
     last_price: Option<PriceMessage>,
+    /// When it first looked at the options on offer.
+    first_look: Option<i64>,
 }
 
 /// Options that the bot could not settle or take back, and until when it leaves
@@ -279,6 +281,7 @@ impl Bot {
             resting: Resting::default(),
             written: Vec::new(),
             last_price: None,
+            first_look: None,
         }
     }
 
@@ -462,6 +465,7 @@ impl Bot {
         let tick = entries
             .find(|entry| entry["publicKey"] == oracle.public_key.as_str())
             .map(|entry| &entry["latestTick"])
+            .filter(|tick| !tick.is_null())
             .ok_or("the server has no price of this oracle")?;
         let signed = SignedPrice {
             message_hex: read(&tick["rawMessageHex"], "price message")?,
