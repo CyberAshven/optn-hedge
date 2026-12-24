@@ -123,6 +123,18 @@ export function completeForm(
   return { ...form, premium };
 }
 
+/**
+ * What counts as typed once the writer changes a field. The price and the end that they see stay from then on. If they
+ * moved with the market, a premium that somebody typed would soon stand beside a right that it does not fit.
+ */
+export function typeInto(
+  typed: Partial<OptionForm>,
+  { strike, end }: OptionForm,
+  change: Partial<OptionForm>,
+): Partial<OptionForm> {
+  return { ...(strike && { strike }), end, ...typed, ...change };
+}
+
 export function readForm(form: OptionForm, token: DollarToken, now: number): ReadForm {
   const [satoshis, premium] = [form.size, form.premium].map((text) => parseAmount(text, BCH_DECIMALS));
   const price = parseAmount(form.strike, token.decimals);
@@ -189,7 +201,19 @@ const besides = ({ kind }: Swap, count: number): string => {
   return kind === 'put' ? '' : ` The dollars need ${bchText(satoshis)} to sit on, which you pay as well.`;
 };
 
-/** What the wallet shows before the holder of a right signs for it. */
+/** What the wallet shows before somebody signs for an option. */
+export function writePrompt(
+  { swap, premium, lots, expiry }: Exclude<ReadForm, { problem: string }>,
+  token: DollarToken,
+): string {
+  const { locked, paid } = sidesText(swap, token);
+  const [options, each] = lots === 1 ? ['an option', ''] : [`each of ${lots} options`, ' each'];
+  return (
+    `Lock ${locked} in ${options} and ask ${bchText(premium)}${each}.` +
+    ` Until ${timeText(expiry)} a buyer may pay you ${paid} for it.`
+  );
+}
+
 export const buyPrompt = ({ premium, swap, expiry }: Plan, token: DollarToken): string =>
   `Pay ${bchText(premium)} for the right to ${rightText(swap, token)} until ${timeText(expiry)}.`;
 

@@ -30,7 +30,7 @@ use optn_core::checks::{
 use optn_core::crypto::{hash160, Key};
 use optn_core::offer::{sign_coins, Coin};
 use optn_core::offer_series::{OnchainOffer, OnchainOfferStatus, PreparedOfferSpend};
-use optn_core::oracle::{check_signed_price, public_oracles, Oracle, SignedPrice};
+use optn_core::oracle::{check_signed_price, public_oracles, Oracle, PriceMessage, SignedPrice};
 use optn_core::series::{funding_inputs_signing_digest, parse_series_id, Side};
 use optn_core::types::{Contract, ContractStatus, SessionStatus};
 use optn_match::types::Order;
@@ -42,7 +42,6 @@ use std::collections::{HashMap, HashSet};
 /// Oldest price the bot lets an offer it takes start from. The oracle's
 /// signature proves a price is real; the server could still pick an old one.
 const MAX_TAKE_PRICE_AGE_SECONDS: i64 = 300;
-const RETRY_SECONDS: i64 = 600;
 
 /// `(short limit, long limit)` in bps for a quote around `mid`.
 pub fn quote_limits(mid_bps: i32, half_spread_bps: i32) -> (i32, i32) {
@@ -206,39 +205,61 @@ pub struct Bot {
     /// The strikes it paid in BCH: when, and how many satoshis.
     paid_strikes: Vec<(i64, i64)>,
     resting: Resting,
+    /// The options it has written, as far as they are not over.
+    written: Vec<writer::Written>,
+    /// The last price that the options on offer went by.
+    last_price: Option<PriceMessage>,
 }
 
-/// Options that the bot could not settle or take back, and when that was. It
-/// leaves them alone for ten minutes.
+/// Options that the bot could not settle or take back, and until when it leaves
+/// them alone.
 #[derive(Default)]
 struct Resting(HashMap<String, i64>);
 
 impl Resting {
-    fn add(&mut self, id: String, now_seconds: i64) {
-        self.0
-            .retain(|_, since| now_seconds - *since < RETRY_SECONDS);
-        self.0.insert(id, now_seconds);
+    fn add(&mut self, id: String, now_seconds: i64, seconds: i64) {
+        self.0.retain(|_, until| *until > now_seconds);
+        self.0.insert(id, now_seconds + seconds);
     }
 
     fn contains(&self, id: &str, now_seconds: i64) -> bool {
-        let since = self.0.get(id);
-        since.is_some_and(|since| now_seconds - since < RETRY_SECONDS)
+        self.0.get(id).is_some_and(|until| *until > now_seconds)
     }
 }
 
-/// The last price of an oracle in what the server knows, if it is signed and recent.
-fn price_in(oracles: &Value, oracle: &Oracle, now_seconds: i64) -> Result<i64, String> {
-    let entries = oracles["oracles"].as_array().into_iter().flatten();
-    let tick = entries
-        .filter(|entry| entry["publicKey"] == oracle.public_key.as_str())
-        .map(|entry| &entry["latestTick"])
-        .next()
-        .ok_or("the server has no price of this oracle")?;
-    let signed = SignedPrice {
-        message_hex: read(&tick["rawMessageHex"], "price message")?,
-        signature_hex: read(&tick["signatureHex"], "price signature")?,
-    };
-    Ok(check_signed_price(&signed, &oracle.public_key, now_seconds)?.price)
+/// Why something that the bot wanted did not happen.
+#[derive(Debug)]
+enum Failure {
+    /// The server would say the same again, or the bot did not even ask.
+    Refused(String),
+    /// Nobody has said whether it did happen.
+    Unclear(String),
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Failure::Refused(reason) | Failure::Unclear(reason)) = self;
+        f.write_str(reason)
+    }
+}
+
+impl From<Failure> for String {
+    fn from(failure: Failure) -> String {
+        failure.to_string()
+    }
+}
+
+/// What goes wrong before anything is sent.
+impl From<String> for Failure {
+    fn from(reason: String) -> Failure {
+        Failure::Refused(reason)
+    }
+}
+
+impl From<optn_core::Error> for Failure {
+    fn from(error: optn_core::Error) -> Failure {
+        Failure::Refused(error.into())
+    }
 }
 
 fn read<T: DeserializeOwned>(value: &Value, what: &str) -> Result<T, String> {
@@ -256,25 +277,29 @@ impl Bot {
             order_counter: 0,
             paid_strikes: Vec::new(),
             resting: Resting::default(),
+            written: Vec::new(),
+            last_price: None,
         }
     }
 
-    fn call(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+    fn call(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Failure> {
+        let unclear = |reason: String| Failure::Unclear(format!("{method} {path}: {reason}"));
         let raw = body.map(|b| b.to_string().into_bytes());
-        let response = self
-            .api
-            .request(method, path, raw.as_deref())
-            .map_err(|e| format!("{method} {path}: {e}"))?;
+        let response = self.api.request(method, path, raw.as_deref());
+        let response = response.map_err(|e| unclear(e.to_string()))?;
         let value: Value = serde_json::from_slice(&response.body)
-            .map_err(|e| format!("{method} {path}: bad JSON ({e})"))?;
-        if response.status >= 400 {
-            let message = value
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("error");
-            return Err(format!("{method} {path} -> {}: {message}", response.status));
+            .map_err(|e| unclear(format!("bad JSON ({e})")))?;
+        let status = response.status;
+        if status < 400 {
+            return Ok(value);
         }
-        Ok(value)
+        let message = value["error"].as_str().unwrap_or("error");
+        let reason = format!("{method} {path} -> {status}: {message}");
+        // Too many requests, or trouble behind the server. Later it can be another answer.
+        Err(match status {
+            429 | 500.. => Failure::Unclear(reason),
+            _ => Failure::Refused(reason),
+        })
     }
 
     fn my_open_orders(&self) -> Result<Vec<BookOrder>, String> {
@@ -431,13 +456,26 @@ impl Bot {
     }
 
     /// The latest price the server has, if the oracle signed it a short while ago.
-    fn current_price(&self, oracle: &Oracle, now_seconds: i64) -> Result<i64, String> {
-        price_in(&self.oracles()?, oracle, now_seconds)
+    fn signed_price(&self, oracle: &Oracle, now_seconds: i64) -> Result<PriceMessage, String> {
+        let oracles = self.call("GET", "/api/v1/oracles", None)?;
+        let mut entries = oracles["oracles"].as_array().into_iter().flatten();
+        let tick = entries
+            .find(|entry| entry["publicKey"] == oracle.public_key.as_str())
+            .map(|entry| &entry["latestTick"])
+            .ok_or("the server has no price of this oracle")?;
+        let signed = SignedPrice {
+            message_hex: read(&tick["rawMessageHex"], "price message")?,
+            signature_hex: read(&tick["signatureHex"], "price signature")?,
+        };
+        Ok(check_signed_price(
+            &signed,
+            &oracle.public_key,
+            now_seconds,
+        )?)
     }
 
-    /// What the server knows about each oracle.
-    fn oracles(&self) -> Result<Value, String> {
-        self.call("GET", "/api/v1/oracles", None)
+    fn current_price(&self, oracle: &Oracle, now_seconds: i64) -> Result<i64, String> {
+        Ok(self.signed_price(oracle, now_seconds)?.price)
     }
 
     fn coins(&self) -> Result<Vec<Coin>, String> {

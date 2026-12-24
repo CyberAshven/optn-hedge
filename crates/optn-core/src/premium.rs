@@ -1,8 +1,10 @@
 //! What a writer of options starts from: usual prices and end dates, and about
 //! what a right is worth. No contract knows any of them.
 
+use crate::draft::TOKEN_OUTPUT_SATOSHIS;
 use crate::offer::CHANGE_DUST;
-use crate::option::OptionKind;
+use crate::option::{OptionKind, PUT_SATOSHIS, SETTLE_SECONDS};
+use crate::SATS_PER_BCH;
 
 /// How far BCH moves in a year, in percent: what the page and the bot expect.
 pub const USUAL_VOLATILITY: u32 = 70;
@@ -32,7 +34,7 @@ fn normal(x: f64) -> f64 {
 /// About what a right is worth, as a part of the BCH it is for, when BCH moves by
 /// `volatility` percent a year (Black and Scholes, without interest). `level` is
 /// the price of the right as a part of the market's.
-pub fn fair_share(kind: OptionKind, level: f64, seconds: i64, volatility: u32) -> f64 {
+fn fair_share(kind: OptionKind, level: f64, seconds: i64, volatility: u32) -> f64 {
     let years = seconds as f64 / (365 * DAY) as f64;
     let spread = f64::from(volatility) / 100.0 * years.sqrt();
     let upper = spread / 2.0 - level.ln() / spread;
@@ -43,10 +45,33 @@ pub fn fair_share(kind: OptionKind, level: f64, seconds: i64, volatility: u32) -
     }
 }
 
-/// What to ask for `share` of so many satoshis: a round number, and never less
-/// than the contract wants.
-pub fn premium(satoshis: i64, share: f64) -> i64 {
-    let round = (satoshis as f64 * share / STEP).ceil() * STEP;
+/// About what the right to sell or to buy `satoshis` for so many dollars is
+/// worth to its holder, in satoshis, while one BCH costs `price`. Dollars and
+/// price are in the same unit. Two things of the contract count besides the
+/// swap: the holder can still use the right half a day after its end, and the
+/// satoshis under the dollars go where the dollars go.
+pub fn worth(
+    kind: OptionKind,
+    satoshis: i64,
+    dollars: f64,
+    price: f64,
+    seconds_left: i64,
+    volatility: u32,
+) -> f64 {
+    let under_dollars = match kind {
+        OptionKind::Put => PUT_SATOSHIS,
+        OptionKind::Call => TOKEN_OUTPUT_SATOSHIS,
+    };
+    let bitcoin = (satoshis - under_dollars) as f64;
+    let level = dollars / (price * bitcoin / SATS_PER_BCH as f64);
+    let seconds = seconds_left + SETTLE_SECONDS;
+    bitcoin * fair_share(kind, level, seconds, volatility)
+}
+
+/// What to ask for a right that is worth so many satoshis: a round number, and
+/// never less than the contract wants.
+pub fn premium(worth: f64) -> i64 {
+    let round = (worth / STEP).ceil() * STEP;
     (round as i64).max(CHANGE_DUST as i64)
 }
 
@@ -81,8 +106,12 @@ fn price_step(price: i64) -> i64 {
 
 /// Round prices to write options at, so that those of many writers can be
 /// compared. The first is the nearest one at which the right is worth something
-/// now, and the others are farther and farther away.
+/// now, and the others are farther and farther away. Nothing is near a price of
+/// nothing: that is what stands there while nobody knows the price.
 pub fn round_prices(kind: OptionKind, price: i64, count: usize) -> Vec<i64> {
+    if price <= 0 {
+        return Vec::new();
+    }
     let step = price_step(price);
     let nth = |n: i64| match kind {
         OptionKind::Put => ((price + step - 1) / step - n) * step,
@@ -124,6 +153,8 @@ mod tests {
         }
         // Nobody sells BCH for nothing.
         assert_eq!(puts(2, 5), [2, 1]);
+        assert_eq!((puts(0, 3), calls(0, 3)), (vec![], vec![]));
+        assert_eq!((puts(1, 2), calls(1, 2)), (vec![1], vec![1, 2]));
     }
 
     #[test]
@@ -145,14 +176,35 @@ mod tests {
         assert!((0.038..0.039).contains(&calm), "{calm}");
     }
 
+    /// The numbers are worked out by hand, or with an exact normal distribution.
+    #[test]
+    fn a_right_is_worth_what_its_holder_can_make_of_it() {
+        let near = |found: f64, expected: f64| {
+            assert!((found - expected).abs() < 2.0, "{found} is not {expected}");
+        };
+        // 0.01 BCH while one costs 400.00, for a week and half a day.
+        let week = |kind, dollars| worth(kind, 1_000_000, dollars, 40_000.0, 7 * DAY, 70);
+        near(week(OptionKind::Put, 380.0), 19_578.5);
+        near(week(OptionKind::Call, 420.0), 20_434.6);
+        // With no time left there still is half a day.
+        let ended = |kind, dollars| worth(kind, 1_000_000, dollars, 40_000.0, 0, 70);
+        near(ended(OptionKind::Put, 400.0), 11_356.0);
+        // The holder of this put hands over 1,000,000 sats for 6.00, which buy
+        // 1,500,000 sats, and for the 2,000 sats under them.
+        near(ended(OptionKind::Put, 600.0), 502_000.0);
+        // The holder of this call pays 2.00, which cost 500,000 sats, and the
+        // 1,000 sats they sit on.
+        near(ended(OptionKind::Call, 200.0), 499_000.0);
+    }
+
     #[test]
     fn a_premium_is_a_round_number_that_the_contract_takes() {
-        assert_eq!(premium(1_000_000, 0.017843), 17_900);
-        assert_eq!(premium(1_000_000, 0.0179), 17_900);
-        assert_eq!(premium(1_000_000, 0.0), 546);
-        assert_eq!(premium(1_000_000, 0.000546), 600);
+        assert_eq!(premium(17_843.0), 17_900);
+        assert_eq!(premium(17_900.0), 17_900);
+        assert_eq!(premium(0.0), 546);
+        assert_eq!(premium(546.0), 600);
         // The normal distribution above can be a little off below nothing.
-        assert_eq!(premium(1_000_000, -0.00001), 546);
+        assert_eq!(premium(-10.0), 546);
     }
 
     #[test]

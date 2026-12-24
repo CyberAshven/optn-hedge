@@ -21,6 +21,7 @@ use serde_json::json;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use tokio::sync::OwnedMutexGuard;
 
 pub const MAX_LISTED_OPTIONS: usize = 2_000;
 /// The longest an option may run. The writer's coins are locked for that long.
@@ -387,8 +388,8 @@ impl App {
     }
 
     /// Newest first. Strangers can fill the book, and can write options in the
-    /// name of any key. So a list that gets too long keeps what one of the keys
-    /// itself has bought or written, and then the largest.
+    /// name of any key. So a list that gets too long keeps the newest of what one
+    /// of the keys itself has bought or written, and then the largest.
     pub fn list_options(&self, query: &OptionsQuery) -> Vec<OptionRecord> {
         let keys: Option<Vec<&str>> = query.public_keys.as_deref().map(|k| k.split(',').collect());
         let is_one_of = |key: &str| keys.as_ref().is_some_and(|keys| keys.contains(&key));
@@ -412,8 +413,11 @@ impl App {
         if options.len() > MAX_LISTED_OPTIONS {
             options = cut(options, |option| {
                 let is_sure = is_held(option) || option.signed_by_writer && is_written(option);
-                let size = Reverse(option.coin.assets.amount());
-                (option.end().is_none(), !is_sure, size)
+                let last = match is_sure {
+                    true => option.created_at_ms,
+                    false => option.coin.assets.amount(),
+                };
+                (option.end().is_none(), !is_sure, Reverse(last))
             });
         }
         options.sort_by_key(|stored| Reverse(stored.option.created_at_ms));
@@ -425,11 +429,12 @@ impl App {
     // -- offering, and whatever is done with an offer or an option -----------
 
     /// Lists the offers one transaction makes. The terms come from its
-    /// announcement, never from the caller.
+    /// announcement, never from the caller. When the writer pays for them with
+    /// offers that were listed, those are over.
     pub async fn submit_options(&self, request: SubmitOfferRequest) -> Result<Vec<OptionRecord>> {
         let chain = self.chain()?;
         let (transaction, is_new) = request.transaction(chain).await?;
-        let _lock = self.locks.lock(&transaction.txid()).await;
+        let lock = self.locks.lock(&transaction.txid()).await;
         let mut offers = self.announced_options(&transaction)?;
         let (terms, now) = (&offers[0].terms, self.now_seconds());
         if terms.expiry > now + MAX_OPTION_SECONDS {
@@ -474,10 +479,58 @@ impl App {
             found.push(stored);
         }
         self.save_options(found)?;
+        // Whoever waits for this lock may hold one of those that come next.
+        drop(lock);
+        let (spent, _locks) = self.lock_spent(&transaction).await;
+        // Somebody else may have written down meanwhile what became of one.
+        let moved = spent
+            .iter()
+            .filter_map(|id| self.moved(id, &transaction).ok());
+        self.save_options(moved.collect())?;
         if listed.is_empty() {
             bail!("The chain shows nothing of this transaction that is still open.");
         }
         Ok(listed)
+    }
+
+    /// The ids of the listed options whose coins a transaction spends, and the
+    /// locks of all of them.
+    async fn lock_spent(
+        &self,
+        transaction: &Transaction,
+    ) -> (Vec<String>, Vec<OwnedMutexGuard<()>>) {
+        let inputs = transaction.inputs.iter();
+        let spent: Vec<_> = inputs
+            .map(|input| (hex::encode(input.prev_txid), input.prev_vout))
+            .collect();
+        let coins: HashSet<(&str, u32)> = spent.iter().map(|(txid, n)| (&**txid, *n)).collect();
+        let mut options = self.store.options();
+        options.retain(|stored| {
+            let coin = &stored.option.coin;
+            coins.contains(&(&*coin.txid, coin.vout))
+        });
+        // They are in the order of their ids, and so are the locks: two transactions cannot wait for each other.
+        let mut offerings: Vec<_> = options
+            .iter()
+            .map(|stored| stored.offering_txid())
+            .collect();
+        offerings.dedup();
+        let mut locks = Vec::new();
+        for txid in offerings {
+            locks.push(self.locks.lock(txid).await);
+        }
+        let ids = options.iter().map(|stored| stored.option.id.clone());
+        (ids.collect(), locks)
+    }
+
+    /// A listed option once a transaction has spent its coin.
+    fn moved(&self, id: &str, transaction: &Transaction) -> Result<StoredOption> {
+        let stored = self.stored_option(id)?;
+        Ok(StoredOption {
+            option: stored.option.after(transaction)?,
+            absent: None,
+            ..stored
+        })
     }
 
     /// Whether this key signed the transaction of an offer. The first input that
@@ -578,43 +631,24 @@ impl App {
     pub async fn submit_option_spends(&self, signed_hex: &str) -> Result<Vec<OptionRecord>> {
         let transaction = Transaction::decode_hex(signed_hex.trim())?;
         let is_option = |input: &&TxInput| decode_spend(&input.unlocking_bytecode).is_ok();
-        let spent = transaction.inputs.iter().filter(is_option);
-        let spent: Vec<_> = spent
-            .map(|i| (hex::encode(i.prev_txid), i.prev_vout))
-            .collect();
-        let coins: HashSet<(&str, u32)> = spent.iter().map(|(txid, n)| (&**txid, *n)).collect();
+        let coins = transaction.inputs.iter().filter(is_option);
+        let coins: HashSet<String> = coins.map(TxInput::outpoint).collect();
         if coins.is_empty() {
             bail!("The transaction does not spend an option.");
         }
-        let mut found = self.store.options();
-        found.retain(|stored| {
-            let coin = &stored.option.coin;
-            coins.contains(&(&*coin.txid, coin.vout))
-        });
-        if found.len() < coins.len() {
+        let (spent, _locks) = self.lock_spent(&transaction).await;
+        if spent.len() < coins.len() {
             bail!("An option in this transaction is not listed here any more. Somebody may have bought or used it.");
         }
-        // They are in the order of their ids, and so are the locks: two transactions cannot wait for each other.
-        let mut offerings: Vec<_> = found.iter().map(|stored| stored.offering_txid()).collect();
-        offerings.dedup();
-        let mut locks = Vec::new();
-        for txid in offerings {
-            locks.push(self.locks.lock(txid).await);
-        }
         let mut updated = Vec::new();
-        for stored in &found {
-            let stored = self.stored_option(&stored.option.id)?;
-            let option = stored.option.after(&transaction)?;
+        for id in &spent {
+            let moved = self.moved(id, &transaction)?;
             // The covenant cannot see that a time has passed; the writer still said when the offer ends.
-            let is_late = option.terms.offer_end <= self.now_seconds();
-            if option.status == OptionStatus::Bought && is_late {
+            let is_late = moved.option.terms.offer_end <= self.now_seconds();
+            if moved.option.status == OptionStatus::Bought && is_late {
                 bail!("This offer has ended.");
             }
-            updated.push(StoredOption {
-                option,
-                absent: None,
-                ..stored
-            });
+            updated.push(moved);
         }
         self.chain()?.broadcast(&transaction).await?;
         let options = updated.iter().map(|stored| stored.option.clone());
@@ -640,7 +674,7 @@ impl App {
     // -- following the chain -------------------------------------------------
 
     /// One lock for everything one transaction offered.
-    async fn lock_option(&self, id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    async fn lock_option(&self, id: &str) -> OwnedMutexGuard<()> {
         let (txid, _) = id.split_once(':').unwrap_or((id, ""));
         self.locks.lock(txid).await
     }

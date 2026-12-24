@@ -4,23 +4,26 @@
 //!
 //! It asks what a right is about worth, and a margin. When BCH moves, an offer
 //! becomes too cheap or too dear, and a new one takes its place in the same
-//! transaction. Without a price the bot takes all of them back, and without the
-//! bot they end within hours, so nobody can take one at the price of yesterday.
+//! transaction. Without a price the bot takes all of them back, and so does a bot
+//! that is told to write none any more. While it is off, the server sends them
+//! home at their end. With both of them off nobody does, and they stay on sale
+//! at the price of yesterday.
 //!
 //! The premium is all that a writer can earn. For a sold option they give up what
 //! the swap gains for its holder, and that has no limit but the collateral. The
 //! bot does nothing against this risk but to limit how much BCH its options are
-//! about.
+//! about. It knows them from its server, which has to be one it can trust. If
+//! that loses some of them, the bot tells it again.
 
 use crate::keeper::in_token_units;
-use crate::{price_in, read, Bot};
-use optn_core::draft::{Holding, WalletCoin, TOKEN_OUTPUT_SATOSHIS};
+use crate::{read, Bot, Failure};
+use optn_core::draft::{Draft, Holding, WalletCoin, TOKEN_OUTPUT_SATOSHIS};
 use optn_core::option::{
     build_cancel, build_offers, OptionCoin, OptionKind, OptionTerms, MAX_LOTS, MIN_SATOSHIS,
     PUT_SATOSHIS,
 };
-use optn_core::oracle::Oracle;
-use optn_core::premium::{fair_share, premium, round_prices, usual_end};
+use optn_core::oracle::{Oracle, MAX_SIGNED_PRICE_AGE_SECONDS};
+use optn_core::premium::{premium, round_prices, usual_end, worth};
 use optn_core::tokens::{dollar_tokens, DollarToken};
 use optn_core::tx::{Assets, TokenAmount};
 use optn_core::SATS_PER_BCH;
@@ -31,9 +34,16 @@ use serde_json::json;
 const OFFER_SECONDS: i64 = 6 * 3_600;
 /// An offer that ends sooner than this is written anew.
 const RENEW_SECONDS: i64 = 90 * 60;
+/// How long the bot leaves offers alone that it could not take back. Somebody
+/// may have bought one, and the server sees that within half a minute.
+const REST_SECONDS: i64 = 60;
 /// Transactions in one round at most. Matched contracts wait for the bot meanwhile.
 const MAX_PER_ROUND: usize = 6;
-const LEAST_MARGIN_BPS: u32 = 20;
+const LEAST_MARGIN_BPS: u32 = 50;
+/// The miner gets about 700 sats every time the bot puts one option in the place of another.
+const LEAST_MARGIN_SATOSHIS: i64 = 2_000;
+/// Options of each kind. The server lists no more of them for one key.
+const MAX_OPTIONS: i64 = 1_000;
 const DAY: i64 = 86_400;
 
 /// Which options the bot keeps on offer.
@@ -64,23 +74,60 @@ pub struct Right {
     pub expiry: i64,
 }
 
-/// What the bot has to do about its offers.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Chores {
-    /// Offers that are not good any more.
-    pub stale: Vec<OptionCoin>,
-    /// Rights that are missing, and how many of each.
-    pub missing: Vec<(Right, usize)>,
+/// The bot's options in one round.
+#[derive(Debug, Clone, Default)]
+pub struct Book {
+    /// On offer. New ones can take the place of these.
+    pub offers: Vec<OptionCoin>,
+    /// On offer, but they go back with nothing in their place.
+    pub apart: Vec<OptionCoin>,
+    /// Sold, or not to be touched for a while. They only take up room.
+    pub fixed: Vec<OptionCoin>,
+}
+
+/// One transaction of the bot.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Step {
+    /// The right it offers, and how often. `None` when it only takes offers back.
+    pub new: Option<(Right, usize)>,
+    /// The offers it takes back.
+    pub old: Vec<OptionCoin>,
+}
+
+/// Offers that the bot has made in one transaction and that are not over, as far as it knows.
+pub(crate) struct Written {
+    transaction_hex: String,
+    offers: Vec<OptionCoin>,
 }
 
 /// An option in the name of the bot's key, as the server lists it.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct OwnOption {
+    /// The coin it was offered with.
+    id: String,
     #[serde(flatten)]
     held: OptionCoin,
+    status: String,
     signed_by_writer: bool,
     created_at_ms: i64,
+}
+
+impl OwnOption {
+    /// Whether it takes up room: on offer, sold, or used within a day after it
+    /// was written. Without the last part a buyer who uses every option at once
+    /// could go on until the bot has nothing left, and test dollars are free.
+    /// Anybody can write options in the name of the bot. They cost it nothing,
+    /// and what is left of them goes to the bot by itself.
+    fn counts(&self, now_seconds: i64) -> bool {
+        let is_recent = self.created_at_ms > (now_seconds - DAY) * 1_000;
+        let is_there = match &*self.status {
+            "open" | "bought" => true,
+            "exercised" => is_recent,
+            _ => false,
+        };
+        is_there && self.signed_by_writer
+    }
 }
 
 /// The BCH that an option is about.
@@ -91,8 +138,33 @@ fn satoshis_of(option: &OptionCoin) -> i64 {
     }
 }
 
+/// Takes the first of these offers back, and those after it with the same terms.
+fn first_back<'a>(offers: impl Iterator<Item = &'a OptionCoin>) -> Option<Step> {
+    let mut offers = offers.peekable();
+    let terms = &offers.peek()?.terms;
+    let same = offers.take_while(|offer| offer.terms == *terms);
+    let old = same.take(MAX_LOTS).cloned().collect();
+    Some(Step { new: None, old })
+}
+
+impl Book {
+    /// The BCH that all options of one kind are about.
+    fn satoshis(&self, kind: OptionKind) -> i64 {
+        let all = self.offers.iter().chain(&self.apart).chain(&self.fixed);
+        let of_kind = all.filter(|option| option.terms.kind() == kind);
+        of_kind.map(satoshis_of).sum()
+    }
+
+    fn remove(&mut self, gone: &[OptionCoin]) {
+        for offers in [&mut self.offers, &mut self.apart] {
+            offers.retain(|offer| gone.iter().all(|gone| gone.coin != offer.coin));
+        }
+    }
+}
+
 impl Shelf {
     pub fn validate(&self) -> Result<(), String> {
+        let margin = i128::from(self.satoshis) * i128::from(self.margin_bps) / 10_000;
         let checks = [
             (
                 self.days.iter().all(|days| (1..=300).contains(days)),
@@ -116,11 +188,19 @@ impl Shelf {
             ),
             (
                 self.margin_bps >= LEAST_MARGIN_BPS,
-                "with a margin below 20 the bot would write its options anew all the time",
+                "with a margin below 50 the bot would write its options anew all the time",
+            ),
+            (
+                margin >= LEAST_MARGIN_SATOSHIS.into(),
+                "the margin has to be 2,000 sats for each option at least, or the miner fees take all of it",
             ),
             (
                 self.most_satoshis >= self.satoshis,
                 "the most BCH of all options is less than one of them needs",
+            ),
+            (
+                self.most_satoshis / self.satoshis.max(1) <= MAX_OPTIONS,
+                "the most BCH is enough for more than 1,000 options, which the bot cannot keep track of",
             ),
         ];
         let wrong = checks.into_iter().find(|(is_right, _)| !is_right);
@@ -134,8 +214,9 @@ impl Shelf {
             let expiry = usual_end(now + OFFER_SECONDS, days);
             for kind in [OptionKind::Put, OptionKind::Call] {
                 for each in round_prices(kind, price, self.prices) {
-                    let dollars = i128::from(each) * i128::from(self.satoshis) / SATS_PER_BCH;
-                    let dollars = dollars as i64;
+                    // To the nearest cent, as the page does it.
+                    let dollars = i128::from(each) * i128::from(self.satoshis);
+                    let dollars = ((dollars + SATS_PER_BCH / 2) / SATS_PER_BCH) as i64;
                     let right = Right {
                         kind,
                         dollars,
@@ -153,10 +234,15 @@ impl Shelf {
 
     /// What the bot asks for one of these when its margin is `margin` of the BCH.
     fn ask(&self, right: &Right, price: i64, now: i64, margin: f64) -> i64 {
-        let market = price as f64 * self.satoshis as f64 / SATS_PER_BCH as f64;
-        let level = right.dollars as f64 / market;
-        let fair = fair_share(right.kind, level, right.expiry - now, self.volatility);
-        premium(self.satoshis, fair + margin)
+        let Right {
+            kind,
+            dollars,
+            expiry,
+        } = *right;
+        let (dollars, price) = (dollars as f64, price as f64);
+        let left = expiry - now;
+        let worth = worth(kind, self.satoshis, dollars, price, left, self.volatility);
+        premium(worth + margin * self.satoshis as f64)
     }
 
     /// The terms the bot offers one of these on, and what it locks.
@@ -220,101 +306,107 @@ impl Shelf {
         offer.terms.offer_end >= now + RENEW_SECONDS && fair.contains(&offer.terms.premium_satoshis)
     }
 
-    /// Which of the bot's `offers` have to go, and what is missing. Its `sold`
-    /// options take up a part of what it may write.
-    pub fn chores(
+    /// What the bot does next, one transaction, so that everything that belongs
+    /// on the shelf is there and nothing else. `None` when that is so. It writes
+    /// none of the rights in `skip`. At no time are the options of one kind about
+    /// more BCH than allowed.
+    pub fn next_step(
         &self,
-        offers: Vec<OptionCoin>,
-        sold: &[OptionCoin],
+        book: &Book,
+        skip: &[Right],
         dollar: &DollarToken,
         price: i64,
         now: i64,
-    ) -> Chores {
-        let mut chores = Chores::default();
-        let mut standing = Vec::new();
-        for offer in offers {
-            let right = self.right_of(&offer, dollar);
-            match right.filter(|right| self.is_good(&offer, right, price, now)) {
+    ) -> Option<Step> {
+        let (mut standing, mut stale) = (Vec::new(), Vec::new());
+        for offer in &book.offers {
+            let right = self.right_of(offer, dollar);
+            match right.filter(|right| self.is_good(offer, right, price, now)) {
+                // It stays when BCH has moved on to other round prices, and takes up room.
                 Some(right) => standing.push(right),
-                None => chores.stale.push(offer),
+                None => stale.push(offer),
             }
         }
-        // A good offer stays when BCH has moved on to other round prices, and
-        // takes its part of the room until it ends.
-        let room = |kind| {
-            let sold = sold.iter().filter(|option| option.terms.kind() == kind);
-            let sold: i64 = sold.map(satoshis_of).sum();
-            let count = standing.iter().filter(|right| right.kind == kind).count() as i64;
-            let left = self.most_satoshis - sold - count * self.satoshis;
-            (left / self.satoshis).max(0) as usize
-        };
-        let (mut puts, mut calls) = (room(OptionKind::Put), room(OptionKind::Call));
-        for right in self.rights(price, now) {
-            let room = match right.kind {
-                OptionKind::Put => &mut puts,
-                OptionKind::Call => &mut calls,
-            };
+        let mut wanted = self.rights(price, now);
+        wanted.retain(|right| !skip.contains(right));
+        for right in wanted {
+            // Old offers of the same kind hold what the new ones need.
+            let same_kind = stale.iter().filter(|o| o.terms.kind() == right.kind);
+            let old: Vec<_> = same_kind.take(MAX_LOTS).map(|o| (*o).clone()).collect();
+            let freed: i64 = old.iter().map(satoshis_of).sum();
+            let room = self.most_satoshis - book.satoshis(right.kind) + freed;
+            let room = (room / self.satoshis).max(0) as usize;
             let count = standing.iter().filter(|other| **other == right).count();
-            let lots = self.lots.saturating_sub(count).min(*room);
-            *room -= lots;
+            let lots = self.lots.saturating_sub(count).min(room);
             if lots > 0 {
-                chores.missing.push((right, lots));
+                let new = Some((right, lots));
+                return Some(Step { new, old });
             }
         }
-        chores
+        first_back(book.apart.iter().chain(stale))
     }
 }
 
 impl Bot {
     /// Keeps the shelf filled: takes back what is too cheap, too dear or about to
-    /// end, and writes what is missing. `oracle` signs the price the bot goes by,
-    /// and while there is none the shelf is empty.
+    /// end, and writes what is missing. `oracle` signs the price the bot goes by.
+    /// Without a price, and without a shelf, everything goes back.
     pub fn write_options(
         &mut self,
         oracle: &Oracle,
         now_seconds: i64,
     ) -> Result<Vec<String>, String> {
         let mut log = Vec::new();
-        let Some(shelf) = &self.config.shelf else {
+        let Some(dollar) = dollar_tokens(self.config.network).first() else {
             return Ok(log);
         };
-        let dollar = dollar_tokens(self.config.network).first();
-        let dollar = dollar.ok_or("options need a dollar token, and this network has none")?;
-        let oracles = self.oracles()?;
-        let offers = self.own_options("open")?.into_iter();
-        let offers: Vec<_> = offers.map(|option| option.held).collect();
-        let (price, chores) = match price_in(&oracles, oracle, now_seconds) {
-            Ok(price) => {
-                let price = in_token_units(price, oracle, dollar);
-                let sold = self.sold_options(now_seconds)?;
-                let chores = shelf.chores(offers, &sold, dollar, price, now_seconds);
-                (price, chores)
-            }
-            Err(e) if offers.is_empty() => return Err(e),
-            // Somebody else may know the price, and take what is too cheap by now.
-            Err(e) => {
-                log.push(format!("nothing is on offer without a price: {e}"));
-                let missing = Vec::new();
-                let stale = offers;
-                (0, Chores { stale, missing })
-            }
+        let shelf = self.config.shelf.clone();
+        let (mut book, unclear) = self.own_book(now_seconds)?;
+        let price = match &shelf {
+            None => None,
+            Some(_) => match self.recent_price(oracle, now_seconds) {
+                Ok(price) => Some(in_token_units(price, oracle, dollar)),
+                Err(e) if book.offers.is_empty() => return Err(e),
+                // Somebody else may know the price, and buy what is too cheap by now.
+                Err(e) => {
+                    log.push(format!("nothing is on offer without a price: {e}"));
+                    None
+                }
+            },
         };
-        let Chores { mut stale, missing } = chores;
-        let is_resting = |coin: &Holding| self.resting.contains(&coin.outpoint(), now_seconds);
-        stale.retain(|offer| !is_resting(&offer.coin));
-        if stale.is_empty() && missing.is_empty() {
-            return Ok(log);
+        let goal = shelf.as_ref().zip(price);
+        let mut skip = Vec::new();
+        if goal.is_none() {
+            book.apart.append(&mut book.offers);
         }
-        let mut wallet = self.wallet()?;
-        let (mut sent, mut failed) = (0, Vec::new());
-        for (right, lots) in missing.into_iter().take(MAX_PER_ROUND) {
-            // Old offers of the same kind hold what the new ones need.
-            let is_same_kind = |offer: &OptionCoin| offer.terms.kind() == right.kind;
-            let (mut old, rest): (Vec<_>, Vec<_>) = stale.into_iter().partition(is_same_kind);
-            stale = old.split_off(old.len().min(MAX_LOTS));
-            stale.extend(rest);
-            let me = &self.key.public_key_hex();
-            let (terms, collateral) = shelf.offer(&right, dollar, me, price, now_seconds);
+        if let (Some(reason), Some((shelf, price))) = (unclear, goal) {
+            log.push(format!(
+                "no new options while it is not clear what became of others: {reason}"
+            ));
+            skip = shelf.rights(price, now_seconds);
+        }
+        let mut wallet = None;
+        let mut sent = 0;
+        while sent < MAX_PER_ROUND {
+            let step = match goal {
+                Some((shelf, price)) => shelf.next_step(&book, &skip, dollar, price, now_seconds),
+                None => first_back(book.apart.iter()),
+            };
+            let Some(Step { new, old }) = step else {
+                break;
+            };
+            let wallet = match &mut wallet {
+                Some(wallet) => wallet,
+                none => none.insert(self.wallet()?),
+            };
+            book.remove(&old);
+            let (Some((right, lots)), Some((shelf, price))) = (new, goal) else {
+                sent += 1;
+                log.push(self.take_back(&mut book, old, wallet, now_seconds));
+                continue;
+            };
+            let me = self.key.public_key_hex();
+            let (terms, collateral) = shelf.offer(&right, dollar, &me, price, now_seconds);
             let what = format!(
                 "{lots} options to {} {} sats for {} units of {} until {}",
                 match right.kind {
@@ -326,49 +418,114 @@ impl Bot {
                 dollar.symbol,
                 right.expiry,
             );
-            match self.offer(&terms, &collateral, lots, &old, &mut wallet) {
-                Ok(()) => {
-                    sent += 1;
-                    let (premium, count) = (terms.premium_satoshis, old.len());
+            let draft = self.draft_offers(&terms, &collateral, lots, &old, wallet);
+            // What the bot cannot pay for does not cost the others their turn.
+            sent += usize::from(draft.is_ok());
+            let posted = draft
+                .and_then(|draft| self.post(draft, &terms, &collateral, lots, wallet, now_seconds));
+            match posted {
+                Ok(new) => {
                     log.push(format!(
-                        "wrote {what} at {premium} sats, in the place of {count}"
+                        "wrote {what} at {} sats in the place of {} others: {}",
+                        terms.premium_satoshis,
+                        old.len(),
+                        new[0].coin.txid,
                     ));
+                    self.forget(&old);
+                    book.offers.extend(new);
                 }
-                Err(e) => {
+                Err(Failure::Refused(e)) => {
                     log.push(format!("write {what} failed: {e}"));
+                    skip.push(right);
                     // One of the old ones may be the reason, so they go back alone.
-                    failed.extend(old);
+                    book.apart.extend(old);
+                }
+                // The next round asks again. Until then nothing may build on it.
+                Err(Failure::Unclear(e)) => {
+                    log.push(format!("it is not clear whether the bot wrote {what}: {e}"));
+                    break;
                 }
             }
-        }
-        stale.extend(failed);
-        // What one transaction offered has the same terms, and goes back together.
-        let same_terms = stale.chunk_by(|a, b| a.terms == b.terms);
-        for same in same_terms.take(MAX_PER_ROUND - sent) {
-            let same = &same[..same.len().min(MAX_LOTS)];
-            let first = same[0].coin.outpoint();
-            log.push(match self.take_back(same, &mut wallet) {
-                Ok(()) => format!("took back {} options from {first} on", same.len()),
-                Err(e) => {
-                    for offer in same {
-                        self.resting.add(offer.coin.outpoint(), now_seconds);
-                    }
-                    format!("take back {first} failed: {e}")
-                }
-            });
         }
         Ok(log)
     }
 
-    /// Locks what new options need, in the place of `old` ones.
-    fn offer(
+    /// The last signed price, if it is recent. A server that has just started may
+    /// have none for a moment. That is no reason yet to take everything back,
+    /// because the miner wants a fee for it.
+    fn recent_price(&mut self, oracle: &Oracle, now_seconds: i64) -> Result<i64, String> {
+        let price = self.signed_price(oracle, now_seconds).or_else(|e| {
+            let oldest = now_seconds - MAX_SIGNED_PRICE_AGE_SECONDS;
+            let last = self.last_price.filter(|last| last.timestamp >= oldest);
+            last.ok_or(e)
+        })?;
+        self.last_price = Some(price);
+        Ok(price.price)
+    }
+
+    /// The bot's options that take up room. The text says why it is not clear
+    /// what became of some of them, if it is not.
+    ///
+    /// What the bot has written and the server does not list, it tells the server
+    /// again: an answer can get lost, and a server can go back to older data.
+    fn own_book(&mut self, now_seconds: i64) -> Result<(Book, Option<String>), String> {
+        let mut own = self.own_options(now_seconds)?;
+        let is_listed = |own: &[OwnOption], id: &str| own.iter().any(|option| option.id == id);
+        let (mut has_news, mut unclear) = (false, None);
+        for mut written in std::mem::take(&mut self.written) {
+            let is_known = |offer: &OptionCoin| is_listed(&own, &offer.coin.outpoint());
+            if !written.offers.iter().all(is_known) {
+                let is_new = |o: &OwnOption| o.counts(now_seconds) && !is_listed(&own, &o.id);
+                match self.tell(&written, now_seconds) {
+                    Ok(told) if told.iter().any(is_new) => has_news = true,
+                    Err(Failure::Unclear(reason)) => unclear = Some(reason),
+                    // The others are over.
+                    _ => written.offers.retain(is_known),
+                }
+            }
+            if !written.offers.is_empty() {
+                self.written.push(written);
+            }
+        }
+        if has_news {
+            own = self.own_options(now_seconds)?;
+        }
+        let mut book = Book::default();
+        for option in own {
+            let is_resting = self.resting.contains(&option.id, now_seconds);
+            let can_go = option.status == "open" && !is_resting;
+            let list = match can_go {
+                true => &mut book.offers,
+                false => &mut book.fixed,
+            };
+            list.push(option.held);
+        }
+        Ok((book, unclear))
+    }
+
+    fn own_options(&self, now_seconds: i64) -> Result<Vec<OwnOption>, String> {
+        let me = self.key.public_key_hex();
+        let mut own = Vec::new();
+        // In this order an option that moves on meanwhile is in one of the lists.
+        for status in ["open", "bought", "exercised"] {
+            let path = format!("/api/v1/options?publicKeys={me}&status={status}");
+            let answer = self.call("GET", &path, None)?;
+            let options: Vec<OwnOption> = read(&answer["options"], "own options")?;
+            own.extend(options);
+        }
+        own.retain(|o| o.held.terms.writer_pubkey == me && o.counts(now_seconds));
+        Ok(own)
+    }
+
+    /// New options in the place of `old` ones, for the bot to sign.
+    fn draft_offers(
         &self,
         terms: &OptionTerms,
         collateral: &Assets,
         lots: usize,
         old: &[OptionCoin],
         wallet: &mut Vec<WalletCoin>,
-    ) -> Result<(), String> {
+    ) -> Result<Draft, Failure> {
         if let Some(TokenAmount { category, amount }) = &collateral.token {
             let in_old = old.iter().filter_map(|o| o.coin.assets.token.as_ref());
             let in_old: i64 = in_old.map(|token| token.amount).sum();
@@ -378,48 +535,90 @@ impl Bot {
             };
             self.fill_up_dollars(&missing, wallet)?;
         }
-        let draft = build_offers(terms, collateral, lots, old, wallet)?;
-        let signed = self.submit("/api/v1/options", "transactionHex", draft, wallet)?;
-        if !old.is_empty() {
-            // The server would find out by itself, but a little later.
-            let spends = json!({ "signedTransactionHex": signed });
-            let noted = self.call("POST", "/api/v1/options/submit", Some(spends));
-            noted.map_err(|e| format!("they went out, but the old ones are still listed: {e}"))?;
-        }
-        Ok(())
+        Ok(build_offers(terms, collateral, lots, old, wallet)?)
     }
 
-    /// Ends offers of the same terms that nothing takes the place of.
-    fn take_back(&self, same: &[OptionCoin], wallet: &mut Vec<WalletCoin>) -> Result<(), String> {
+    /// Signs new offers and sends them. The bot remembers them first: from then
+    /// on they can be on the chain, whatever the answer is.
+    fn post(
+        &mut self,
+        draft: Draft,
+        terms: &OptionTerms,
+        collateral: &Assets,
+        lots: usize,
+        wallet: &mut Vec<WalletCoin>,
+        now_seconds: i64,
+    ) -> Result<Vec<OptionCoin>, Failure> {
+        let transaction = draft.sign(&self.key)?;
+        let txid = transaction.txid();
+        let offer = |vout| OptionCoin {
+            terms: terms.clone(),
+            coin: Holding {
+                txid: txid.clone(),
+                vout,
+                assets: collateral.clone(),
+            },
+        };
+        let offers: Vec<_> = (0..lots as u32).map(offer).collect();
+        let written = Written {
+            transaction_hex: transaction.encode_hex(),
+            offers: offers.clone(),
+        };
+        let answer = self.tell(&written, now_seconds);
+        if !matches!(answer, Err(Failure::Refused(_))) {
+            self.written.push(written);
+        }
+        answer?;
+        self.has_sent(&transaction, wallet);
+        Ok(offers)
+    }
+
+    /// Tells the server about offers, for the first time or again.
+    fn tell(&self, written: &Written, now_seconds: i64) -> Result<Vec<OwnOption>, Failure> {
+        let OptionCoin { terms, coin } = &written.offers[0];
+        // The server sends none that have ended. But one that was sold can be looked up.
+        let request = match now_seconds < terms.offer_end {
+            true => json!({ "transactionHex": written.transaction_hex }),
+            false => json!({ "txid": coin.txid }),
+        };
+        let answer = self.call("POST", "/api/v1/options", Some(request))?;
+        read(&answer["options"], "own options").map_err(Failure::Unclear)
+    }
+
+    fn forget(&mut self, gone: &[OptionCoin]) {
+        for written in &mut self.written {
+            let offers = &mut written.offers;
+            offers.retain(|offer| gone.iter().all(|gone| gone.coin != offer.coin));
+        }
+        self.written.retain(|written| !written.offers.is_empty());
+    }
+
+    /// Ends offers of the same terms that nothing takes the place of. Says for
+    /// the log what came of it.
+    fn take_back(
+        &mut self,
+        book: &mut Book,
+        same: Vec<OptionCoin>,
+        wallet: &mut Vec<WalletCoin>,
+        now_seconds: i64,
+    ) -> String {
         let coins: Vec<_> = same.iter().map(|offer| offer.coin.clone()).collect();
-        let draft = build_cancel(&same[0].terms, &coins)?;
-        let field = "signedTransactionHex";
-        self.submit("/api/v1/options/submit", field, draft, wallet)?;
-        Ok(())
-    }
-
-    /// The options that the bot wrote. Anybody can write others in its name. They
-    /// cost it nothing, and what is left of them goes to the bot by itself.
-    fn own_options(&self, status: &str) -> Result<Vec<OwnOption>, String> {
-        let me = self.key.public_key_hex();
-        let path = format!("/api/v1/options?publicKeys={me}&status={status}");
-        let value = self.call("GET", &path, None)?;
-        let mut options: Vec<OwnOption> = read(&value["options"], "own options")?;
-        options.retain(|o| o.signed_by_writer && o.held.terms.writer_pubkey == me);
-        Ok(options)
-    }
-
-    /// The options of the bot that somebody holds, and those that were used
-    /// within a day. Without the second part a buyer who uses every option at
-    /// once could go on until the bot has nothing left, and test dollars are free.
-    fn sold_options(&self, now_seconds: i64) -> Result<Vec<OptionCoin>, String> {
-        let mut sold = self.own_options("bought")?;
-        for status in ["exercised", "settled"] {
-            let mut used = self.own_options(status)?;
-            used.retain(|option| option.created_at_ms > (now_seconds - DAY) * 1_000);
-            sold.extend(used);
+        let first = coins[0].outpoint();
+        let draft = build_cancel(&same[0].terms, &coins).map_err(Failure::from);
+        let path = "/api/v1/options/submit";
+        match draft.and_then(|draft| self.submit(path, draft, wallet)) {
+            Ok(()) => {
+                self.forget(&same);
+                format!("took back {} options from {first} on", same.len())
+            }
+            Err(e) => {
+                for coin in coins {
+                    self.resting.add(coin.outpoint(), now_seconds, REST_SECONDS);
+                }
+                book.fixed.extend(same);
+                format!("take back {first} failed: {e}")
+            }
         }
-        Ok(sold.into_iter().map(|option| option.held).collect())
     }
 }
 
@@ -427,6 +626,7 @@ impl Bot {
 mod tests {
     use super::*;
     use optn_core::address::Network;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     /// One BCH costs 182.55 dollars on Wednesday, 23 December 2026, at 18:00 UTC.
     const PRICE: i64 = 18_255;
@@ -443,6 +643,14 @@ mod tests {
             volatility: 70,
             margin_bps: 100,
             most_satoshis: 100_000_000,
+        }
+    }
+
+    /// The same for this Friday alone.
+    fn short_shelf() -> Shelf {
+        Shelf {
+            days: vec![1],
+            ..shelf()
         }
     }
 
@@ -465,19 +673,63 @@ mod tests {
         }
     }
 
-    /// So many offers of a right, as the shelf makes them.
+    /// So many offers of a right, as the shelf makes them. Each is a coin of its own.
     fn offers(shelf: &Shelf, right: Right, count: usize) -> Vec<OptionCoin> {
+        static COINS: AtomicU32 = AtomicU32::new(0);
         let (terms, assets) = shelf.offer(&right, dollar(), "02", PRICE, NOW);
-        let coin = Holding {
+        let coin = |_| Holding {
             txid: "ab".repeat(32),
-            vout: 0,
-            assets,
+            vout: COINS.fetch_add(1, Ordering::Relaxed),
+            assets: assets.clone(),
         };
-        vec![OptionCoin { terms, coin }; count]
+        let coins = (0..count).map(coin);
+        coins
+            .map(|coin| OptionCoin {
+                terms: terms.clone(),
+                coin,
+            })
+            .collect()
     }
 
-    fn chores(shelf: &Shelf, offers: Vec<OptionCoin>, sold: &[OptionCoin]) -> Chores {
-        shelf.chores(offers, sold, dollar(), PRICE, NOW)
+    /// Offers that end too soon to stay.
+    fn old_offers(shelf: &Shelf, right: Right, count: usize) -> Vec<OptionCoin> {
+        let mut old = offers(shelf, right, count);
+        for offer in &mut old {
+            offer.terms.offer_end = NOW + RENEW_SECONDS - 1;
+        }
+        old
+    }
+
+    fn on_offer(offers: Vec<OptionCoin>) -> Book {
+        Book {
+            offers,
+            ..Book::default()
+        }
+    }
+
+    /// Everything the bot does until nothing is left to do: what each transaction
+    /// writes, and how many offers it takes back. After none of them are the
+    /// options of a kind about more BCH than allowed.
+    fn steps(
+        shelf: &Shelf,
+        book: &mut Book,
+        skip: &[Right],
+    ) -> Vec<(Option<(Right, usize)>, usize)> {
+        let mut steps = Vec::new();
+        while let Some(step) = shelf.next_step(book, skip, dollar(), PRICE, NOW) {
+            let before = [OptionKind::Put, OptionKind::Call].map(|kind| book.satoshis(kind));
+            book.remove(&step.old);
+            if let Some((right, lots)) = step.new {
+                book.offers.extend(offers(shelf, right, lots));
+            }
+            for (kind, before) in [OptionKind::Put, OptionKind::Call].into_iter().zip(before) {
+                let now = book.satoshis(kind);
+                assert!(now <= shelf.most_satoshis.max(before), "{now} sats");
+            }
+            steps.push((step.new, step.old.len()));
+            assert!(steps.len() < 100, "it never ends: {steps:?}");
+        }
+        steps
     }
 
     #[test]
@@ -499,25 +751,31 @@ mod tests {
     }
 
     #[test]
+    fn dollars_are_rounded_to_the_nearest_cent() {
+        // 1.9055, 1.854 and 1.8025 dollars for 0.0103 BCH.
+        let odd = Shelf {
+            satoshis: 1_030_000,
+            ..short_shelf()
+        };
+        assert_eq!(odd.rights(PRICE, NOW)[..3], [191, 185, 180].map(put));
+        // Nobody can write a right for no dollars at all.
+        let tiny = Shelf {
+            satoshis: 2_600,
+            ..short_shelf()
+        };
+        assert_eq!(tiny.rights(200, NOW), []);
+    }
+
+    /// The numbers are worked out with an exact normal distribution.
+    #[test]
     fn an_offer_says_what_the_right_gives() {
         let shelf = shelf();
-        for (right, fair) in [
-            (
-                put(180),
-                fair_share(OptionKind::Put, 180.0 / 182.55, 151_200, 70),
-            ),
-            (
-                call(190),
-                fair_share(OptionKind::Call, 190.0 / 182.55, 151_200, 70),
-            ),
-        ] {
+        for (right, premium) in [(put(180), 26_300), (call(185), 25_600)] {
             let (terms, held) = shelf.offer(&right, dollar(), "02", PRICE, NOW);
             assert_eq!(terms.kind(), right.kind);
+            assert_eq!(terms.writer_pubkey, "02");
             assert_eq!((terms.offer_end, terms.expiry), (NOW + 21_600, THIS_FRIDAY));
-            // 1% of 0.01 BCH more than it is worth, and rounded up.
-            let above = terms.premium_satoshis as f64 - fair * 1e6 - 10_000.0;
-            assert!((0.0..100.0).contains(&above), "{above}");
-            assert_eq!(terms.premium_satoshis % 100, 0);
+            assert_eq!(terms.premium_satoshis, premium);
             let (dollars, bitcoin) = match right.kind {
                 OptionKind::Put => (&held, &terms.strike),
                 OptionKind::Call => (&terms.strike, &held),
@@ -535,33 +793,27 @@ mod tests {
     fn only_what_is_missing_is_written() {
         let shelf = shelf();
         let rights = shelf.rights(PRICE, NOW);
-        let empty = chores(&shelf, vec![], &[]);
-        let all: Vec<_> = rights.iter().map(|right| (*right, 5)).collect();
-        assert_eq!((empty.stale, empty.missing), (vec![], all));
-
-        let of_all = |count| {
-            rights
-                .iter()
-                .flat_map(move |r| offers(&self::shelf(), *r, count))
+        let of_each = |count| {
+            let all = rights.iter().map(|right| offers(&shelf, *right, count));
+            all.flatten().collect::<Vec<_>>()
         };
-        assert_eq!(chores(&shelf, of_all(5).collect(), &[]), Chores::default());
-        assert_eq!(chores(&shelf, of_all(6).collect(), &[]), Chores::default());
-        let mut standing: Vec<_> = of_all(5).collect();
+        let all: Vec<_> = rights.iter().map(|right| (Some((*right, 5)), 0)).collect();
+        assert_eq!(steps(&shelf, &mut Book::default(), &[]), all);
+        assert_eq!(steps(&shelf, &mut on_offer(of_each(5)), &[]), []);
+        assert_eq!(steps(&shelf, &mut on_offer(of_each(6)), &[]), []);
+        let mut standing = of_each(5);
         standing.drain(..2);
-        let two = chores(&shelf, standing, &[]);
-        assert_eq!((two.stale, two.missing), (vec![], vec![(rights[0], 2)]));
+        let two = [(Some((rights[0], 2)), 0)];
+        assert_eq!(steps(&shelf, &mut on_offer(standing), &[]), two);
+        // What could not be written is not tried again.
+        assert_eq!(steps(&shelf, &mut Book::default(), &rights[1..]), [all[0]]);
     }
 
     #[test]
     fn an_offer_stays_while_it_earns_enough_and_not_too_much() {
         let shelf = shelf();
-        for right in [put(180), call(190)] {
-            let level = right.dollars as f64 / 182.55;
-            let fair = fair_share(right.kind, level, THIS_FRIDAY - NOW, 70);
-            let (least, most) = (
-                premium(1_000_000, fair + 0.005),
-                premium(1_000_000, fair + 0.02),
-            );
+        // Half a percent and two percent of 0.01 BCH more than it is worth.
+        for (right, least, most) in [(put(180), 21_300, 36_300), (call(185), 20_600, 35_600)] {
             for (premium, stays) in [
                 (least - 1, false),
                 (least, true),
@@ -570,10 +822,13 @@ mod tests {
             ] {
                 let mut offer = offers(&shelf, right, 1);
                 offer[0].terms.premium_satoshis = premium;
-                let chores = chores(&shelf, offer, &[]);
-                assert_eq!(chores.stale.is_empty(), stays, "{right:?} at {premium}");
+                let steps = steps(&shelf, &mut on_offer(offer), &[]);
+                let back: usize = steps.iter().map(|(_, old)| old).sum();
+                assert_eq!(back == 0, stays, "{right:?} at {premium}");
                 let lots = if stays { 4 } else { 5 };
-                assert!(chores.missing.contains(&(right, lots)));
+                let of_right = steps.iter().filter_map(|(new, _)| *new);
+                let of_right: Vec<_> = of_right.filter(|(new, _)| *new == right).collect();
+                assert_eq!(of_right, [(right, lots)]);
             }
         }
     }
@@ -584,8 +839,8 @@ mod tests {
         for (left, stays) in [(5_400, true), (5_399, false), (-1, false)] {
             let mut offer = offers(&shelf, put(180), 1);
             offer[0].terms.offer_end = NOW + left;
-            let is_kept = chores(&shelf, offer, &[]).stale.is_empty();
-            assert_eq!(is_kept, stays, "{left}");
+            let step = shelf.next_step(&on_offer(offer), &[], dollar(), PRICE, NOW);
+            assert_eq!(step.unwrap().old.is_empty(), stays, "{left}");
         }
     }
 
@@ -593,15 +848,17 @@ mod tests {
     fn what_the_settings_do_not_make_goes() {
         let shelf = shelf();
         let good = offers(&shelf, put(180), 1).remove(0);
-        let stale = |offer: &OptionCoin| chores(&shelf, vec![offer.clone()], &[]).stale;
-        assert_eq!(stale(&good), []);
+        let goes = |offer: &OptionCoin| {
+            let book = on_offer(vec![offer.clone()]);
+            let step = shelf.next_step(&book, &[], dollar(), PRICE, NOW);
+            step.unwrap().old == [offer.clone()]
+        };
+        assert!(!goes(&good));
         let mut larger = good.clone();
         larger.terms.strike.satoshis += 1;
         let mut foreign = good.clone();
         foreign.coin.assets.token.as_mut().unwrap().category = "cd".repeat(32);
-        for other in [larger, foreign] {
-            assert_eq!(stale(&other), [other]);
-        }
+        assert!(goes(&larger) && goes(&foreign));
     }
 
     /// The market moves on to other round prices faster than it makes an offer a bad one.
@@ -609,43 +866,89 @@ mod tests {
     fn a_good_offer_at_another_price_stays_and_takes_room() {
         let shelf = Shelf {
             most_satoshis: 6_000_000,
-            ..shelf()
+            ..short_shelf()
         };
-        let far = put(170);
-        let chores = chores(&shelf, offers(&shelf, far, 2), &[]);
-        assert_eq!(chores.stale, []);
-        let puts = chores
-            .missing
+        let mut book = on_offer(offers(&shelf, put(170), 2));
+        let steps = steps(&shelf, &mut book, &[]);
+        let puts = steps
             .iter()
-            .filter(|(r, _)| r.kind == OptionKind::Put);
-        assert_eq!(puts.collect::<Vec<_>>(), [&(put(185), 4)]);
+            .filter_map(|(new, old)| Some((*new.as_ref()?, old)));
+        let puts: Vec<_> = puts
+            .filter(|((r, _), _)| r.kind == OptionKind::Put)
+            .collect();
+        assert_eq!(puts, [((put(185), 4), &0)]);
+    }
+
+    /// The coins of old offers pay for the new ones, 20 of them at a time.
+    #[test]
+    fn new_offers_take_the_place_of_old_ones_of_their_kind() {
+        let shelf = short_shelf();
+        let old = |right, count| old_offers(&shelf, right, count);
+        let mut book = on_offer([old(put(150), 65), old(put(160), 21), old(call(210), 7)].concat());
+        let expected = [
+            (Some((put(185), 5)), 20),
+            (Some((put(180), 5)), 20),
+            (Some((put(175), 5)), 20),
+            (Some((call(180), 5)), 7),
+            (Some((call(185), 5)), 0),
+            (Some((call(190), 5)), 0),
+            // What is left goes back, each time what has the same terms.
+            (None, 5),
+            (None, 20),
+            (None, 1),
+        ];
+        assert_eq!(steps(&shelf, &mut book, &[]), expected);
+    }
+
+    #[test]
+    fn what_is_set_apart_goes_back_with_nothing_in_its_place() {
+        let shelf = short_shelf();
+        let mut book = on_offer(old_offers(&shelf, put(185), 1));
+        book.apart = offers(&shelf, put(180), 2);
+        let rights = shelf.rights(PRICE, NOW);
+        let expected = [(Some((put(185), 5)), 1), (None, 2)];
+        assert_eq!(steps(&shelf, &mut book, &rights[1..]), expected);
     }
 
     #[test]
     fn its_options_are_about_so_much_bch_at_most() {
-        let sold = |right, count| offers(&shelf(), right, count);
-        for (most, sold, puts, calls) in [
-            (7_000_000, vec![], [5, 2], [5, 2]),
-            (6_999_999, vec![], [5, 1], [5, 1]),
-            (7_000_000, sold(put(150), 3), [4, 0], [5, 2]),
-            (7_000_000, sold(call(250), 6), [5, 2], [1, 0]),
+        let lots = |steps: &[(Option<(Right, usize)>, usize)], kind| {
+            let new = steps.iter().filter_map(|(new, _)| *new);
+            let of_kind = new.filter(|(right, _)| right.kind == kind);
+            of_kind.map(|(_, lots)| lots).collect::<Vec<_>>()
+        };
+        let all = short_shelf();
+        for (most, right, sold, puts, calls) in [
+            (7_000_000, put(150), 0, vec![5, 2], vec![5, 2]),
+            (6_999_999, put(150), 0, vec![5, 1], vec![5, 1]),
+            (7_000_000, put(150), 3, vec![4], vec![5, 2]),
+            (7_000_000, call(250), 6, vec![5, 2], vec![1]),
             // It could write more before it got these settings.
-            (7_000_000, sold(call(250), 8), [5, 2], [0, 0]),
+            (7_000_000, call(250), 8, vec![5, 2], vec![]),
         ] {
             let shelf = Shelf {
                 most_satoshis: most,
-                ..shelf()
+                ..short_shelf()
             };
-            let missing = chores(&shelf, vec![], &sold).missing;
-            let of = |kind| {
-                let own = missing.iter().filter(move |(right, _)| right.kind == kind);
-                let mut lots: Vec<_> = own.map(|(_, lots)| *lots).collect();
-                lots.resize(2, 0);
-                lots
+            // Whether it is sold, or could not be taken back a moment ago.
+            let mut book = Book {
+                fixed: offers(&all, right, sold),
+                ..Book::default()
             };
-            assert_eq!(of(OptionKind::Put), puts, "{most}, {}", sold.len());
-            assert_eq!(of(OptionKind::Call), calls, "{most}, {}", sold.len());
+            let done = steps(&shelf, &mut book, &[]);
+            assert_eq!(lots(&done, OptionKind::Put), puts, "{most}, {sold}");
+            assert_eq!(lots(&done, OptionKind::Call), calls, "{most}, {sold}");
         }
+        // Offers that go back alone take up room until they are gone, and so does the rest.
+        let shelf = Shelf {
+            most_satoshis: 7_000_000,
+            ..short_shelf()
+        };
+        let mut book = on_offer(old_offers(&all, put(150), 2));
+        book.apart = offers(&all, put(160), 3);
+        book.fixed = offers(&all, put(170), 1);
+        let step = shelf.next_step(&book, &[], dollar(), PRICE, NOW).unwrap();
+        assert_eq!((step.new, step.old.len()), (Some((put(185), 3)), 2));
     }
 
     #[test]
@@ -662,16 +965,27 @@ mod tests {
                 (|s| s.days = vec![1, 301]) as fn(&mut Shelf),
             ),
             (|s| s.days = vec![1], |s| s.days = vec![0]),
-            (|s| s.satoshis = 10_000, |s| s.satoshis = 9_999),
+            // 2,000 sats of margin for each option.
+            (|s| s.satoshis = 200_000, |s| s.satoshis = 199_999),
+            (
+                |s| (s.satoshis, s.margin_bps, s.most_satoshis) = (10_000, 2_001, 10_000),
+                |s| (s.satoshis, s.margin_bps, s.most_satoshis) = (9_999, 2_001, 10_000),
+            ),
+            (|s| s.satoshis = 200_000, |s| s.satoshis = 0),
             (|s| s.lots = 1, |s| s.lots = 0),
             (|s| s.lots = 20, |s| s.lots = 21),
             (|s| s.prices = 1, |s| s.prices = 0),
             (|s| s.prices = 20, |s| s.prices = 21),
             (|s| s.volatility = 1, |s| s.volatility = 0),
-            (|s| s.margin_bps = 20, |s| s.margin_bps = 19),
+            (|s| s.margin_bps = 50, |s| s.margin_bps = 49),
             (
                 |s| s.most_satoshis = 1_000_000,
                 |s| s.most_satoshis = 999_999,
+            ),
+            // 1,000 options of each kind.
+            (
+                |s| s.most_satoshis = 1_000_999_999,
+                |s| s.most_satoshis = 1_001_000_000,
             ),
         ] {
             assert!(is_fine(fine) && !is_fine(wrong));

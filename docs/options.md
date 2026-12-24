@@ -105,7 +105,7 @@ The list of dollar tokens is part of the code of the page and the server ([crate
 | --- | --- | --- |
 | GET | `/api/v1/options?status=&ended=&publicKeys=&limit=` | Options, newest first. By default those on offer that have not ended; with `publicKeys` (separated by commas) all that one of these keys wrote or bought. `status=bought&ended=true` lists what a bot may settle |
 | GET | `/api/v1/options/:id` | One option. The id is the coin of the offer, `txid:vout`, and stays the same when it is bought |
-| POST | `/api/v1/options` | List offers: `{ "transactionHex" }` to broadcast, or `{ "txid" }` of a transaction that is already on the network |
+| POST | `/api/v1/options` | List offers: `{ "transactionHex" }` to broadcast, or `{ "txid" }` of a transaction that is already on the network. Listed offers that the same transaction takes back are over with it |
 | POST | `/api/v1/options/submit` | Broadcast a signed transaction that buys, uses, settles or takes back listed options: `{ "signedTransactionHex" }`. Returns all of them |
 | GET | `/api/v1/chain/tip` | `height` and `medianTimePast`, the clock that the contract goes by. The time of a settlement has to be earlier than that |
 | POST | `/api/v1/chain/utxos` | Coins of `{ "addresses", "tokens": true }`, with those that carry fungible tokens |

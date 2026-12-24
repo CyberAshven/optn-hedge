@@ -18,7 +18,7 @@
 //! - `MM_MAX_FEE_BPS`      highest settlement fee accepted when taking short (default 100)
 //! - `MM_SETTLE_MARGIN_BPS` what settling an ended option has to earn, in bps of its strike, or `none` (default 50)
 //! - `MM_SETTLE_DAILY_SATS` most BCH to pay for the strikes of ended options in 24 hours, in sats (default 100000000)
-//! - `MM_OPTION_DAYS`      end dates of the options to keep on offer, as a comma list of the days they run at least (default none)
+//! - `MM_OPTION_DAYS`      end dates of the options to keep on offer, as a comma list of the days they run at least (default none: take back what is on offer)
 //! - `MM_OPTION_SATS`      BCH that one option is about, in sats (default 1000000)
 //! - `MM_OPTION_LOTS`      equal options at each price (default 5)
 //! - `MM_OPTION_PRICES`    prices of each kind at each end date (default 3)
@@ -31,6 +31,7 @@
 use optn_core::address::Network;
 use optn_core::crypto::Key;
 use optn_core::premium::USUAL_VOLATILITY;
+use optn_core::tokens::dollar_tokens;
 use optn_mm::http::Endpoint;
 use optn_mm::keeper::dollar_oracle;
 use optn_mm::writer::Shelf;
@@ -55,7 +56,7 @@ fn env_num<T: std::str::FromStr>(name: &str, default: T) -> Result<T, String> {
 }
 
 /// The options to keep on offer, if any.
-fn shelf() -> Result<Option<Shelf>, String> {
+fn shelf(network: Network) -> Result<Option<Shelf>, String> {
     let days = env_or("MM_OPTION_DAYS", "");
     let days = days.split(',').map(str::trim).filter(|day| !day.is_empty());
     let days: Result<Vec<i64>, _> = days.map(str::parse).collect();
@@ -70,6 +71,9 @@ fn shelf() -> Result<Option<Shelf>, String> {
     };
     if shelf.days.is_empty() {
         return Ok(None);
+    }
+    if dollar_tokens(network).is_empty() {
+        return Err("MM_OPTION_DAYS: there is no dollar token for options on this network".into());
     }
     shelf.validate().map_err(|e| format!("MM_OPTION: {e}"))?;
     Ok(Some(shelf))
@@ -129,7 +133,7 @@ fn run() -> Result<(), String> {
             _ => Some(env_num("MM_SETTLE_MARGIN_BPS", 50u32)?),
         },
         settle_daily_satoshis: env_num("MM_SETTLE_DAILY_SATS", 100_000_000i64)?,
-        shelf: shelf()?,
+        shelf: shelf(network)?,
         network,
     };
     if config.lots == 0 || config.half_spread_bps < 0 {

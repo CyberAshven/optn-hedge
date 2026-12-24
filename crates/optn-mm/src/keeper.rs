@@ -7,12 +7,13 @@
 //!
 //! Anybody can write an option, buy it and let the bot settle it. With real
 //! dollars that is a trade at the market price. Test dollars are free, so there
-//! the bot gives its BCH away: `settle_daily_satoshis` limits how much.
+//! the bot gives its BCH away: `settle_daily_satoshis` limits how much. The
+//! strike of a put that the bot wrote itself comes back to it and does not count.
 
 use crate::{read, Bot};
 use optn_core::address::Network;
 use optn_core::draft::{Draft, WalletCoin};
-use optn_core::option::{build_settle, OptionCoin, OptionTerms};
+use optn_core::option::{build_settle, OptionCoin, OptionKind, OptionTerms};
 use optn_core::oracle::{public_oracles, Oracle};
 use optn_core::tokens::{dollar_tokens, DollarToken};
 use optn_core::tx::Assets;
@@ -25,6 +26,8 @@ use std::cmp::Reverse;
 pub const USUAL_COSTS: i128 = 2_000;
 /// Settlements sent in one round at most. Matched contracts wait for the bot meanwhile.
 const MAX_PER_ROUND: usize = 5;
+/// How long the bot leaves an option alone that it could not settle.
+const REST_SECONDS: i64 = 600;
 const DAY_SECONDS: i64 = 86_400;
 
 /// An option that has ended, as the server lists it.
@@ -126,8 +129,7 @@ impl Bot {
             let settlement = self.settlement(&due, &mut wallet);
             sent += usize::from(settlement.is_ok());
             let result = settlement.and_then(|(draft, payout)| {
-                let field = "signedTransactionHex";
-                self.submit("/api/v1/options/submit", field, draft, &mut wallet)?;
+                self.submit("/api/v1/options/submit", draft, &mut wallet)?;
                 Ok(payout)
             });
             log.push(self.note(&due, result, now_seconds));
@@ -178,6 +180,16 @@ impl Bot {
         Ok(due)
     }
 
+    /// The BCH that settling an option takes from the bot. The strike of a put
+    /// that the bot wrote itself comes back to it.
+    fn pays_away(&self, terms: &OptionTerms) -> i64 {
+        let is_own = terms.writer_pubkey == self.key.public_key_hex();
+        match terms.kind() {
+            OptionKind::Put if !is_own => terms.strike.satoshis,
+            _ => 0,
+        }
+    }
+
     /// The settlement of one option, and what its holder gets.
     fn settlement(&self, due: &Due, wallet: &mut Vec<WalletCoin>) -> Result<(Draft, i64), String> {
         let OptionCoin { terms, coin } = &due.option.held;
@@ -188,7 +200,7 @@ impl Bot {
         } else {
             let paid: i64 = self.paid_strikes.iter().map(|(_, paid)| paid).sum();
             let left = self.config.settle_daily_satoshis - paid;
-            let strike = terms.strike.satoshis;
+            let strike = self.pays_away(terms);
             if strike > left {
                 return Err(format!(
                     "the strike is {strike} sats, and {left} are left of the bot's daily limit"
@@ -217,17 +229,14 @@ impl Bot {
         let OptionCoin { terms, coin } = &due.option.held;
         match result {
             Ok(payout) => {
-                if terms.strike.token.is_none() {
-                    let strike = (now_seconds, terms.strike.satoshis);
-                    self.paid_strikes.push(strike);
-                }
+                self.paid_strikes.push((now_seconds, self.pays_away(terms)));
                 let whole = coin.assets.amount();
                 let token = coin.assets.token.as_ref();
                 let unit = token.map_or("sats", |_| due.dollar.symbol);
                 format!("settled {id}, the holder got {payout} of {whole} {unit}")
             }
             Err(e) => {
-                self.resting.add(id.clone(), now_seconds);
+                self.resting.add(id.clone(), now_seconds, REST_SECONDS);
                 format!("settle {id} failed: {e}")
             }
         }

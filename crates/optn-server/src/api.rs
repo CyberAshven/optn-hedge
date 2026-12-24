@@ -690,7 +690,14 @@ async fn option(State(app): Server, Path(id): Path<String>) -> Reply {
 }
 
 async fn submit_options(State(app): Server, Body(request): Body<SubmitOfferRequest>) -> Reply {
-    let options = app.submit_options(request).await?;
+    let options = match app.submit_options(request).await {
+        Ok(options) => options,
+        // Without the chain nobody knows whether it has them.
+        Err(error) if app.chain()?.tip().await.is_err() => {
+            return Err(Refusal(StatusCode::BAD_GATEWAY, error.into()));
+        }
+        Err(error) => return Err(error.into()),
+    };
     send(StatusCode::CREATED, json!({"options": options}))
 }
 

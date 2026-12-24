@@ -28,7 +28,9 @@ import {
   swapOf,
   timeField,
   timeText,
+  typeInto,
   usePrompt,
+  writePrompt,
   type OptionForm,
   type Swap,
 } from './options';
@@ -139,6 +141,18 @@ describe('the form', () => {
     });
   });
 
+  it('tells the wallet everything a writer agrees to', () => {
+    const read = readForm(form, token, NOW);
+    if (read.problem !== undefined) throw new Error(read.problem);
+    const [end, paid] = [timeText(read.expiry), 'a buyer may pay you 0.01 BCH for it.'];
+    expect(writePrompt(read, token)).toBe(
+      `Lock 3.80 TEST-USD in each of 20 options and ask 0.0001 BCH each. Until ${end} ${paid}`,
+    );
+    expect(writePrompt({ ...read, lots: 1 }, token)).toBe(
+      `Lock 3.80 TEST-USD in an option and ask 0.0001 BCH. Until ${end} ${paid}`,
+    );
+  });
+
   it('says what is wrong on each side of a limit', () => {
     expect(problem({ size: '0.0001' })).toBeUndefined();
     expect(problem({ size: '0.00009999' })).toContain('at least 0.0001 BCH');
@@ -175,7 +189,9 @@ describe('what the writer has not typed', () => {
     expect(complete({}, 182.55).strike).toBe('175');
     expect(complete({}, 182.55, 'call').strike).toBe('190');
     expect(complete({}, 0.83).strike).toBe('0.8');
-    expect(complete({}, null)).toMatchObject({ strike: '', premium: '' });
+    for (const kind of ['put', 'call'] as const) {
+      expect(complete({}, null, kind)).toMatchObject({ strike: '', premium: '' });
+    }
     const dear = readForm(complete({}, 1_820), token, NOW);
     expect(dear).toMatchObject({ lots: 5, swap: { satoshis: 1_000_000n, dollars: 1_750n } });
   });
@@ -191,7 +207,7 @@ describe('what the writer has not typed', () => {
 
   it('starts from a premium that is about fair', () => {
     const typed = { strike: '380', end: timeField(NOW + 7 * 86_400) };
-    expect(complete(typed).premium).toBe('0.000179');
+    expect(complete(typed).premium).toBe('0.000196');
     // Almost worthless, but the contract wants this much.
     expect(complete({ ...typed, strike: '100' }).premium).toBe('0.00000546');
     const nothing = [{ size: '' }, { strike: '' }, { strike: '0' }, { end: '' }, { end: timeField(NOW - 60) }];
@@ -204,6 +220,23 @@ describe('what the writer has not typed', () => {
     const typed = { size: '2', strike: '181.5', premium: '0.5', offerHours: '5', end: '2031-01-01T10:00', lots: '3' };
     expect(complete(typed)).toEqual({ kind: 'put', ...typed });
     expect(complete({ premium: '' }).premium).toBe('');
+  });
+
+  it('does not change the right any more once they have typed something', () => {
+    const shown = complete({});
+    const typed = typeInto({}, shown, { premium: '0.001' });
+    const later = NOW + 30 * 86_400;
+    expect(complete(typed, 500, 'put', later)).toEqual({ ...shown, premium: '0.001' });
+    // Without a premium of their own, it still follows the market.
+    const cheaper = complete(typeInto({}, shown, { lots: '1' }), 500);
+    expect(cheaper).toEqual({ ...shown, lots: '1', premium: cheaper.premium });
+    expect(Number(cheaper.premium)).toBeLessThan(Number(shown.premium));
+    // What they type counts, also when it is one of the two, or nothing at all.
+    const again = typeInto(typed, { ...shown, strike: '390' }, { end: '2031-01-01T10:00' });
+    expect(again).toEqual({ strike: shown.strike, end: '2031-01-01T10:00', premium: '0.001' });
+    expect(typeInto(typed, shown, { strike: '' }).strike).toBe('');
+    // A price that nobody knew yet can still come.
+    expect(typeInto({}, complete({}, null), { lots: '1' })).not.toHaveProperty('strike');
   });
 
   it('fits a buyer who typed nothing either', () => {

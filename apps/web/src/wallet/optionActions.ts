@@ -1,6 +1,6 @@
 import { api, type OptionRecord } from '../api';
 import { loadCore, type DollarToken, type Draft, type Network } from '../core/core';
-import { assetsOf, dollarText, sidesText, timeText, type ReadForm } from '../options';
+import { assetsOf, dollarText, writePrompt, type ReadForm } from '../options';
 import { holding, sign, walletCoins } from './sign';
 import type { WizardConnectWallet } from './wizardConnect';
 
@@ -12,12 +12,12 @@ import type { WizardConnectWallet } from './wizardConnect';
 /** Locks the collateral of one or more equal options and lists them. */
 export async function writeOptions(
   wallet: WizardConnectWallet,
-  { swap, premium, offerEnd, expiry, lots }: Exclude<ReadForm, { problem: string }>,
+  read: Exclude<ReadForm, { problem: string }>,
   token: DollarToken,
 ): Promise<OptionRecord[]> {
   const [core, coins] = await Promise.all([loadCore(), walletCoins(wallet)]);
+  const { swap, premium, offerEnd, expiry, lots } = read;
   const { collateral, strike } = assetsOf(swap, token);
-  const { locked, paid } = sidesText(swap, token);
   const draft = core('offerOption', {
     terms: {
       writerPubkey: wallet.identity().publicKeyHex,
@@ -29,7 +29,7 @@ export async function writeOptions(
     collateral,
     lots,
     wallet: coins,
-    prompt: `Lock ${locked} in ${lots === 1 ? 'an option' : `each of ${lots} options`}. Until ${timeText(expiry)} a buyer may pay you ${paid} for it.`,
+    prompt: writePrompt(read, token),
   });
   return (await api.submitOptions({ transactionHex: await sign(wallet, draft) })).options;
 }

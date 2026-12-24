@@ -465,6 +465,31 @@ async fn nobody_can_hide_an_option_behind_others() {
     assert_eq!(own.last(), Some(&held.id), "newest first");
 }
 
+/// A bot that sells thousands of them still finds those of today.
+#[tokio::test]
+async fn a_long_list_keeps_the_newest_options_of_a_key() {
+    let world = World::new(&[]);
+    let put = offer(&world, OptionKind::Put).await;
+    let used = |amount| {
+        move |option: &mut OptionRecord| {
+            option.status = OptionStatus::Exercised;
+            option.coin.assets.token.as_mut().unwrap().amount = amount;
+        }
+    };
+    fill(&world, MAX_LISTED_OPTIONS, &put, used(1_000));
+    world.advance(1);
+    fill(&world, 1, &put, used(1));
+    let newest = format!("{:064x}:0", world.app.store.options().len() - 1);
+    let mine = OptionsQuery {
+        status: Some(OptionStatus::Exercised),
+        public_keys: Some(world.short.public_key()),
+        ..OptionsQuery::default()
+    };
+    let list = listed(&world.app, mine);
+    assert_eq!(list.len(), MAX_LISTED_OPTIONS);
+    assert_eq!(list[0], newest);
+}
+
 #[tokio::test]
 async fn each_kind_has_half_of_a_long_list_and_what_the_other_leaves() {
     let world = World::new(&[]);
@@ -614,6 +639,68 @@ async fn a_record_says_whether_the_writer_signed_the_offer() {
         let listed = world.app.submit_options(from_txid(&forged)).await.unwrap();
         assert!(!listed[0].signed_by_writer, "{txid}:{vout}");
     }
+}
+
+/// What the writer signs to put as many new offers in the place of old ones.
+fn signed_renewal(world: &World, old: &[OptionRecord]) -> String {
+    world.fund(&world.short, BCH);
+    let terms = OptionTerms {
+        premium_satoshis: PREMIUM + 1_000,
+        ..old[0].terms.clone()
+    };
+    let (held, coins) = (option_collateral(old[0].kind), option_coins(old));
+    let wallet = world.wallet(&world.short);
+    let draft = build_offers(&terms, &held, old.len(), &coins, &wallet);
+    world.short.sign_draft(draft.unwrap())
+}
+
+#[tokio::test]
+async fn offers_that_pay_for_new_ones_are_over_at_once() {
+    for kind in KINDS {
+        let world = World::new(&[]);
+        let old = world.offer_options(kind, 2).await;
+        let other = world.another_server(&[]);
+        let known = other.submit_options(from_txid(&old[0].coin.txid)).await;
+        assert_eq!(known.unwrap().len(), 2);
+
+        let signed = signed_renewal(&world, &old);
+        let new = world.app.submit_options(from_hex(signed)).await.unwrap();
+        // The other server is only told where to look.
+        let txid = &new[0].coin.txid;
+        let told = other.submit_options(from_txid(txid)).await.unwrap();
+        assert_eq!(told.len(), 2);
+        for app in [&*world.app, &*other] {
+            let mut open = listed(app, OptionsQuery::default());
+            open.sort();
+            assert_eq!(open, [format!("{txid}:0"), format!("{txid}:1")]);
+            for option in &old {
+                let now = now_on(app, option);
+                assert_eq!(now.status, OptionStatus::Cancelled);
+                assert_eq!(now.closed_txid.as_ref(), Some(txid));
+            }
+        }
+    }
+}
+
+/// Somebody buys an old offer while the new one goes out, and one of both locks
+/// is held by each of them.
+#[tokio::test]
+async fn new_offers_hold_nobody_up_while_they_wait_for_the_old_ones() {
+    let world = World::new(&[]);
+    let old = world.offer_options(OptionKind::Call, 1).await;
+    let signed = signed_renewal(&world, &old);
+    let txid = decode(&signed).txid();
+    let busy = world.app.locks.lock(&old[0].coin.txid).await;
+    let app = world.app.clone();
+    let listing = tokio::spawn(async move { app.submit_options(from_hex(signed)).await });
+    while world.app.stored_option(&format!("{txid}:0")).is_err() {
+        tokio::task::yield_now().await;
+    }
+    assert!(world.app.locks.try_lock(&txid).is_some());
+    assert_eq!(status(&world, &old[0]), OptionStatus::Open);
+    drop(busy);
+    listing.await.unwrap().unwrap();
+    assert_eq!(status(&world, &old[0]), OptionStatus::Cancelled);
 }
 
 /// Whether the writer signed has to be known before the offer goes out.

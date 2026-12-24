@@ -27,6 +27,7 @@ import {
   strikePrice,
   timeText,
   timesOf,
+  typeInto,
   usePrompt,
   type Group,
   type OptionForm,
@@ -360,7 +361,7 @@ function WriteCard({ connected, ...shared }: Shared & { connected: boolean }) {
             label={label}
             type={type}
             value={form[name]}
-            onChange={(value) => setTyped((before) => ({ ...before, [name]: value }))}
+            onChange={(value) => setTyped((before) => typeInto(before, form, { [name]: value }))}
           />
         ))}
       </div>

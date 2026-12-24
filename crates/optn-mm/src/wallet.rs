@@ -1,10 +1,10 @@
 //! What the bot holds, and how it pays with it for options.
 
-use crate::{read, Bot};
+use crate::{read, Bot, Failure};
 use optn_core::address::{locking_bytecode_to_address, Network};
 use optn_core::draft::{Draft, Holding, WalletCoin};
 use optn_core::tokens::{build_claim, faucet_locking_bytecode, TEST_DOLLARS_PER_CLAIM};
-use optn_core::tx::TokenAmount;
+use optn_core::tx::{TokenAmount, Transaction};
 use serde_json::json;
 use std::collections::HashSet;
 
@@ -30,19 +30,23 @@ impl Bot {
         read(&value["utxos"], "coins")
     }
 
-    /// Signs a draft and sends it through the server, as `field` of the request.
-    /// The server lists the old coins for a moment longer: `wallet` is what the
-    /// bot has now. Returns the transaction it sent.
+    /// Signs a draft and sends it through the server.
     pub(crate) fn submit(
         &self,
         path: &str,
-        field: &str,
         draft: Draft,
         wallet: &mut Vec<WalletCoin>,
-    ) -> Result<String, String> {
+    ) -> Result<(), Failure> {
         let transaction = draft.sign(&self.key)?;
-        let signed = transaction.encode_hex();
-        self.call("POST", path, Some(json!({ field: signed })))?;
+        let request = json!({ "signedTransactionHex": transaction.encode_hex() });
+        self.call("POST", path, Some(request))?;
+        self.has_sent(&transaction, wallet);
+        Ok(())
+    }
+
+    /// The server lists the old coins for a moment longer. After this, `wallet`
+    /// is what the bot has now.
+    pub(crate) fn has_sent(&self, transaction: &Transaction, wallet: &mut Vec<WalletCoin>) {
         let inputs = transaction.inputs.iter();
         let spent: HashSet<String> = inputs.map(|input| input.outpoint()).collect();
         wallet.retain(|coin| !spent.contains(&coin.coin.outpoint()));
@@ -53,7 +57,6 @@ impl Bot {
             let txid = transaction.txid();
             (locking == own).then(|| self.wallet_coin(Holding { txid, vout, assets }))
         }));
-        Ok(signed)
     }
 
     /// Gets test dollars when the wallet holds less than `needed`. They are free.
@@ -79,12 +82,6 @@ impl Bot {
         let coin = coins.iter().find(has_enough);
         let coin = coin.ok_or("the faucet has no test dollars left")?;
         let claim = build_claim(coin, wallet)?;
-        self.submit(
-            "/api/v1/test-dollars",
-            "signedTransactionHex",
-            claim,
-            wallet,
-        )?;
-        Ok(())
+        Ok(self.submit("/api/v1/test-dollars", claim, wallet)?)
     }
 }
