@@ -6,6 +6,7 @@ import type {
   OfferTerms,
   OnchainOffer,
   OraclePriceTick,
+  P2POffer,
 } from '../types';
 
 /**
@@ -87,14 +88,30 @@ export type Deal = 'sell' | 'buy';
 /** A price as the server shows it. The core checks that the oracle signed it, and when. */
 type Tick = Pick<OraclePriceTick, 'rawMessageHex' | 'signatureHex' | 'priceValue'>;
 
-/** A contract the auction made, and the order of this wallet it came from. */
+/** What the maker of an offer with free terms and its taker agree to. An offer has these fields. */
+export type DirectTerms = Pick<
+  P2POffer,
+  | 'unitCode'
+  | 'makerSide'
+  | 'mode'
+  | 'collateralBch'
+  | 'lowLiquidationPriceMultiplier'
+  | 'highLiquidationPriceMultiplier'
+  | 'durationInSeconds'
+  | 'makerPremiumBps'
+>;
+
+/** What a trader agreed to before a contract was made: an order of the auction, or an offer with free terms. */
+export type Agreement =
+  | { order: { seriesId: string; lots: number; limitPremiumBps: number } }
+  | { offer: DirectTerms };
+
+/** A contract that waits for coins of this wallet. */
 interface Matched {
   contract: MatchedContract;
-  seriesId: string;
   side: ContractSide;
-  lots: number;
-  limitPremiumBps: number;
-  /** Those of the order that are still there, the one of its key first. */
+  agreed: Agreement;
+  /** Those for the contract that are still there, one of the trader's key first. */
   coins: OwnedCoin[];
   changeAddress: string;
   tick: Tick;
@@ -130,8 +147,10 @@ interface Methods {
     Draft,
   ];
   reclaimOption: [{ terms: OptionTerms; holder?: string; coin: Holding }, Draft];
-  /** BCH coins that hold `satoshis` together, the largest first. */
-  chooseCoins: [{ wallet: OwnedCoin[]; satoshis: string }, OwnedCoin[]];
+  /** BCH coins that hold `satoshis` together, the largest first. With a `publicKey` one of that key comes first. */
+  chooseCoins: [{ wallet: OwnedCoin[]; satoshis: string; publicKey?: string }, OwnedCoin[]];
+  /** The most that a side can end up paying for a contract with free terms. */
+  directFunds: [{ terms: DirectTerms; side: ContractSide; price: number }, string];
   offerLimits: [
     { seriesId: string },
     { highLiquidationBps: number; maxWindowSeconds: Record<ContractSide, number> },

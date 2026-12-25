@@ -3,6 +3,7 @@
 
 use crate::chain::{Chain, Electrum};
 use crate::config::Config;
+use crate::faucet::TestCoins;
 use crate::guard::PriceGuard;
 use crate::http::Http;
 use crate::limits::RateLimiter;
@@ -45,6 +46,8 @@ pub struct App {
     pub book: Mutex<()>,
     /// What was learned while following options.
     pub spent_coins: Mutex<SpentCoins>,
+    /// Who asked for test coins.
+    pub test_coins: Mutex<TestCoins>,
     clock: Clock,
 }
 
@@ -84,6 +87,7 @@ impl App {
             locks: Locks::default(),
             book: Mutex::new(()),
             spent_coins: Mutex::default(),
+            test_coins: Mutex::default(),
             clock,
             config,
         })

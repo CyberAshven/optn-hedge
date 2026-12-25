@@ -4,12 +4,8 @@ import { api, type OracleWithTick } from '../api';
 import { useCore } from '../core/useCore';
 import { hedgePriceText, readHedgeWish } from '../market';
 import { LOT_CURRENCY_UNITS, PRODUCTS, TENORS, formatBch, formatPremium } from '../products';
-import {
-  cancelOrder,
-  loadOrderRecords,
-  placeOrder,
-  type LocalOrderRecord,
-} from '../wallet/orderActions';
+import { cancelOrder, placeOrder } from '../wallet/orderActions';
+import { loadRecords, type LocalOrderRecord } from '../wallet/records';
 import type { WalletStatus, WizardConnectWallet } from '../wallet/wizardConnect';
 
 interface AuctionPageProps {
@@ -33,7 +29,7 @@ export function AuctionPage({ wish, oracles, wallet, walletStatus, onOpenWallet,
   const [limitPremiumBps, setLimitPremiumBps] = useState(wished.premiumBps);
   const [required, setRequired] = useState<bigint | null>(null);
   const [batches, setBatches] = useState<BatchRecord[]>([]);
-  const [records, setRecords] = useState<Record<string, LocalOrderRecord>>(() => loadOrderRecords());
+  const [records, setRecords] = useState<Record<string, LocalOrderRecord>>(() => loadRecords().orders);
   const [orders, setOrders] = useState<Record<string, SeriesOrder>>({});
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ kind: 'error' | 'success' | 'info'; text: string } | null>(null);
@@ -55,7 +51,7 @@ export function AuctionPage({ wish, oracles, wallet, walletStatus, onOpenWallet,
     } catch (err) {
       setUnavailable(err instanceof Error ? err.message : 'The auction is unavailable.');
     }
-    const mine = Object.keys(loadOrderRecords());
+    const mine = Object.keys(loadRecords().orders);
     const fetched = await Promise.all(mine.map((id) => api.getOrder(id).then((r) => r.order).catch(() => null)));
     setOrders(Object.fromEntries(fetched.filter((o): o is SeriesOrder => o !== null).map((o) => [o.id, o])));
   }, []);
@@ -101,7 +97,7 @@ export function AuctionPage({ wish, oracles, wallet, walletStatus, onOpenWallet,
     try {
       const text = await action();
       setMessage({ kind: 'success', text });
-      setRecords(loadOrderRecords());
+      setRecords(loadRecords().orders);
       await refresh();
     } catch (err) {
       setMessage({ kind: 'error', text: err instanceof Error ? err.message : String(err) });

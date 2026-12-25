@@ -1,13 +1,14 @@
-//! The contract with an oracle: offers on the chain, orders of the auction,
-//! funding a matched contract and closing one early. The page builds each of
+//! The contract with an oracle: offers on the chain, orders of the auction and
+//! offers with free terms, funding a contract and closing one early. The page builds each of
 //! these transactions here. Where the server has to build it, because only the
 //! server knows a part, the page checks it here before the wallet sees it.
 
 use crate::to_sign;
 use optn_core::checks::{
-    check_matched_contract, check_prepared_funding, check_prepared_take, take_cost_limit, OwnCoins,
-    OwnOrder, TakeCheck, MAX_FEE_BPS,
+    check_matched_contract, check_prepared_funding, check_prepared_take, take_cost_limit,
+    AgreedContract, OwnCoins, OwnOrder, TakeCheck, MAX_FEE_BPS,
 };
+use optn_core::direct::{check_direct_contract, DirectTerms};
 use optn_core::draft::{largest_first, locking_bytecode_of_key, Draft, WalletCoin};
 use optn_core::fees::FeeConfig;
 use optn_core::mutual_close::plan_mutual_close;
@@ -32,13 +33,25 @@ use serde_json::{json, Value};
 /// What a new offer has to hold beyond the locked coins, for its own miner fee.
 const OFFER_FEE_ROOM: i128 = 5_000;
 
-/// The oracle that settles a series, from this code and not from a server.
-fn oracle_of(series_id: &str) -> Result<Oracle> {
-    let series = parse_series_id(series_id)?;
+/// The oracle for a currency, from this code and not from a server.
+fn oracle_in(unit_code: &str) -> Result<Oracle> {
     let mut oracles = public_oracles().into_iter();
     oracles
-        .find(|oracle| oracle.unit_code == series.oracle())
-        .ok_or_else(|| Error::new(format!("No oracle for {}.", series.oracle())))
+        .find(|oracle| oracle.unit_code == unit_code)
+        .ok_or_else(|| Error::new(format!("No oracle for {unit_code}.")))
+}
+
+/// The oracle that settles a series.
+fn oracle_of(series_id: &str) -> Result<Oracle> {
+    oracle_in(parse_series_id(series_id)?.oracle())
+}
+
+/// The oracle that a contract settles on.
+fn oracle_with(public_key: &str) -> Result<Oracle> {
+    let mut oracles = public_oracles().into_iter();
+    oracles
+        .find(|oracle| oracle.public_key == public_key)
+        .ok_or_else(|| Error::new("This page does not know the oracle of the contract."))
 }
 
 /// The price the page shows, as the server sent it.
@@ -66,14 +79,22 @@ impl Tick {
 }
 
 /// Coins that hold `satoshis` together, the largest first. The key of the first
-/// one stands for the trader.
-pub fn choose_coins(wallet: &[WalletCoin], satoshis: i128) -> Result<Vec<WalletCoin>> {
+/// one stands for the trader, so with a `public_key` it is a coin of that key.
+pub fn choose_coins(
+    wallet: &[WalletCoin],
+    satoshis: i128,
+    public_key: Option<&str>,
+) -> Result<Vec<WalletCoin>> {
+    let mut coins = largest_first(wallet, None);
+    if let Some(key) = public_key {
+        let Some(own) = coins.iter().position(|coin| coin.public_key == key) else {
+            bail!("The wallet has no coin at the address this contract pays out to, so it cannot sign for it. Send a little BCH there and try again.");
+        };
+        coins[..=own].rotate_right(1);
+    }
     let mut held = 0;
     let mut chosen = Vec::new();
-    for coin in largest_first(wallet, None)
-        .into_iter()
-        .take(MAX_PROOF_INPUTS)
-    {
+    for coin in coins.into_iter().take(MAX_PROOF_INPUTS) {
         if held < satoshis || chosen.is_empty() {
             held += i128::from(coin.coin.assets.satoshis);
             chosen.push(coin.clone());
@@ -152,7 +173,7 @@ impl OfferForm {
         // Not before the price it is based on, even when this device's clock is behind.
         let now = now.max(price.timestamp);
         let funds = self.funds(price.price, now)?;
-        let coins = choose_coins(wallet, funds + OFFER_FEE_ROOM)?;
+        let coins = choose_coins(wallet, funds + OFFER_FEE_ROOM, None)?;
         let owner = &coins[0].public_key;
         let terms = self.terms(owner, price.price, now)?;
         let change = locking_bytecode_of_key(owner)?;
@@ -288,16 +309,36 @@ pub fn prove_cancel(order_id: &str, coins: &[WalletCoin]) -> Result<Value> {
     prove(cancel_signing_digest(order_id), coins, &prompt)
 }
 
-/// A contract the auction made, and the order of this wallet it came from.
+// ---------------------------------------------------------------------------
+// Contracts that wait for coins
+
+/// The most that `side` can end up paying for a contract with these terms.
+pub fn direct_funds(terms: &DirectTerms, side: Side, price: i64) -> Result<i128> {
+    Ok(terms.cost_limit(side, &oracle_in(&terms.unit_code)?, price))
+}
+
+/// What the trader agreed to.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase")]
+enum Agreement {
+    /// An order of the auction.
+    Order {
+        series_id: String,
+        lots: i64,
+        limit_premium_bps: i64,
+    },
+    /// An offer with free terms, their own or that of somebody else.
+    Offer(DirectTerms),
+}
+
+/// A contract that waits for coins of this wallet.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Matched {
     contract: Contract,
-    series_id: String,
     side: Side,
-    lots: i64,
-    limit_premium_bps: i64,
-    /// Those of the order that are still there, the one of its key first.
+    agreed: Agreement,
+    /// Those for the contract that are still there, one of the trader's key first.
     coins: Vec<WalletCoin>,
     change_address: String,
     tick: Tick,
@@ -305,24 +346,41 @@ pub struct Matched {
 }
 
 impl Matched {
-    fn order(&self) -> Result<OwnOrder<'_>> {
+    /// The contract, once it is the one that the trader agreed to.
+    fn check(&self) -> Result<AgreedContract> {
         let Some(identity) = self.coins.first() else {
-            bail!("The order needs at least one coin.");
+            bail!("The contract needs at least one coin.");
         };
-        Ok(OwnOrder {
-            series_id: &self.series_id,
-            side: self.side,
-            public_key: &identity.public_key,
-            lots: self.lots,
-            limit_premium_bps: self.limit_premium_bps,
-        })
+        let (contract, public_key) = (&self.contract, &identity.public_key);
+        match &self.agreed {
+            Agreement::Order {
+                series_id,
+                lots,
+                limit_premium_bps,
+            } => {
+                let order = OwnOrder {
+                    series_id,
+                    side: self.side,
+                    public_key,
+                    lots: *lots,
+                    limit_premium_bps: *limit_premium_bps,
+                };
+                let oracle = oracle_of(series_id)?;
+                let price = self.tick.check(&oracle, self.now)?.price;
+                check_matched_contract(contract, &order, &oracle, price, self.now)
+            }
+            Agreement::Offer(terms) => {
+                let oracle = oracle_with(&contract.oracle_public_key)?;
+                let price = self.tick.check(&oracle, self.now)?.price;
+                let side = self.side;
+                check_direct_contract(contract, terms, side, public_key, &oracle, price, self.now)
+            }
+        }
     }
 
-    /// Names the coins for the contract, once it is the one that was ordered.
+    /// Names the coins for the contract.
     pub fn commit(&self) -> Result<Value> {
-        let oracle = oracle_of(&self.series_id)?;
-        let price = self.tick.check(&oracle, self.now)?.price;
-        check_matched_contract(&self.contract, &self.order()?, &oracle, price, self.now)?;
+        self.check()?;
         let digest = funding_inputs_signing_digest(
             &self.contract.contract_address,
             self.side,
@@ -345,21 +403,13 @@ impl Matched {
         else {
             bail!("The funding transaction is not ready yet.");
         };
-        let oracle = oracle_of(&self.series_id)?;
-        let price = self.tick.check(&oracle, self.now)?.price;
+        let agreed = self.check()?;
         let own = locked(&self.coins)?;
-        let checked = check_prepared_funding(
-            &self.contract,
-            prepared,
-            &self.order()?,
-            &OwnCoins {
-                coins: &own,
-                change_address: &self.change_address,
-            },
-            &oracle,
-            price,
-            self.now,
-        )?;
+        let coins = OwnCoins {
+            coins: &own,
+            change_address: &self.change_address,
+        };
+        let checked = check_prepared_funding(&self.contract, prepared, &agreed, &coins)?;
         // What the coins of the other side hold is what the server says. If that
         // is wrong the signature is worth nothing.
         let parties = [&session.short, &session.long].into_iter().flatten();
@@ -381,11 +431,12 @@ impl Matched {
             TxOutput::new(coin.satoshis, coin.locking_bytecode.clone())
         });
         let sources = sources.collect::<Result<_>>()?;
+        let scaling = oracle_with(&self.contract.oracle_public_key)?.attestation_scaling;
         let prompt = format!(
-            "Fund OPTN Hedge contract: {} {} lots of {} for {} sats",
+            "Fund OPTN Hedge contract: {} {} {} for {} sats",
             self.side.as_str(),
-            checked.contract.lots,
-            self.series_id,
+            self.contract.nominal_units / scaling as f64,
+            self.contract.unit_code,
             checked.pays
         );
         let unsigned = Unsigned {
@@ -401,11 +452,7 @@ impl Matched {
 
 /// The price of `tick`, for closing a contract that settles on this oracle.
 pub fn signed_price(oracle_public_key: &str, tick: &Tick, now: i64) -> Result<i64> {
-    let mut oracles = public_oracles().into_iter();
-    let Some(oracle) = oracles.find(|oracle| oracle.public_key == oracle_public_key) else {
-        bail!("This page does not know the oracle of the contract.");
-    };
-    Ok(tick.check(&oracle, now)?.price)
+    Ok(tick.check(&oracle_with(oracle_public_key)?, now)?.price)
 }
 
 /// What closing `contract` early pays each side, and the transaction for the

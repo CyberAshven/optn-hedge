@@ -1,13 +1,17 @@
 import { useState } from 'react';
 import type { EnrichedP2POffer, MatchedContract } from '../types';
 import { api, type OracleWithTick } from '../api';
-import type { UserIdentity } from '../components/Navbar';
+import { takeOffer, type Trader } from '../wallet/directActions';
+
+const lasts = (seconds: number): string =>
+  seconds < 2 * 86_400 ? `${+(seconds / 3_600).toFixed(1)} hours` : `${+(seconds / 86_400).toFixed(1)} days`;
 
 interface OrderbookPageProps {
   oracles: OracleWithTick[];
   offers: EnrichedP2POffer[];
   cancelTokens: Record<string, string>;
-  identity: UserIdentity | null;
+  /** Whoever trades here, once there is a wallet or an address. */
+  trader: Trader | null;
   onOpenWallet: () => void;
   onRefresh: () => void;
   onOfferCancelled: (offerId: string) => void;
@@ -18,7 +22,7 @@ export function OrderbookPage({
   oracles,
   offers,
   cancelTokens,
-  identity,
+  trader,
   onOpenWallet,
   onRefresh,
   onOfferCancelled,
@@ -41,18 +45,16 @@ export function OrderbookPage({
   });
 
   const handleTake = async (offer: EnrichedP2POffer) => {
-    if (!identity) {
+    if (!trader) {
       onOpenWallet();
       return;
     }
+    const oracle = oracles.find(({ publicKey }) => publicKey === offer.oraclePublicKey);
+    if (!oracle) return;
     setBusyId(offer.id);
     setError(null);
     try {
-      const res = await api.takeOffer(offer.id, {
-        takerAddress: identity.address,
-        takerMutualRedeemPublicKey: identity.publicKey,
-      });
-      onContractMatched(res.contract);
+      onContractMatched(await takeOffer(trader, offer, oracle));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Take offer failed');
     } finally {
@@ -88,10 +90,10 @@ export function OrderbookPage({
         }}
       >
         <div>
-          <h2 style={{ margin: 0 }}>Live P2P Orderbook</h2>
+          <h2 style={{ margin: 0 }}>Orderbook</h2>
           <p style={{ color: 'var(--text-muted)', margin: '4px 0 0' }}>
-            Every match compiles an AnyHedge v0.12 P2SH32 smart contract directly
-            between Maker &amp; Taker.
+            Offers with free terms. More are in the <a href="#auction">auction</a> and{' '}
+            <a href="#offers">on the chain</a>.
           </p>
         </div>
 
@@ -132,8 +134,8 @@ export function OrderbookPage({
       <div className="card">
         {visibleOffers.length === 0 ? (
           <p style={{ color: 'var(--text-muted)', margin: 0 }}>
-            No open P2P offers match the current filter. Create one from the
-            Trade tab!
+            {offers.length > 0 ? 'No offer fits this selection.' : 'There are no offers right now.'} You can make one on
+            the <a href="#trade">Trade</a> page.
           </p>
         ) : (
           <div className="table-wrap">
@@ -177,7 +179,7 @@ export function OrderbookPage({
                       {o.highLiquidationPriceMultiplier}x
                     </td>
                     <td className="mono">
-                      {(o.durationInSeconds / 86_400).toFixed(2)}d
+                      {lasts(o.durationInSeconds)}
                     </td>
                     <td className="mono">
                       {o.makerPremiumBps >= 0
@@ -191,22 +193,23 @@ export function OrderbookPage({
                         : `${Number(o.estimatedTotalDevFeeSatoshis).toLocaleString()} sats`}
                     </td>
                     <td style={{ display: 'flex', gap: 6 }}>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-primary"
-                        disabled={busyId === o.id}
-                        onClick={() => handleTake(o)}
-                      >
-                        {busyId === o.id ? 'Matching...' : 'Take Offer'}
-                      </button>
-                      {cancelTokens[o.id] && (
+                      {cancelTokens[o.id] ? (
                         <button
                           type="button"
                           className="btn btn-sm btn-danger"
                           disabled={busyId === o.id}
-                          onClick={() => handleCancel(o.id)}
+                          onClick={() => void handleCancel(o.id)}
                         >
-                          Cancel
+                          Cancel mine
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          disabled={busyId === o.id}
+                          onClick={() => void handleTake(o)}
+                        >
+                          {busyId === o.id ? 'Matching...' : 'Take Offer'}
                         </button>
                       )}
                     </td>

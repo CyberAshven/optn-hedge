@@ -2,10 +2,13 @@ import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import { cashAddressToLockingBytecode } from '@bitauth/libauth';
 import { Link2, X } from 'lucide-react';
+import type { Network } from '../core/core';
 import type { UserIdentity } from './Navbar';
+import { TestCoins } from './TestCoins';
 import type { WalletStatus, WizardConnectWallet } from '../wallet/wizardConnect';
 
 interface WalletModalProps {
+  network: Network;
   identity: UserIdentity | null;
   wallet: WizardConnectWallet | null;
   walletStatus: WalletStatus;
@@ -29,9 +32,11 @@ async function copyText(text: string): Promise<void> {
 }
 
 function WizardConnectSection({
+  network,
   wallet,
   status,
 }: {
+  network: Network;
   wallet: WizardConnectWallet | null;
   status: WalletStatus;
 }) {
@@ -75,12 +80,15 @@ function WizardConnectSection({
       </p>
 
       {status.state === 'connected' && (
-        <div className="alert alert-success">
-          Connected to <strong>{status.walletName}</strong>:{' '}
-          <span className="mono" style={{ wordBreak: 'break-all' }}>
-            {wallet.identity().address}
-          </span>
-        </div>
+        <>
+          <div className="alert alert-success">
+            Connected to <strong>{status.walletName}</strong>:{' '}
+            <span className="mono" style={{ wordBreak: 'break-all' }}>
+              {wallet.identity().address}
+            </span>
+          </div>
+          {network === 'chipnet' && <TestCoins address={wallet.identity().address} network={network} />}
+        </>
       )}
       {status.state === 'resuming' && (
         <div className="alert alert-info">
@@ -146,7 +154,7 @@ function WizardConnectSection({
   );
 }
 
-export function WalletModal({ identity, wallet, walletStatus, onSave, onClose }: WalletModalProps) {
+export function WalletModal({ network, identity, wallet, walletStatus, onSave, onClose }: WalletModalProps) {
   const [showManual, setShowManual] = useState(identity?.source === 'manual');
   const [address, setAddress] = useState(identity?.source === 'wizardconnect' ? '' : identity?.address ?? '');
   const [publicKey, setPublicKey] = useState(
@@ -190,7 +198,7 @@ export function WalletModal({ identity, wallet, walletStatus, onSave, onClose }:
           </button>
         </div>
 
-        <WizardConnectSection wallet={wallet} status={walletStatus} />
+        <WizardConnectSection network={network} wallet={wallet} status={walletStatus} />
 
         <button
           type="button"

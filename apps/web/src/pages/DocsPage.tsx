@@ -1,3 +1,5 @@
+import { AlertTriangle, FileText, Github, Scale, ShieldAlert } from 'lucide-react';
+import type { ReactNode } from 'react';
 import type { OracleRelayStatusDto } from '../types';
 import type { OracleWithTick } from '../api';
 import { fileOfPage } from '../server';
@@ -7,210 +9,193 @@ interface DocsPageProps {
   oracleStatus: OracleRelayStatusDto | null;
 }
 
-/** Question, hedge contract, option contract. The long version is docs/contracts.md. */
+const SOURCE = 'https://github.com/CyberAshven/optn-hedge';
+
+/** The two contracts in the same words, so that they can be compared line by line. The long version is docs/contracts.md. */
 const CONTRACTS = [
-  ['Status', 'Works on chipnet', 'Works on chipnet with a free test dollar. No outside audit yet'],
-  ['Oracle', 'Yes. One signed price decides the payout', 'None. The contract never sees a price'],
-  [
-    'Made for',
-    'Keeping the dollar value of BCH, or trading it with leverage',
-    'The right to sell or buy BCH at a fixed price, or a premium for giving that right',
-  ],
-  [
-    'Who locks coins',
-    'Both sides lock BCH',
-    'Only the writer: BCH, or a stablecoin token. The holder pays a premium once',
-  ],
-  ['Liquidation', 'Yes, when the price crosses a limit', 'None'],
-  [
-    'At the end',
-    'Anybody can send the signed price to the contract, which pays both sides',
-    'Anybody can do the swap for the holder within 12 hours, and has to pay them a share that starts at everything. We run a bot for it',
-  ],
-  [
-    'The most you can lose',
-    'Everything you locked',
-    'Holder: the premium. Writer: what the swap costs compared with the market',
-  ],
-  [
-    'Oracle signs a wrong price',
-    'The payout is wrong and nobody can correct it',
-    'The contract does not change. Our bot goes by the same price, so use your right yourself before the end',
-  ],
-  [
-    'Oracle goes silent',
-    'Coins stay locked until both sides sign an early close',
-    'The contract does not change. Our bot waits for a price, so use your right yourself before the end',
-  ],
-  ['What you rely on', 'The oracle', 'The issuer of the stablecoin token'],
+  {
+    name: 'Hedge',
+    oracle: 'With an oracle',
+    status: 'Works on chipnet',
+    link: '#auction',
+    facts: [
+      ['Made for', 'Keeping the dollar value of BCH, or leverage'],
+      ['Who locks coins', 'Both sides'],
+      ['Payout', 'At the price an oracle signs'],
+      ['Liquidation', 'At a price limit'],
+      ['You rely on', 'The oracle'],
+      ['You can lose', 'What you locked'],
+    ],
+  },
+  {
+    name: 'Option',
+    oracle: 'No oracle',
+    status: 'Works on chipnet, not audited',
+    link: '#options',
+    facts: [
+      ['Made for', 'The right to sell or buy BCH at a fixed price'],
+      ['Who locks coins', 'Only the writer'],
+      ['Payout', 'The two sides swap their coins'],
+      ['Liquidation', 'None'],
+      ['You rely on', 'The issuer of the dollar token'],
+      ['You can lose', 'Holder: the premium. Writer: the gain of the holder'],
+    ],
+  },
 ];
 
-export function DocsPage({ oracles, oracleStatus }: DocsPageProps) {
+const RISKS = [
+  { icon: Scale, name: 'You can lose it all', text: 'Leverage loses everything you locked when the price reaches its limit.' },
+  { icon: AlertTriangle, name: 'A wrong price stays', text: 'OPTN does not run the oracle and cannot correct what it signs.' },
+  { icon: ShieldAlert, name: 'New contracts', text: 'On-chain offers and options have had no outside audit yet. Start small.' },
+];
+
+/** Something to read for those who want to know more. Closed at first. */
+function Fold({ name, hint, children }: { name: string; hint: string; children: ReactNode }) {
   return (
-    <div style={{ display: 'grid', gap: 20 }}>
-      <div className="card">
-        <h2 style={{ marginTop: 0 }}>
-          OPTN Hedge Architecture, Audits &amp; Whitepaper
-        </h2>
-        <p style={{ color: 'var(--text-muted)', lineHeight: 1.6 }}>
-          OPTN Hedge is an MIT-licensed, non-custodial P2P trading platform
-          built by <strong>OPTN Labs</strong> on top of{' '}
-          <strong>AnyHedge v0.12</strong> CashScript covenants and the{' '}
-          <strong>PriceOracle</strong> specification. OPTN Hedge takes zero
-          counterparty balance-sheet liability: peers match directly on the
-          orderbook and lock BCH on-chain.
-        </p>
+    <details className="card fold">
+      <summary>
+        <strong>{name}</strong>
+        <span className="muted">{hint}</span>
+      </summary>
+      <div className="fold-body">{children}</div>
+    </details>
+  );
+}
 
-        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
-          <a
-            className="btn btn-primary"
-            href={fileOfPage('docs/archive/AnyHedge_Whitepaper.pdf')}
-            target="_blank"
-            rel="noreferrer"
-          >
-            Download AnyHedge Whitepaper (PDF)
+function Facts({ facts }: { facts: string[][] }) {
+  return (
+    <dl className="facts">
+      {facts.map(([question, answer]) => (
+        <div key={question}>
+          <dt>{question}</dt>
+          <dd>{answer}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+const newPage = { target: '_blank', rel: 'noreferrer' } as const;
+const shortKey = (key: string): string => `${key.slice(0, 8)}…${key.slice(-6)}`;
+
+export function DocsPage({ oracles, oracleStatus }: DocsPageProps) {
+  const relay = oracleStatus?.activeSource === 'fallback' ? 'the second relay' : 'the first relay';
+  return (
+    <div className="docs">
+      <div className="docs-top">
+        <div>
+          <h2>Docs &amp; Audit</h2>
+          <p className="muted">Nobody holds your coins but the contract. All code is open.</p>
+        </div>
+        <div className="docs-links">
+          <a className="btn btn-sm" href={fileOfPage('docs/archive/AnyHedge_Whitepaper.pdf')} {...newPage}>
+            <FileText size={15} /> Whitepaper
           </a>
           <a
-            className="btn"
+            className="btn btn-sm"
             href={fileOfPage('docs/archive/AnyHedge_Numerical_Analysis_Audit.pdf')}
-            target="_blank"
-            rel="noreferrer"
+            {...newPage}
           >
-            Download Numerical Analysis Audit (PDF)
+            <FileText size={15} /> Numerical audit
+          </a>
+          <a className="btn btn-sm" href={SOURCE} {...newPage}>
+            <Github size={15} /> Source code
           </a>
         </div>
       </div>
 
-      <div className="card">
-        <h3 style={{ marginTop: 0 }}>Two contracts: with an oracle, and without one</h3>
-        <p style={{ color: 'var(--text-muted)', lineHeight: 1.6 }}>
-          A dollar payout needs somebody to say what BCH is worth. The hedge contract trusts an outside oracle
-          for that. The option contract avoids the question: the two sides swap the coins themselves. The order
-          book only brings traders together. It never decides a payout and never starts a liquidation. The{' '}
-          <a href="#market">Market</a> page shows what its offers say BCH costs on a later day, and that is all these
-          prices are for.
-        </p>
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th />
-                <th>1. Hedge contract</th>
-                <th>2. Option contract</th>
-              </tr>
-            </thead>
-            <tbody>
-              {CONTRACTS.map(([question, hedge, option]) => (
-                <tr key={question}>
-                  <td>
-                    <strong>{question}</strong>
-                  </td>
-                  <td>{hedge}</td>
-                  <td>{option}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+      <div className="docs-pair">
+        {CONTRACTS.map(({ name, oracle, status, link, facts }) => (
+          <section className="card" key={name}>
+            <div className="docs-head">
+              <h3>{name}</h3>
+              <span className="tag tag-green">{oracle}</span>
+            </div>
+            <Facts facts={facts} />
+            <div className="docs-head">
+              <a className="btn btn-sm btn-primary" href={link}>
+                Try it
+              </a>
+              <span className="muted">{status}</span>
+            </div>
+          </section>
+        ))}
       </div>
 
-      <div className="card">
-        <h3 style={{ marginTop: 0 }}>Two ways to open a hedge contract</h3>
-        <ul style={{ margin: 0, paddingLeft: 20, lineHeight: 1.6 }}>
-          <li>
-            <strong>Batch auction:</strong> placing an order costs nothing. After a match both traders
-            sign one funding transaction.
-          </li>
-          <li>
-            <strong>On-chain offers:</strong> you lock coins once with the terms you accept, and anyone
-            can fill them. No second signature. Cancel at any time; an expired offer is sent back to you.
-          </li>
-        </ul>
+      <div className="grid-3">
+        {RISKS.map(({ icon: Icon, name, text }) => (
+          <div className="card-subtle risk" key={name}>
+            <Icon size={18} />
+            <div>
+              <strong>{name}</strong>
+              <p className="muted">{text}</p>
+            </div>
+          </div>
+        ))}
       </div>
 
-      <div className="card">
-        <h3 style={{ marginTop: 0 }}>Know the risks</h3>
-        <ul style={{ margin: 0, paddingLeft: 20, lineHeight: 1.6 }}>
-          <li>Leveraged positions can lose all of their collateral when a liquidation price is reached.</li>
-          <li>
-            Hedge contracts settle on the price signed by the oracle shown below. OPTN does not run that
-            oracle and cannot correct or refund a wrong price.
-          </li>
-          <li>
-            An on-chain offer is a limit order. It can be filled at any oracle price signed inside its time
-            window and price range, so keep both narrow.
-          </li>
-          <li>
-            The on-chain offer contract and the option contract are new and have not had an outside audit. Start small.
-          </li>
-          <li>
-            An option that nobody has settled 12 hours after its end goes back to its writer. If a lot is at stake, use
-            your right yourself before the end instead of waiting for a bot.
-          </li>
-          <li>
-            Nobody can reverse a transaction. Save the contract file from the Contracts page: with it, the
-            open-source settle tool pays out the contract even when this site is gone.
-          </li>
-        </ul>
-      </div>
+      <Fold name="How to open a hedge" hint="Three ways">
+        <Facts
+          facts={[
+            ['Auction', 'An order costs nothing. After a match both sides sign once.'],
+            ['On-chain offer', 'You lock your coins once. Anybody can fill the offer, and you can take it back.'],
+            ['Orderbook', 'You choose all terms. Somebody takes them, and the two of you fund the contract.'],
+          ]}
+        />
+      </Fold>
 
-      <div className="card">
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: 12,
-            flexWrap: 'wrap',
-            marginBottom: 10,
-          }}
-        >
-          <h3 style={{ margin: 0 }}>Active Price Oracles</h3>
-          {oracleStatus && (
-            <span className="tag tag-green mono">
-              Prices read from:{' '}
-              {oracleStatus.activeSource === 'primary'
-                ? 'first relay'
-                : oracleStatus.activeSource === 'fallback'
-                  ? 'fallback relay'
-                  : 'connecting'}
-            </span>
-          )}
-        </div>
+      <Fold name="What happens at the end" hint="Nothing for you to do">
+        <Facts
+          facts={[
+            ['Hedge', 'Anybody can send the signed price to the contract, and it pays both sides. This site does that.'],
+            ['Option', 'Anybody can do the swap for the holder within 12 hours, for a share that starts at nothing. Our bot does that.'],
+            ['Early', 'Both sides of a hedge can agree to end it at any time.'],
+          ]}
+        />
+      </Fold>
+
+      <Fold name="When something goes wrong" hint="And what to do then">
+        <Facts
+          facts={[
+            ['The oracle is silent', 'A hedge waits until both sides close it early. An option does not need the oracle.'],
+            ['Our bot is away', 'Use your option yourself before its end. After 12 hours the coins go back to the writer.'],
+            ['This site is gone', 'Save the contract file on the Contracts page. The open tool pays the contract out with it.'],
+            ['The price moves', 'An on-chain offer can be filled at any signed price in its range, so keep range and time short.'],
+          ]}
+        />
+      </Fold>
+
+      <Fold name="Price oracles" hint={oracleStatus ? `${oracles.length}, read from ${relay}` : `${oracles.length}`}>
         <div className="table-wrap">
           <table>
             <thead>
               <tr>
                 <th>Pair</th>
-                <th>Scaling</th>
-                <th>Live Price</th>
-                <th>Oracle Public Key</th>
-                <th>Nominal Range</th>
+                <th>Price now</th>
+                <th>Size of a contract</th>
+                <th>Public key</th>
               </tr>
             </thead>
             <tbody>
               {oracles.map((o) => (
                 <tr key={o.publicKey}>
                   <td>
-                    <strong>{o.pairLabel}</strong> ({o.unitName})
+                    <strong>{o.pairLabel}</strong> <span className="muted">{o.unitName}</span>
                   </td>
-                  <td className="mono">{o.attestationScaling}</td>
+                  <td className="mono">{o.latestTick?.humanPrice.toLocaleString() ?? 'none yet'}</td>
                   <td className="mono">
-                    {o.latestTick ? o.latestTick.humanPrice : '—'}
+                    {(o.minimumNominalUnits / o.attestationScaling).toLocaleString()} to{' '}
+                    {(o.maximumNominalUnits / o.attestationScaling).toLocaleString()} {o.unitCode}
                   </td>
-                  <td className="mono" style={{ fontSize: '0.78rem' }}>
-                    {o.publicKey}
-                  </td>
-                  <td className="mono">
-                    {o.minimumNominalUnits.toLocaleString()} –{' '}
-                    {o.maximumNominalUnits.toLocaleString()}
+                  <td className="mono" title={o.publicKey}>
+                    {shortKey(o.publicKey)}
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
-      </div>
+      </Fold>
     </div>
   );
 }

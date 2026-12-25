@@ -1,6 +1,8 @@
 import { Wallet, ShieldCheck } from 'lucide-react';
 import type { OracleRelayStatusDto } from '../types';
 import type { OracleWithTick } from '../api';
+import type { Network } from '../core/core';
+import { NETWORK_NAMES, addressOn } from '../network';
 import { fileOfPage } from '../server';
 import type { PageTab } from '../tabs';
 
@@ -13,6 +15,10 @@ export interface UserIdentity {
 }
 
 interface NavbarProps {
+  /** `null` before the server has said on which one it is. */
+  network: Network | null;
+  /** The chosen network has no server, so there are no pages to go to and no wallet to connect. */
+  isClosed: boolean;
   activeTab: PageTab;
   hasOptions: boolean;
   onNavigate: (tab: PageTab) => void;
@@ -22,7 +28,27 @@ interface NavbarProps {
   onOpenWallet: () => void;
 }
 
+/** The menu for the network. Another choice loads the page anew. */
+function NetworkMenu({ network }: { network: Network }) {
+  return (
+    <select
+      className={`select network-menu ${network}`}
+      aria-label="Network"
+      value={network}
+      onChange={({ target }) => window.location.assign(addressOn(target.value as Network, window.location))}
+    >
+      {Object.entries(NETWORK_NAMES).map(([id, name]) => (
+        <option key={id} value={id}>
+          {name}
+        </option>
+      ))}
+    </select>
+  );
+}
+
 export function Navbar({
+  network,
+  isClosed,
   activeTab,
   hasOptions,
   onNavigate,
@@ -40,7 +66,7 @@ export function Navbar({
         ? 'Oracle price, from the fallback relay'
         : 'Oracle price';
 
-  const tabs: Array<{ id: PageTab; label: string }> = [
+  const tabs: Array<{ id: PageTab; label: string }> = isClosed ? [] : [
     { id: 'home', label: 'Home' },
     { id: 'market', label: 'Market' },
     { id: 'trade', label: 'Trade' },
@@ -83,7 +109,8 @@ export function Navbar({
         </nav>
 
         <div className="nav-right">
-          <span className="pill mono" title={sourceLabel}>
+          {network && <NetworkMenu network={network} />}
+          <span className="pill mono" title={sourceLabel} hidden={isClosed}>
             {usdPrice !== undefined && <span className="dot-live" />}
             {usdPrice !== undefined ? `BCH $${usdPrice.toFixed(2)}` : 'No price yet'}
           </span>
@@ -91,6 +118,7 @@ export function Navbar({
           <button
             type="button"
             className="btn btn-sm"
+            hidden={isClosed}
             onClick={onOpenWallet}
           >
             {identity ? (

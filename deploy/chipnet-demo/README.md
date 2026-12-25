@@ -10,7 +10,7 @@ A public test deployment on BCH chipnet (test coins, no real value): the server,
    MM_WALLET_FILE=/abs/path/mm-wallet.json   # bot key: bare WIF or JSON with "wif"; mode 600
    ```
 
-2. Fund the bot's address (`optn-mm address`) with about 16 chipnet coins of 0.15 tBCH each. It needs one for each of its twelve quotes and a few more to replace those that are filled. Add a larger one of about 1.5 tBCH for the options: those on offer and those sold lock up to 1 tBCH (`MM_OPTION_MAX_SATS`), and the bot pays up to 0.3 tBCH a day for those of others that have ended (`MM_SETTLE_DAILY_SATS`). It fetches test dollars itself. With `MM_OPTION_DAYS=` in `.env` it writes no options, and takes back those on offer.
+2. Send the bot's address (`optn-mm address`) some chipnet coins, in one payment or in many: it splits and merges them itself. With the settings of `compose.yml` it needs about 1.5 tBCH for its quotes and its offers on the chain, 1 tBCH for the options (`MM_OPTION_MAX_SATS`), 0.3 tBCH a day for those of others that have ended (`MM_SETTLE_DAILY_SATS`), and 0.5 tBCH for each visitor who asks for test coins (`MM_TEST_COINS_SATS`, up to 20 tBCH a day). `update.sh` sets more: five lots in each of the sixteen series, in the auction and on the chain, which takes about 20 tBCH. It fetches test dollars itself. An empty `MM_OPTION_DAYS=`, `MM_ONCHAIN_SERIES=` or `MM_DIRECT_HOURS=` in `.env` switches that part off, and the bot takes back what it has on offer there.
 3. `docker compose -f deploy/chipnet-demo/compose.yml up -d --build`
 4. Publish it over HTTPS, for example with Tailscale Funnel (anyone can open the link; no Tailscale account needed to visit):
 
@@ -19,7 +19,7 @@ A public test deployment on BCH chipnet (test coins, no real value): the server,
    tailscale funnel --https=8443 off     # take it down
    ```
 
-Testers need a chipnet wallet that supports WizardConnect (Paytaca or Selene in chipnet mode) and some chipnet coins.
+Testers need a chipnet wallet that supports WizardConnect (Paytaca or Selene in chipnet mode). The page gives them coins.
 
 ## The page on another host
 

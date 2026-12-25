@@ -124,6 +124,7 @@ services:
       OPTN_API_URL: http://server:8080
       MM_NETWORK: chipnet
       MM_WIF_FILE: /run/secrets/mm_wallet
+      # An empty value stands for the default of the bot, here and below.
       # Every end date of the Market page, and two series with leverage.
       MM_SERIES: "${MM_SERIES:-USD-HEDGE-1D,USD-HEDGE-7D,USD-HEDGE-30D,USD-HEDGE-90D,USD-LONG_2X-1D,USD-SHORT_2X-1D}"
       MM_LOTS: "${MM_LOTS:-1}"
@@ -131,7 +132,6 @@ services:
       # Test dollars are free, so this is what strangers can take from the bot in a day.
       MM_SETTLE_DAILY_SATS: "${MM_SETTLE_DAILY_SATS:-30000000}"
       # How many days the options on offer run at least. If this is empty, the bot takes its offers back.
-      # Below, an empty value stands for the default of the bot.
       MM_OPTION_DAYS: "${MM_OPTION_DAYS-1,7,30}"
       MM_OPTION_SATS: "${MM_OPTION_SATS:-}"
       MM_OPTION_LOTS: "${MM_OPTION_LOTS:-}"
@@ -139,6 +139,18 @@ services:
       MM_OPTION_VOLATILITY: "${MM_OPTION_VOLATILITY:-}"
       MM_OPTION_MARGIN_BPS: "${MM_OPTION_MARGIN_BPS:-}"
       MM_OPTION_MAX_SATS: "${MM_OPTION_MAX_SATS:-}"
+      # The same for its offers on the chain, and for those with free terms. Some of these end within two hours.
+      MM_ONCHAIN_SERIES: "${MM_ONCHAIN_SERIES-USD-HEDGE-1D,USD-HEDGE-7D,USD-LONG_2X-1D}"
+      MM_ONCHAIN_LOTS: "${MM_ONCHAIN_LOTS:-}"
+      MM_DIRECT_HOURS: "${MM_DIRECT_HOURS-2,24,168}"
+      MM_DIRECT_BCH: "${MM_DIRECT_BCH:-0.05}"
+      MM_DIRECT_PREMIUM_BPS: "${MM_DIRECT_PREMIUM_BPS:-0}"
+      MM_DIRECT_MAX_SATS: "${MM_DIRECT_MAX_SATS:-30000000}"
+      MM_EARLY_CLOSE_BPS: "${MM_EARLY_CLOSE_BPS:-50}"
+      MM_SPARE_COINS: "${MM_SPARE_COINS:-}"
+      # Test coins for each address that asks for some, and for all together in a day. 0 gives none.
+      MM_TEST_COINS_SATS: "${MM_TEST_COINS_SATS:-50000000}"
+      MM_TEST_COINS_DAILY_SATS: "${MM_TEST_COINS_DAILY_SATS:-2000000000}"
     secrets:
       - mm_wallet
     networks:

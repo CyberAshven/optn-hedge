@@ -51,6 +51,14 @@ export interface OptionRecord {
   createdAtMs: number;
 }
 
+/** Coins of the test network for an address that asked for some. */
+export interface TestCoinGift {
+  address: string;
+  /** Missing while they are on their way. */
+  txid?: string;
+  satoshis: string | null;
+}
+
 /** Nobody answered. The page says so at the top, for all of its parts. */
 export class ServerAway extends Error {
   constructor() {
@@ -168,9 +176,12 @@ export const api = {
       method: 'DELETE',
       body: JSON.stringify({ signature }),
     }),
-  /** The coins on these addresses: plain BCH, and with `tokens` also those that carry fungible tokens. */
+  /**
+   * The coins on these addresses: plain BCH, and with `tokens` also those that carry fungible tokens. An open order or
+   * a contract waits for those that are `inUse`.
+   */
   chainUtxos: (addresses: string[], tokens = false) =>
-    jsonFetch<{ utxos: Array<Holding & { address: string; height: number }> }>('/api/v1/chain/utxos', {
+    jsonFetch<{ utxos: Array<Holding & { address: string; height: number; inUse?: boolean }> }>('/api/v1/chain/utxos', {
       method: 'POST',
       body: JSON.stringify({ addresses, tokens }),
     }),
@@ -191,6 +202,9 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ signedTransactionHex }),
     }),
+  /** Asks for test coins once, and after that how it stands with them. */
+  askForTestCoins: (address: string) =>
+    jsonFetch<{ gift: TestCoinGift }>('/api/v1/test-coins', { method: 'POST', body: JSON.stringify({ address }) }),
   submitFundingInputs: (contractAddress: string, body: SubmitFundingInputsRequest) =>
     jsonFetch<{ contract: MatchedContract }>(
       `/api/v1/contracts/${encodeURIComponent(contractAddress)}/funding/inputs`,

@@ -261,8 +261,6 @@ async fn without_the_chain_the_routes_that_need_it_say_so() {
     );
 }
 
-/// From the offer to the payout, with the requests a page makes. No answer
-/// may show where the settlement fee goes.
 /// Whoever offers options has to know when the chain may have them all the same.
 #[tokio::test]
 async fn an_error_about_new_options_says_when_nothing_is_certain() {
@@ -284,6 +282,8 @@ async fn an_error_about_new_options_says_when_nothing_is_certain() {
     assert_eq!(world.chain.ledger().sent.len(), 1);
 }
 
+/// From the offer to the payout, with the requests a page makes. No answer
+/// may show where the settlement fee goes.
 #[tokio::test]
 async fn a_contract_from_offer_to_payout() {
     let (world, api) = world(&[]).await;
@@ -680,6 +680,11 @@ fn bot_config() -> BotConfig {
         settle_margin_bps: None,
         settle_daily_satoshis: 0,
         shelf: None,
+        board: None,
+        desk: None,
+        early_close_bps: None,
+        spare_coins: 0,
+        gifts: None,
         network: Network::Chipnet,
     }
 }
@@ -1826,3 +1831,6 @@ async fn a_message_that_is_too_large_ends_the_connection() {
     let ended = timeout(Duration::from_secs(5), page.0.read_to_end(&mut rest)).await;
     assert!(ended.is_ok());
 }
+
+#[path = "bot_tests.rs"]
+mod bot;

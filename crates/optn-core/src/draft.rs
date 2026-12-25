@@ -237,6 +237,25 @@ impl Draft {
         inputs.iter().any(|input| input.outpoint() == outpoint)
     }
 
+    /// Spends `coins` and pays these amounts to these scripts. Coins of `wallet`
+    /// make up what is missing, and what is left over goes to `change`.
+    pub fn payment(
+        coins: &[WalletCoin],
+        outputs: &[(i64, Vec<u8>)],
+        wallet: &[WalletCoin],
+        change: &[u8],
+    ) -> Result<Draft> {
+        let mut draft = Draft::new(0);
+        for coin in coins {
+            draft.spend_wallet_coin(coin)?;
+        }
+        for &(satoshis, ref script) in outputs {
+            let token = None;
+            draft.pay(&Assets { satoshis, token }, script)?;
+        }
+        draft.complete(wallet, change)
+    }
+
     /// The transaction with every signature that is asked for, all by one key.
     pub fn sign(self, key: &Key) -> Result<Transaction> {
         let sources = self.unsigned.sources;
@@ -268,5 +287,53 @@ impl Draft {
     /// The request for a wallet to sign its inputs.
     pub fn request(&self, prompt: &str) -> Result<String> {
         sign_request(&self.unsigned, self.call.as_ref(), prompt)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wallet(key: &Key, satoshis: &[i64]) -> Vec<WalletCoin> {
+        let coins = (0..).zip(satoshis).map(|(vout, &satoshis)| WalletCoin {
+            public_key: key.public_key_hex(),
+            coin: Holding {
+                txid: "ab".repeat(32),
+                vout,
+                assets: Assets {
+                    satoshis,
+                    token: None,
+                },
+            },
+        });
+        coins.collect()
+    }
+
+    #[test]
+    fn a_payment_spends_what_it_is_told_to_and_returns_the_rest() {
+        let key = Key::from_secret(&[7; 32]).unwrap();
+        let own = key.p2pkh_locking_bytecode();
+        let to = vec![0x51];
+        let coins = wallet(&key, &[30_000, 50_000, 40_000]);
+        let outputs = [(20_000, to.clone()), (15_000, to.clone())];
+
+        // Named coins are all spent, and nothing else is.
+        let split = Draft::payment(&coins[..2], &outputs, &[], &own).unwrap();
+        let signed = split.sign(&key).unwrap();
+        let spent: Vec<_> = signed.inputs.iter().map(|input| input.prev_vout).collect();
+        assert_eq!(spent, [0, 1]);
+        let paid: Vec<_> = signed.outputs.iter().map(TxOutput::sats).collect();
+        let fee = 80_000 - paid.iter().sum::<i128>();
+        assert_eq!(paid[..2], [20_000, 15_000]);
+        assert_eq!(signed.outputs[2].locking_field, own);
+        // One satoshi for each byte. Signatures can be a little shorter than the most they can be.
+        let size = signed.encode().len() as i128;
+        assert!((size..size + 8).contains(&fee), "{fee} for {size} bytes");
+
+        // Without names the largest coins pay.
+        let sent = Draft::payment(&[], &outputs, &coins, &own).unwrap();
+        let inputs = sent.unsigned.transaction.inputs.iter();
+        assert_eq!(inputs.map(|input| input.prev_vout).collect::<Vec<_>>(), [1]);
+        assert!(Draft::payment(&coins[..1], &outputs, &[], &own).is_err());
     }
 }

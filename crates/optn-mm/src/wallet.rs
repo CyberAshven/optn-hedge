@@ -17,14 +17,14 @@ impl Bot {
         Ok(free.map(|coin| self.wallet_coin(coin)).collect())
     }
 
-    fn wallet_coin(&self, coin: Holding) -> WalletCoin {
+    pub(crate) fn wallet_coin(&self, coin: Holding) -> WalletCoin {
         WalletCoin {
             public_key: self.key.public_key_hex(),
             coin,
         }
     }
 
-    fn holdings(&self, address: &str) -> Result<Vec<Holding>, String> {
+    pub(crate) fn holdings(&self, address: &str) -> Result<Vec<Holding>, String> {
         let request = json!({ "addresses": [address], "tokens": true });
         let value = self.call("POST", "/api/v1/chain/utxos", Some(request))?;
         read(&value["utxos"], "coins")

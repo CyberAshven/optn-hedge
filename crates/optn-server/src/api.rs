@@ -30,6 +30,7 @@ use axum::{Extension, Json, Router};
 use optn_core::offer_series::{OnchainOfferStatus, PrepareOfferRequest, TakeOfferRequest};
 use optn_core::oracle::Oracle;
 use optn_core::series::parse_series_id;
+use optn_core::tx::Transaction;
 use optn_core::types::{ContractStatus, MutualCloseKind, PriceTick, Side};
 use optn_core::{bail, Error, ANYHEDGE_DUST};
 use serde::de::DeserializeOwned;
@@ -133,6 +134,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/contracts/{address}/mutual-close", post(mutual_close))
         .route("/chain/utxos", post(utxos))
         .route("/chain/tip", get(tip))
+        .route("/chain/transactions", post(send_transaction))
         .route("/market", get(market))
         .route("/series", get(series))
         .route("/series/{id}/required-funds", get(funds_required))
@@ -149,6 +151,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/options/{id}", get(option))
         .route("/options/submit", post(submit_option_spends))
         .route("/test-dollars", post(claim_test_dollars))
+        .route("/test-coins", get(test_coins).post(ask_for_test_coins))
+        .route("/test-coins/pay", post(give_test_coins))
         .route_layer(from_fn_with_state(app.clone(), needs_chain));
     let api = Router::new()
         .route("/health", get(health))
@@ -500,6 +504,13 @@ async fn tip(State(app): Server) -> Reply {
     ok(json!({"height": tip.height, "medianTimePast": tip.median_time_past}))
 }
 
+/// Passes a signed transaction on to the network, whatever it does.
+async fn send_transaction(State(app): Server, Body(request): Body<SubmitSpend>) -> Reply {
+    let transaction = Transaction::decode_hex(request.signed_transaction_hex.trim())?;
+    let txid = app.chain()?.broadcast(&transaction).await?;
+    ok(json!({"txid": txid}))
+}
+
 /// Coins of a wallet that can pay for something here: those without a token, unless the caller asks for more.
 async fn utxos(State(app): Server, Body(request): Body<UtxosRequest>) -> Reply {
     let addresses = &request.addresses;
@@ -513,6 +524,7 @@ async fn utxos(State(app): Server, Body(request): Body<UtxosRequest>) -> Reply {
         .collect();
     let (scripts, chain) = (scripts?, app.chain()?);
     let lists = all(scripts.iter().map(|script| chain.utxos(script))).await;
+    let in_use = app.coins_in_use();
     let mut coins = Vec::new();
     for (address, list) in addresses.iter().zip(lists) {
         let list = list.map_err(|error| Refusal(StatusCode::BAD_GATEWAY, error.into()))?;
@@ -524,6 +536,7 @@ async fn utxos(State(app): Server, Body(request): Body<UtxosRequest>) -> Reply {
                 "vout": coin.vout,
                 "satoshis": coin.satoshis.to_string(),
                 "height": coin.height,
+                "inUse": in_use.contains(&coin.outpoint()),
             });
             if let Some(token) = coin.token {
                 listed["token"] = json!(token);
@@ -743,6 +756,30 @@ async fn claim_test_dollars(State(app): Server, Body(request): Body<SubmitSpend>
     let txid = app
         .claim_test_dollars(&request.signed_transaction_hex)
         .await?;
+    ok(json!({"txid": txid}))
+}
+
+// -- coins of the test network ------------------------------------------------
+
+async fn test_coins(State(app): Server) -> Reply {
+    ok(json!({"waiting": app.waiting_for_test_coins()?}))
+}
+
+#[derive(Deserialize)]
+struct AskForTestCoins {
+    address: String,
+}
+
+async fn ask_for_test_coins(
+    State(app): Server,
+    Extension(Client(client)): Extension<Client>,
+    Body(request): Body<AskForTestCoins>,
+) -> Reply {
+    ok(json!({"gift": app.ask_for_test_coins(&request.address, client)?}))
+}
+
+async fn give_test_coins(State(app): Server, Body(request): Body<SubmitSpend>) -> Reply {
+    let txid = app.give_test_coins(&request.signed_transaction_hex).await?;
     ok(json!({"txid": txid}))
 }
 

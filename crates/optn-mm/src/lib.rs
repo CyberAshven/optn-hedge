@@ -4,9 +4,12 @@
 //! series, priced `mid ± half_spread` basis points, each backed by one of its
 //! own coins. When an order is matched it commits that coin to the contract's
 //! funding and signs its inputs, so its fills fund without a human. It also
-//! takes on-chain offers that are at least as good as its own quotes, pays out
-//! options that have ended (see [`keeper`]) and keeps new ones on offer (see
-//! [`writer`]). It holds no one else's funds: it is just another trader with a key.
+//! takes on-chain offers that are at least as good as its own quotes and puts up
+//! some itself (see [`onchain`]), deals on free terms (see [`direct`]), agrees to
+//! end a contract early (see [`closing`]), pays out options that have ended (see
+//! [`keeper`]) and keeps new ones on offer (see [`writer`]). On the test network it
+//! gives coins to newcomers (see [`coins`]).
+//! It holds no one else's funds: it is just another trader with a key.
 //!
 //! The server only prepares transactions. The bot signs one when the checks of
 //! [`optn_core::checks`] say it is what the bot itself ordered.
@@ -17,17 +20,22 @@
 //! short at `mid - h` and the long at `mid + h` therefore earns `h` from any
 //! taker who crosses either quote.
 
+pub mod closing;
+pub mod coins;
+pub mod direct;
 pub mod http;
 pub mod keeper;
+pub mod onchain;
 mod wallet;
 pub mod writer;
 
 use optn_core::address::{p2pkh_address, Network};
 use optn_core::checks::{
-    check_matched_contract, check_prepared_funding, check_prepared_take, take_cost_limit, OwnCoins,
-    OwnOrder, TakeCheck,
+    check_matched_contract, check_prepared_take, take_cost_limit, AgreedContract, OwnOrder,
+    TakeCheck,
 };
 use optn_core::crypto::{hash160, Key};
+use optn_core::direct::DirectTerms;
 use optn_core::offer::{sign_coins, Coin};
 use optn_core::offer_series::{OnchainOffer, OnchainOfferStatus, PreparedOfferSpend};
 use optn_core::oracle::{check_signed_price, public_oracles, Oracle, PriceMessage, SignedPrice};
@@ -169,15 +177,6 @@ pub fn lots_to_take(
         .then_some(lots)
 }
 
-/// The oracle behind a series. The label comes from the server, the key does not.
-fn oracle_of(series_id: &str) -> Result<Oracle, String> {
-    parse_series_id(series_id)?;
-    public_oracles()
-        .into_iter()
-        .find(|oracle| series_id.starts_with(&format!("{}-", oracle.unit_code)))
-        .ok_or_else(|| format!("no oracle known for {series_id}"))
-}
-
 pub struct Config {
     pub series: Vec<String>,
     pub lots: u32,
@@ -193,6 +192,16 @@ pub struct Config {
     pub settle_daily_satoshis: i64,
     /// The options to keep on offer. `None` writes none.
     pub shelf: Option<writer::Shelf>,
+    /// The offers to keep on the chain.
+    pub board: Option<onchain::Board>,
+    /// The offers with free terms to make and to take.
+    pub desk: Option<direct::Desk>,
+    /// What the bot gives away at most to end a contract early, as a part of what it is worth. `None` ends none.
+    pub early_close_bps: Option<u32>,
+    /// Coins of the size of a quote to have besides those in use. 0 leaves all coins as they are.
+    pub spare_coins: usize,
+    /// Test coins to give away.
+    pub gifts: Option<coins::Gifts>,
     pub network: Network,
 }
 
@@ -201,6 +210,8 @@ pub struct Bot {
     pub key: Key,
     pub config: Config,
     pub address: String,
+    /// Whose prices the bot goes by. These come with the program and not from the server.
+    pub oracles: Vec<Oracle>,
     order_counter: u64,
     /// The strikes it paid in BCH: when, and how many satoshis.
     paid_strikes: Vec<(i64, i64)>,
@@ -211,10 +222,13 @@ pub struct Bot {
     last_price: Option<PriceMessage>,
     /// When it first looked at the options on offer.
     first_look: Option<i64>,
+    /// The terms of offers of others that it took, by the id of the offer.
+    taken: HashMap<String, DirectTerms>,
+    /// The test coins it gave away: when, and how many satoshis.
+    given: Vec<(i64, i64)>,
 }
 
-/// Options that the bot could not settle or take back, and until when it leaves
-/// them alone.
+/// What the bot could not do, or did not want to, and until when it leaves that alone.
 #[derive(Default)]
 struct Resting(HashMap<String, i64>);
 
@@ -276,13 +290,27 @@ impl Bot {
             key,
             config,
             address,
+            oracles: public_oracles(),
             order_counter: 0,
             paid_strikes: Vec::new(),
             resting: Resting::default(),
             written: Vec::new(),
             last_price: None,
             first_look: None,
+            taken: HashMap::new(),
+            given: Vec::new(),
         }
+    }
+
+    fn oracle_in(&self, unit_code: &str) -> Result<&Oracle, String> {
+        let mut oracles = self.oracles.iter();
+        let oracle = oracles.find(|oracle| oracle.unit_code == unit_code);
+        oracle.ok_or_else(|| format!("no oracle known for {unit_code}"))
+    }
+
+    /// The oracle behind a series. The label comes from the server, the key does not.
+    fn oracle_of(&self, series_id: &str) -> Result<&Oracle, String> {
+        self.oracle_in(parse_series_id(series_id)?.oracle())
     }
 
     fn call(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, Failure> {
@@ -332,12 +360,16 @@ impl Bot {
         let mut log = Vec::new();
         for contract in self.contracts()? {
             let result = match funding_action(&contract, &me) {
-                FundingAction::Nothing => continue,
+                FundingAction::Nothing => match self.fund_direct(&contract, now_seconds) {
+                    Ok(None) => continue,
+                    Ok(Some(done)) => Ok(done),
+                    Err(e) => Err(e),
+                },
                 FundingAction::SubmitInputs { side, order_id } => {
                     self.commit_inputs(&contract, side, order_id, now_seconds)
                 }
                 FundingAction::Sign { side, order_id } => {
-                    self.sign_funding(&contract, side, order_id, now_seconds)
+                    self.sign_order(&contract, side, order_id, now_seconds)
                 }
             };
             let address = &contract.contract_address;
@@ -363,25 +395,40 @@ impl Bot {
     ) -> Result<String, String> {
         let order = self.order(order_id)?;
         let signed = order.signed();
-        let own = OwnOrder::from_signed(&signed, &self.key.public_key_hex())?;
-        let oracle = oracle_of(own.series_id)?;
-        let price = self.current_price(&oracle, now_seconds)?;
-        check_matched_contract(contract, &own, &oracle, price, now_seconds)?;
-        let digest = funding_inputs_signing_digest(
-            &contract.contract_address,
-            side,
-            &order.funding_outpoints,
-            &self.address,
-        );
+        self.agreed_order(contract, &signed, now_seconds)?;
+        self.name_coins(contract, side, &order.funding_outpoints)
+    }
+
+    /// The contract, if it is what the bot's own order asked for.
+    fn agreed_order(
+        &self,
+        contract: &Contract,
+        order: &Order,
+        now_seconds: i64,
+    ) -> Result<AgreedContract, String> {
+        let me = self.key.public_key_hex();
+        let own = OwnOrder::from_signed(order, &me)?;
+        let oracle = self.oracle_of(own.series_id)?;
+        let price = self.current_price(oracle, now_seconds)?;
+        let agreed = check_matched_contract(contract, &own, oracle, price, now_seconds)?;
+        Ok(agreed)
+    }
+
+    /// Tells the server which coins the bot puts into a contract.
+    fn name_coins(
+        &self,
+        contract: &Contract,
+        side: Side,
+        outpoints: &[String],
+    ) -> Result<String, String> {
+        let address = &contract.contract_address;
+        let digest = funding_inputs_signing_digest(address, side, outpoints, &self.address);
         self.call(
             "POST",
-            &format!(
-                "/api/v1/contracts/{}/funding/inputs",
-                contract.contract_address
-            ),
+            &format!("/api/v1/contracts/{address}/funding/inputs"),
             Some(json!({
                 "side": side,
-                "outpoints": order.funding_outpoints,
+                "outpoints": outpoints,
                 "changeAddress": self.address,
                 "signature": hex::encode(self.key.sign_digest_der(&digest)),
             })),
@@ -389,7 +436,7 @@ impl Bot {
         Ok(format!("committed {} inputs to", side.as_str()))
     }
 
-    fn sign_funding(
+    fn sign_order(
         &self,
         contract: &Contract,
         side: Side,
@@ -397,14 +444,9 @@ impl Bot {
         now_seconds: i64,
     ) -> Result<String, String> {
         let session = contract.funding_session.as_ref().ok_or("no session")?;
-        let unsigned = session
-            .unsigned_transaction_hex
-            .as_deref()
-            .ok_or("session has no unsigned transaction")?;
         let committed = session.side(side).ok_or("the bot committed no coins")?;
         let order = self.order(order_id)?;
-        let signed_order = order.signed();
-        let own = OwnOrder::from_signed(&signed_order, &self.key.public_key_hex())?;
+        let agreed = self.agreed_order(contract, &order.signed(), now_seconds)?;
         // The order names the coins. Their value may come from the server: a
         // signature for a wrong value is worthless.
         let coins = order
@@ -419,34 +461,7 @@ impl Bot {
                 Ok(self.coin(&input.txid, input.vout, input.satoshis))
             })
             .collect::<Result<Vec<Coin>, String>>()?;
-        let oracle = oracle_of(own.series_id)?;
-        let checked = check_prepared_funding(
-            contract,
-            unsigned,
-            &own,
-            &OwnCoins {
-                coins: &coins,
-                change_address: &self.address,
-            },
-            &oracle,
-            self.current_price(&oracle, now_seconds)?,
-            now_seconds,
-        )?;
-        let mut transaction = checked.transaction;
-        sign_coins(&mut transaction, &coins, &self.key)?;
-        self.call(
-            "POST",
-            &format!(
-                "/api/v1/contracts/{}/funding/signature",
-                contract.contract_address
-            ),
-            Some(json!({ "side": side, "signedTransactionHex": transaction.encode_hex() })),
-        )?;
-        Ok(format!(
-            "signed {} funding ({} sats) for",
-            side.as_str(),
-            checked.pays
-        ))
+        self.sign_funding(contract, side, &agreed, &coins)
     }
 
     fn coin(&self, txid: &str, vout: u32, satoshis: i64) -> Coin {
@@ -596,7 +611,7 @@ impl Bot {
             })),
         )?;
         let prepared: PreparedOfferSpend = read(&response["prepared"], "prepared take")?;
-        let oracle = oracle_of(&offer.series_id)?;
+        let oracle = self.oracle_of(&offer.series_id)?;
         let coins = std::slice::from_ref(coin);
         let checked = check_prepared_take(&TakeCheck {
             offer,
@@ -605,8 +620,8 @@ impl Bot {
             lots,
             coins,
             change_address: &self.address,
-            oracle: &oracle,
-            current_price: self.current_price(&oracle, now_seconds)?,
+            oracle,
+            current_price: self.current_price(oracle, now_seconds)?,
             max_fee_bps: self.config.max_fee_bps.into(),
             now_seconds,
         })?;

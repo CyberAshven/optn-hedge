@@ -126,7 +126,8 @@ pub fn classify(method: &str, path: &str) -> Option<RequestClass> {
     }
     if method == "POST" {
         let heavy = match route.strip_prefix("v1/") {
-            Some("chain/utxos" | "simulate" | "test-dollars") => true,
+            Some("chain/utxos" | "chain/transactions" | "simulate") => true,
+            Some("test-dollars" | "test-coins/pay") => true,
             Some("options" | "options/submit") => true,
             Some("onchain-offers" | "onchain-offers/prepare") => true,
             Some(route) => route
@@ -338,7 +339,10 @@ mod tests {
             ("POST", "/api/v1/options/submit", Some(Heavy)),
             ("GET", "/api/v1/chain/tip", Some(Heavy)),
             ("POST", "/api/v1/test-dollars", Some(Heavy)),
+            ("POST", "/api/v1/test-coins", Some(Write)),
+            ("POST", "/api/v1/test-coins/pay", Some(Heavy)),
             ("POST", "/api/v1/chain/utxos", Some(Heavy)),
+            ("POST", "/api/v1/chain/transactions", Some(Heavy)),
             ("POST", "/api/v1/simulate", Some(Heavy)),
             ("POST", "/api/v1/orders", Some(Write)),
             ("DELETE", "/api/v1/orders/x", Some(Write)),
