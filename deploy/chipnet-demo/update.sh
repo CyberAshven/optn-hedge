@@ -6,7 +6,7 @@
 #   deploy/chipnet-demo/update.sh before-my-change
 #
 # Settings: SECOND_SITE (path of that checkout), WEB_PORT (8088) and BOT_WALLET_FILE (key of its bot),
-# BACKUP_DIR (~/optn-hedge-backups), BUILD_JOBS (6).
+# KEEP_DIR (~/optn-hedge-backups, for the copies), BUILD_JOBS (6).
 set -euo pipefail
 
 images=(optn-chipnet-demo-{server,oracle,web,mm})
@@ -45,7 +45,8 @@ health() {
 
 main() {
   tag=${1:?Name a tag for the images that run now}
-  keep=${BACKUP_DIR:-$HOME/optn-hedge-backups}/$tag
+  # Not BACKUP_DIR: the server has a setting of that name, and docker compose would hand this one on to it.
+  keep=${KEEP_DIR:-$HOME/optn-hedge-backups}/$tag
   # What both bots offer: every end date of the Market page, in both contracts.
   export MM_SERIES=USD-HEDGE-1D,USD-HEDGE-7D,USD-HEDGE-30D,USD-HEDGE-90D,USD-LONG_2X-1D,USD-SHORT_2X-1D
   export MM_LOTS=10 MM_OPTION_DAYS=1,7,30
