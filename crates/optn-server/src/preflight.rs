@@ -253,7 +253,7 @@ fn check_way(way: Way, reading: Reading, now_ms: i64, report: &mut Report) {
     let is_fresh = reading.newest.is_some_and(|newest| newest.is_fresh(now_ms));
     let is_well = is_fresh && reading.last_error.is_none();
     let price = reading.newest.map(|newest| {
-        let minutes = (now_ms - newest.at_ms) / 60_000;
+        let minutes = (now_ms - newest.at_ms).max(0) / 60_000;
         format!("{:.2}, {minutes} minutes old", newest.price)
     });
     let detail: Vec<_> = price.into_iter().chain(reading.last_error).collect();

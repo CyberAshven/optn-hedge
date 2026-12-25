@@ -1,6 +1,6 @@
 import { api } from '../api';
 import { loadCore, type Core, type Draft, type OwnedCoin } from '../core/core';
-import { closingPrice, type ClosingPrice } from '../closingPrice';
+import { closingPrice, type ClosingPrice, type ClosingTerms } from '../closingPrice';
 import type { ContractSide, MatchedContract, MutualCloseState, OraclePriceTick } from '../types';
 import type { OwnPart } from './records';
 import { coinsWith, keyOf, nowSeconds, outpointOf, ownFirst, sign, signProof, walletCoins } from './sign';
@@ -94,11 +94,9 @@ export const planClose = (
 ) => core('closeContract', { contract, kind, settlementPrice, side });
 
 /** What an early close of the contract can go by now. */
-export async function readClosingPrice(
-  contract: Pick<MatchedContract, 'oraclePublicKey' | 'unitCode'>,
-): Promise<ClosingPrice> {
-  const [core, { oracles }, { priceGuard }] = await Promise.all([loadCore(), api.getOracles(), api.health()]);
-  return closingPrice(core, contract, oracles, priceGuard, nowSeconds());
+export async function readClosingPrice(terms: ClosingTerms): Promise<ClosingPrice> {
+  const [core, { oracles }, server] = await Promise.all([loadCore(), api.getOracles(), api.health()]);
+  return closingPrice(core, terms, oracles, server, nowSeconds());
 }
 
 /** Proposes to close a contract early, at a price or by returning what both sides put in. */

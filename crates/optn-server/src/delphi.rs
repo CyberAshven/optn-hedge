@@ -18,11 +18,13 @@ const COMMITMENT_BYTES: usize = 26;
 /// failures in the first days.
 pub const MAX_AGE_MS: i64 = 3_600_000;
 
-/// The newest price. One chain server alone cannot make it up: the transaction
-/// has to hold what the server lists, and a second server has to know it.
+/// The newest price. While two chain servers answer, one of them alone cannot
+/// make it up: the transaction has to hold what the server lists, and a second
+/// server has to know it. Anybody can send coins to the script, so the list is
+/// read like the one of a wallet, which may be too long.
 pub async fn read(chain: &Chain) -> Result<Reference> {
-    let coins = chain.utxos(&bytes(LOCKING_BYTECODE)).await?;
-    let priced = coins.iter().filter_map(|coin| {
+    let coins = chain.unspent(&[bytes(LOCKING_BYTECODE)]).await?;
+    let priced = coins.iter().flatten().filter_map(|coin| {
         let commitment = commitment_of(coin)?;
         Some((coin, commitment, price_in(&commitment)?))
     });

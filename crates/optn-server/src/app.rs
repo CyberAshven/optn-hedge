@@ -103,9 +103,8 @@ impl App {
     /// Reads Chainlink's price. The Bitcoin Cash chain has it on mainnet only.
     pub async fn refresh_reference(&self) {
         let is_mainnet = self.config.network == Network::Mainnet;
-        self.guard
-            .refresh(self.chain.as_ref().filter(|_| is_mainnet))
-            .await;
+        let chain = self.chain.as_ref().filter(|_| is_mainnet);
+        self.guard.refresh(chain, self.now_ms()).await;
     }
 
     pub fn now_seconds(&self) -> i64 {

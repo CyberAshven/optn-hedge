@@ -123,12 +123,12 @@ impl PriceGuard {
 
     /// Reads the price on BNB Chain and, if there is one to read it from, on the
     /// Bitcoin Cash chain. Neither waits for the other.
-    pub async fn refresh(&self, chain: Option<&Chain>) {
+    pub async fn refresh(&self, chain: Option<&Chain>, now_ms: i64) {
         if self.rpc_urls.is_empty() {
             return;
         }
         let on_bnb_chain = async {
-            let read = read_feed(&self.http, &self.rpc_urls).await;
+            let read = read_feed(&self.http, &self.rpc_urls, now_ms).await;
             self.keep(Way::BnbChain, read);
         };
         let on_bitcoin_cash = async {
@@ -201,9 +201,10 @@ impl PriceGuard {
     }
 }
 
-/// Asks all nodes at once. What most of them say counts, and of two answers that
-/// are equally common the newer one. The error of a node is told in any case.
-pub async fn read_feed(http: &Http, rpc_urls: &[String]) -> Reading {
+/// Asks all nodes at once. The newest price that two of them say counts, also when
+/// it is an old one: then the feed stands still, whatever a single node says. When
+/// no two agree, the only fresh price counts. The error of a node is told in any case.
+pub async fn read_feed(http: &Http, rpc_urls: &[String], now_ms: i64) -> Reading {
     let request = json!({"jsonrpc": "2.0", "id": 1, "method": "eth_call",
         "params": [{"to": FEED, "data": LATEST_ROUND_DATA}, "latest"]});
     let ask = async |url: &String| {
@@ -219,10 +220,14 @@ pub async fn read_feed(http: &Http, rpc_urls: &[String]) -> Reading {
         }
     }
     let votes = |one: &Reference| said.iter().filter(|other| *other == one).count();
-    let newest = said
-        .iter()
-        .max_by_key(|one| (votes(one), one.at_ms))
-        .copied();
+    let agreed = said.iter().filter(|one| votes(one) > 1);
+    let mut fresh = said.iter().filter(|one| one.is_fresh(now_ms));
+    let only = fresh.next().filter(|_| fresh.next().is_none());
+    let newest = agreed.max_by_key(|one| one.at_ms).or(only);
+    let newest = newest.filter(|one| one.is_fresh(now_ms)).copied();
+    if newest.is_none() && !said.is_empty() {
+        last_error = Some("the nodes agree on no fresh price".into());
+    }
     Reading { newest, last_error }
 }
 
@@ -274,12 +279,11 @@ pub(crate) mod tests {
         format!("0x{}", words.concat())
     }
 
+    type Answers = &'static [(&'static str, i64, i64)];
+
     /// Every node here says something else, or nothing.
-    async fn guard_with(
-        nodes: &[&str],
-        answers: &'static [(&'static str, i64, i64)],
-    ) -> PriceGuard {
-        let http = Http::Fake(Arc::new(move |url, body| {
+    fn nodes_that_say(answers: Answers) -> Http {
+        Http::Fake(Arc::new(move |url, body| {
             assert!(body.unwrap().contains(FEED));
             match answers.iter().find(|(node, _, _)| *node == url) {
                 Some((_, price, updated)) => {
@@ -287,14 +291,17 @@ pub(crate) mod tests {
                 }
                 None => bail!("{url}: no answer"),
             }
-        }));
+        }))
+    }
+
+    async fn guard_with(nodes: &[&str], answers: Answers) -> PriceGuard {
         let nodes = nodes.iter().map(|node| node.to_string()).collect();
-        let guard = PriceGuard::new(http, nodes, 200.0);
-        guard.refresh(None).await;
+        let guard = PriceGuard::new(nodes_that_say(answers), nodes, 200.0);
+        guard.refresh(None, NOW).await;
         guard
     }
 
-    async fn guard(answers: &'static [(&'static str, i64, i64)]) -> PriceGuard {
+    async fn guard(answers: Answers) -> PriceGuard {
         guard_with(&["a", "b"], answers).await
     }
 
@@ -341,42 +348,92 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn what_most_nodes_say_counts() {
+    async fn the_newest_price_that_two_nodes_say_counts() {
         const NEW: i64 = NOW / 1_000;
-        const OLD: i64 = NEW - 600;
+        const EARLIER: i64 = NEW - 600;
+        const LONGEST: i64 = NEW - 17 * 60;
+        const OLD: i64 = LONGEST - 1;
+        const AHEAD: i64 = NEW + 600;
         const HIGH: i64 = 90_000_000_000;
         const PRICE: i64 = 20_000_000_000;
         let nodes = ["a", "b", "c", "d", "e"];
-        for (answers, price, failed) in [
-            (&[("a", PRICE, OLD)][..], 200.0, Some("e")),
-            // One against one: the newer answer, whichever node it comes from.
-            (&[("a", HIGH, OLD), ("b", PRICE, NEW)], 200.0, Some("e")),
-            (&[("a", PRICE, NEW), ("b", HIGH, OLD)], 200.0, Some("e")),
-            // One newer answer does not outweigh two that are the same.
+        let nothing_fresh = Some("the nodes agree on no fresh price");
+        for (answers, price, error) in [
+            // More nodes may still say what was right before.
             (
-                &[("a", HIGH, NEW), ("b", PRICE, OLD), ("e", PRICE, OLD)],
-                200.0,
-                Some("d"),
+                &[
+                    ("a", HIGH, EARLIER),
+                    ("b", PRICE, NEW),
+                    ("c", HIGH, EARLIER),
+                    ("d", PRICE, NEW),
+                    ("e", HIGH, EARLIER),
+                ][..],
+                Some(200.0),
+                None,
             ),
-            // The same price at another time is another answer.
+            // One node alone has something newer. The same price at another time is another answer.
             (
                 &[
                     ("a", HIGH, NEW),
-                    ("b", PRICE, OLD),
-                    ("c", HIGH, OLD),
-                    ("d", HIGH, OLD - 1),
-                    ("e", PRICE, OLD),
+                    ("b", PRICE, EARLIER),
+                    ("c", HIGH, NEW - 1),
+                    ("d", PRICE, EARLIER),
                 ],
-                200.0,
+                Some(200.0),
+                Some("e: no answer"),
+            ),
+            // The only fresh one, beside one that is too old or from the future.
+            (&[("a", PRICE, LONGEST)], Some(200.0), Some("e: no answer")),
+            (
+                &[("a", PRICE, NEW), ("b", HIGH, OLD)],
+                Some(200.0),
+                Some("e: no answer"),
+            ),
+            (
+                &[("a", HIGH, AHEAD + 1), ("b", PRICE, NEW)],
+                Some(200.0),
+                Some("e: no answer"),
+            ),
+            (&[("a", PRICE, OLD)], None, nothing_fresh),
+            (&[("a", PRICE, AHEAD + 1)], None, nothing_fresh),
+            // One against one.
+            (
+                &[("a", PRICE, NEW), ("b", HIGH, LONGEST)],
                 None,
+                nothing_fresh,
+            ),
+            (
+                &[("a", HIGH, AHEAD), ("b", PRICE, NEW)],
+                None,
+                nothing_fresh,
+            ),
+            // The feed stands still, and one node says that it does not.
+            (
+                &[("a", PRICE, OLD), ("b", HIGH, NEW), ("c", PRICE, OLD)],
+                None,
+                nothing_fresh,
             ),
         ] {
             let guard = guard_with(&nodes, answers).await;
-            assert_eq!(guard.reference(NOW).unwrap().price, price, "{answers:?}");
-            let status = guard.status(None, NOW);
-            let error = failed.map(|node| format!("{node}: no answer"));
-            assert_eq!(status.ways[&Way::BnbChain].last_error, error);
+            let reference = guard.reference(NOW).map(|read| read.price);
+            assert_eq!(reference, price, "{answers:?}");
+            let read = &guard.status(None, NOW).ways[&Way::BnbChain];
+            assert_eq!(read.last_error.as_deref(), error, "{answers:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_last_price_stays_while_the_nodes_disagree() {
+        const NEW: i64 = NOW / 1_000;
+        let mut guard = guard(&[("a", 20_000_000_000, NEW), ("b", 20_000_000_000, NEW)]).await;
+        guard.http = nodes_that_say(&[("a", 90_000_000_000, NEW + 60), ("b", 1, NEW + 61)]);
+        guard.refresh(None, NOW + 61_000).await;
+        assert_eq!(guard.reference(NOW + 61_000).unwrap().price, 200.0);
+        let too_late = NOW + Way::BnbChain.max_age_ms() + 1;
+        assert!(guard.check("USD", 200.0, too_late).is_err());
+        guard.http = nodes_that_say(&[("a", 20_100_000_000, NEW + 90)]);
+        guard.refresh(None, too_late).await;
+        assert_eq!(guard.reference(too_late).unwrap().price, 201.0);
     }
 
     #[tokio::test]
@@ -385,7 +442,7 @@ pub(crate) mod tests {
         // Said at the same time, but it counts for longer.
         chain.add(payment_of(vec![coin(20_100, NOW / 1_000)]));
         let guard = guard(&[("a", 20_000_000_000, NOW / 1_000)]).await;
-        guard.refresh(Some(&chain.into())).await;
+        guard.refresh(Some(&chain.into()), NOW).await;
         let read = |now| guard.reference(now).map(|r| (r.price, r.way));
         let on_bnb_chain = Way::BnbChain.max_age_ms();
         assert_eq!(read(NOW), Some((200.0, Way::BnbChain)));
@@ -409,9 +466,9 @@ pub(crate) mod tests {
         let chain = Arc::new(FakeChain::default());
         chain.add(payment_of(vec![coin(20_100, NOW / 1_000)]));
         let guard = guard(&[]).await;
-        guard.refresh(Some(&chain.clone().into())).await;
+        guard.refresh(Some(&chain.clone().into()), NOW).await;
         chain.ledger().offline = true;
-        guard.refresh(Some(&chain.into())).await;
+        guard.refresh(Some(&chain.into()), NOW).await;
         assert_eq!(guard.reference(NOW).unwrap().price, 201.0);
         let status = guard.status(None, NOW);
         let error = status.ways[&Way::BitcoinCash].last_error.as_deref();
@@ -422,7 +479,7 @@ pub(crate) mod tests {
     async fn a_guard_that_is_off_lets_every_price_pass() {
         let guard = PriceGuard::new(Http::new(), Vec::new(), 200.0);
         let chain = Arc::new(FakeChain::default());
-        guard.refresh(Some(&chain.clone().into())).await;
+        guard.refresh(Some(&chain.clone().into()), NOW).await;
         assert_eq!(chain.ledger().asked, 0);
         assert!(guard.check("USD", 1.0, NOW).is_ok());
         assert!(!guard.status(Some(1.0), NOW).enabled);

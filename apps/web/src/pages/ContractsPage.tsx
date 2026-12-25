@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type JSX } from 'react';
 import QRCode from 'qrcode';
 import { api } from '../api';
-import { CHAINLINK_FEED, type ClosingPrice } from '../closingPrice';
+import { CHAINLINK_FEED, checkShownPrice, priceText, type ClosingPrice } from '../closingPrice';
 import { FeeBreakdown } from '../components/FeeBreakdown';
 import type { UserIdentity } from '../components/Navbar';
 import { TxLink } from '../components/TxLink';
@@ -143,28 +143,35 @@ function WalletFunding({
 const satsToBch = (sats: string): string => `${(Number(sats) / 1e8).toFixed(8)} BCH`;
 
 /** What an early close can go by, read again every 30 seconds. */
-function useClosingPrice({ oraclePublicKey, unitCode }: MatchedContract, isWanted: boolean) {
-  const [read, setRead] = useState<{ price?: ClosingPrice; problem?: string }>({});
+function useClosingPrice(contract: MatchedContract, isWanted: boolean) {
+  const { oraclePublicKey, unitCode, lowLiquidationPrice, highLiquidationPrice } = contract;
+  const [read, setRead] = useState<{ askedAtMs: number; price?: ClosingPrice; problem?: string }>({ askedAtMs: 0 });
   useEffect(() => {
     if (!isWanted) return;
     let isCurrent = true;
-    const readAgain = () =>
-      void readClosingPrice({ oraclePublicKey, unitCode }).then(
-        (price) => isCurrent && setRead({ price }),
-        (err: unknown) => isCurrent && setRead({ problem: err instanceof Error ? err.message : String(err) }),
+    const readAgain = () => {
+      const askedAtMs = Date.now();
+      void readClosingPrice({ oraclePublicKey, unitCode, lowLiquidationPrice, highLiquidationPrice }).then(
+        (price) => isCurrent && setRead({ askedAtMs, price }),
+        (err: unknown) =>
+          isCurrent && setRead({ askedAtMs, problem: err instanceof Error ? err.message : String(err) }),
       );
+    };
     readAgain();
     const timer = setInterval(readAgain, 30_000);
     return () => {
       isCurrent = false;
       clearInterval(timer);
     };
-  }, [oraclePublicKey, unitCode, isWanted]);
+  }, [oraclePublicKey, unitCode, lowLiquidationPrice, highLiquidationPrice, isWanted]);
   return read;
 }
 
 export function PriceNow({ price, unitCode }: { price: ClosingPrice; unitCode: string }) {
-  if (price.by === 'oracle') return <>The oracle says {price.human.toFixed(2)} {unitCode} now.</>;
+  const limit = price.by !== 'nobody' && price.text !== price.said && (
+    <> Beyond its limit of {price.text} {unitCode} this contract pays the same as at that limit.</>
+  );
+  if (price.by === 'oracle') return <>The oracle says {price.said} {unitCode} now.{limit}</>;
   const since = price.silentSinceMs === null ? ' right now' : ` since ${timeText(price.silentSinceMs / 1000)}`;
   if (price.by === 'nobody') {
     return <>The oracle has signed no price{since}, and there is no other one to go by. You can agree on a refund.</>;
@@ -175,7 +182,7 @@ export function PriceNow({ price, unitCode }: { price: ClosingPrice; unitCode: s
       <a href={CHAINLINK_FEED} target="_blank" rel="noreferrer">
         Chainlink
       </a>{' '}
-      says {price.human.toFixed(2)} {unitCode}, {agoText(Date.now() - price.atMs)}.
+      says {price.said} {unitCode}, {agoText(Date.now() - price.atMs)}.{limit}
     </>
   );
 }
@@ -202,13 +209,13 @@ function MutualClose({
   const live = contract.status === 'funded' || contract.status === 'settlement_ready';
   const connected = walletStatus.state === 'connected' && wallet !== null;
   const side = connected ? walletSideForContract(wallet!, contract) : null;
-  const { price, problem: noPrice } = useClosingPrice(contract, live && side !== null);
+  const { askedAtMs, price, problem: noPrice } = useClosingPrice(contract, live && side !== null);
   if (!live && close?.status !== 'broadcast') return null;
 
   const open = close?.status === 'collecting_signatures' && close.expiresAtMs > Date.now() ? close : undefined;
-  const priceScale = Number(contract.startPrice) > 0 ? contract.humanStartPrice / Number(contract.startPrice) : 0;
+  const attestationScaling = Math.round(Number(contract.startPrice) / contract.humanStartPrice);
   const humanPrice = (raw?: string) =>
-    raw === undefined ? '' : ` at ${(Number(raw) * priceScale).toFixed(2)} ${contract.unitCode}`;
+    raw === undefined ? '' : ` at ${priceText(Number(raw), attestationScaling)} ${contract.unitCode}`;
 
   let plan: ReturnType<typeof planClose> | undefined;
   let refusal = problem;
@@ -264,7 +271,11 @@ function MutualClose({
         {signedByMe ? (
           <div className="alert alert-info">
             You signed. Waiting for the other side.
-            {network === 'chipnet' && ' Our bot answers within seconds, unless the price has moved against it.'}
+            {network === 'chipnet' &&
+              price &&
+              (price.by === 'oracle'
+                ? ' Our bot answers within seconds, unless the price has moved against it.'
+                : ' Our bot signs nothing while the oracle is silent.')}
           </div>
         ) : (
           <button
@@ -281,15 +292,14 @@ function MutualClose({
     );
   } else {
     const propose = (settlementPrice?: string) =>
-      void run(() =>
-        proposeClose(wallet!, contract, side, {
-          kind: settlementPrice === undefined ? 'refund' : 'early_maturation',
-          settlementPrice,
-        }),
-      );
+      void run(async () => {
+        if (settlementPrice !== undefined) checkShownPrice(askedAtMs, Date.now());
+        const kind = settlementPrice === undefined ? 'refund' : 'early_maturation';
+        return proposeClose(wallet!, contract, side, { kind, settlementPrice });
+      });
     body = (
       <>
-        {price && price.by !== 'oracle' && (
+        {price && (price.by !== 'oracle' || price.text !== price.said) && (
           <div className="alert alert-info" style={{ marginBottom: 10 }}>
             <PriceNow price={price} unitCode={contract.unitCode} />
           </div>
@@ -303,7 +313,7 @@ function MutualClose({
               onClick={() => propose(String(price.value))}
             >
               Propose early close at {price.by === 'chainlink' && 'Chainlink’s '}
-              {price.human.toFixed(2)} {contract.unitCode}
+              {price.text} {contract.unitCode}
             </button>
           )}
           <button type="button" className="btn btn-sm" disabled={busy} onClick={() => propose()}>

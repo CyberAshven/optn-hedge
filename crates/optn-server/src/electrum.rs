@@ -1776,6 +1776,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_listed_coin_comes_with_its_tokens() {
+        const CATEGORY: &str = "22d2f91c9b52dd81e6bf4b61253e15596feebeff8946c081b295fd8fa31aef18";
+        // An NFT in a server's own words, tokens that can be divided, both, and neither.
+        let nft = json!({"capability": "mutable", "commitment": "dbc02e6b0000"});
+        let listed = [
+            json!({"amount": "0", "category": CATEGORY, "nft": nft}),
+            json!({"amount": "9223372036854775807", "category": CATEGORY}),
+            json!({"amount": "1", "category": CATEGORY, "nft": nft}),
+            Value::Null,
+        ];
+        let listed = listed.map(|token_data| {
+            let mut coin = json!({"tx_hash": "aa", "tx_pos": 1, "value": 1_000, "height": 973_000});
+            if !token_data.is_null() {
+                coin["token_data"] = token_data;
+            }
+            coin
+        });
+        let servers = start::<1>().await;
+        servers[0].on(LIST_COINS, Reply::Result(json!(listed)));
+        let coins = electrum(&servers).utxos(&[]).await.unwrap();
+        let read = coins.iter().map(|coin| {
+            let of_ours = |category: &String| category == CATEGORY;
+            let token = coin.token.as_ref().filter(|token| of_ours(&token.category));
+            let nft = coin.nft.as_ref().filter(|nft| of_ours(&nft.category));
+            let commitment = nft.map(|nft| nft.commitment_hex.as_str());
+            (token.map(|token| token.amount), commitment)
+        });
+        let commitment = Some("dbc02e6b0000");
+        let expected = [
+            (None, commitment),
+            (Some(i64::MAX), None),
+            (Some(1), commitment),
+            (None, None),
+        ];
+        assert_eq!(read.collect::<Vec<_>>(), expected);
+        let is_plain = coins.iter().map(Utxo::is_plain);
+        assert_eq!(is_plain.collect::<Vec<_>>(), [false, false, false, true]);
+    }
+
+    #[tokio::test]
     async fn a_server_that_hangs_up_on_long_questions_is_asked_after_the_others() {
         let servers = start::<2>().await;
         let electrum = electrum(&servers);

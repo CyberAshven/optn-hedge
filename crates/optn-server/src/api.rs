@@ -280,6 +280,7 @@ async fn health(State(app): Server) -> Reply {
     ok(json!({
         "ok": true,
         "service": "optn-hedge",
+        "nowMs": app.now_ms(),
         "mode": "p2p-non-custodial",
         "lpLiability": false,
         "oraclesCached": app.prices.ticks().len(),

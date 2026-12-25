@@ -218,11 +218,11 @@ For a first mainnet run set `MAX_ORDER_LOTS` (1 lot is 10 USD), and raise it aft
 
 ### Prices from Chainlink
 
-A USD contract starts at the price that its oracle signed, if Chainlink's BCH/USD price is close to it. `CHAINLINK_BSC_RPC_URLS` lists the nodes of BNB Chain that the server reads Chainlink from. It asks all of them at once, and what most of them say counts. On mainnet the same price also lies on the Bitcoin Cash chain, in the token [Delphi](https://docs.riftenlabs.com/delphi/) by Riften Labs, and the server reads it through its chain servers. That one stands in while BNB Chain has no price from the last 17 minutes. It is renewed about twice an hour, so it counts for an hour. The two are one source on two ways, so they are not compared with each other.
+A USD contract starts at the price that its oracle signed, if Chainlink's BCH/USD price is close to it. `CHAINLINK_BSC_RPC_URLS` lists the nodes of BNB Chain that the server reads Chainlink from. It asks all of them at once, and the newest price that two of them say counts. When no two agree, the only fresh one does. On mainnet the same price also lies on the Bitcoin Cash chain, in the token [Delphi](https://docs.riftenlabs.com/delphi/) by Riften Labs, and the server reads it through its chain servers. That one stands in while BNB Chain has no price from the last 17 minutes. It is renewed about three times an hour, so it counts for an hour. The two are one source on two ways, so they are not compared with each other.
 
 `PRICE_GUARD_MAX_DEVIATION_BPS` sets the largest accepted difference (default 200), and `CHAINLINK_BSC_RPC_URLS=off` switches the check off. While the prices disagree, or while there is no fresh price from Chainlink, the server opens no new USD contracts. `priceGuard` in `/api/v1/health` shows why, and what was read where. Orders and offers stay where they are, and open contracts settle as usual.
 
-When the oracle has signed nothing for ten minutes, Chainlink's price is what the page proposes for an early close, and the page says so. It counts only if both sides sign. Chainlink never pays out a contract by itself.
+When the oracle has signed nothing for ten minutes, Chainlink's price is what the page proposes for an early close of a contract in dollars, and the page says so. Where that price lies beyond a limit of the contract, the page proposes the limit, because the contract pays the same there. It counts only if both sides sign, and the bot does not sign while the oracle is silent. Chainlink never pays out a contract by itself.
 
 ### Abuse limits
 

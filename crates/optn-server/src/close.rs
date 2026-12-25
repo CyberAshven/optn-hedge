@@ -120,6 +120,10 @@ impl App {
             (_, Some(price)) => (Some(price), None),
             (_, None) => {
                 let (price, source) = self.closing_price(contract).await?;
+                // Beyond its limits the contract pays the same as at the limit.
+                let price = price
+                    .min(contract.high_liquidation_price)
+                    .max(contract.low_liquidation_price);
                 (Some(price), Some(source))
             }
         };
@@ -379,8 +383,26 @@ mod tests {
             Some(41_000)
         );
 
+        // Beyond the limits of the contract it is the limit.
+        let low = contract.low_liquidation_price;
+        let high = contract.high_liquidation_price;
+        for (dollars, price) in [
+            (low / 100 + 1, low + 100),
+            (low / 100, low),
+            (low / 100 - 1, low),
+            (high / 100 - 1, high - 100),
+            (high / 100, high),
+            (high / 100 + 1, high),
+        ] {
+            world.chainlink_reports(dollars).await;
+            let expected = (Some(price), Some(PriceSource::Chainlink));
+            assert_eq!(preview(None).await, Ok(expected), "{dollars}");
+        }
+
         // Chainlink's price gets old as well, and then nobody guesses.
         world.advance(17 * 60_000);
+        assert!(preview(None).await.is_ok());
+        world.advance(1_000);
         let refused = preview(None).await.unwrap_err().to_string();
         assert!(refused.contains("propose a refund"), "{refused}");
         assert!(preview(Some(39_000)).await.is_ok());

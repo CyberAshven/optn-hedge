@@ -130,7 +130,7 @@ fn coin_of(contract: &Contract) -> Result<String> {
     Ok(format!("{}:{}", coin.txid, coin.vout))
 }
 
-/// Another unspent coin of the same contract.
+/// Another unspent coin of the same contract. One chain server alone cannot make it up.
 pub async fn other_coin(chain: &Chain, contract: &Contract) -> Result<Option<(String, u32)>> {
     let locking = address_to_locking_bytecode(&contract.contract_address)?;
     let coins = chain.utxos(&locking).await?;
@@ -144,8 +144,12 @@ pub async fn other_coin(chain: &Chain, contract: &Contract) -> Result<Option<(St
             && coin.is_plain()
             && Some(coin.satoshis) == contract.funding_satoshis
     };
-    let other = coins.into_iter().find(is_other);
-    Ok(other.map(|coin| (coin.txid, coin.vout)))
+    for coin in coins.into_iter().filter(is_other) {
+        if chain.has(&coin.txid).await? {
+            return Ok(Some((coin.txid, coin.vout)));
+        }
+    }
+    Ok(None)
 }
 
 impl App {
@@ -666,6 +670,32 @@ mod tests {
         let sent = world.chain.ledger().sent[0].txid();
         assert_eq!(settled.settlement_tx_id, Some(sent));
         assert_eq!(paid(&world), payouts(&settled));
+    }
+
+    /// The record of a contract that has its coin does not move to one that a single chain server
+    /// lists, neither while the contract runs nor after its payout.
+    #[tokio::test]
+    async fn one_chain_server_alone_does_not_move_a_contract_to_another_coin() {
+        let world = World::new(&[]);
+        let contract = world.funded_contract(WEEK).await;
+        world.chain.forget(contract.funding_tx_id.as_ref().unwrap());
+        let second = world.chain.add(funding_of(&contract));
+        world.chain.ledger().made_up = Some(second.clone());
+        let waiting = check(&world, &contract).await;
+        assert_eq!(waiting.funding_tx_id, contract.funding_tx_id);
+        world.chain.ledger().made_up = None;
+        let moved = check(&world, &contract).await;
+        assert_eq!(moved.funding_tx_id, Some(second));
+
+        world.next_price(30_000);
+        let settled = check(&world, &contract).await;
+        assert_eq!(settled.status, ContractStatus::Settled);
+        let third = world.chain.add(funding_of(&contract));
+        world.chain.ledger().made_up = Some(third.clone());
+        assert_eq!(check(&world, &contract).await, settled);
+        world.chain.ledger().made_up = None;
+        let again = check(&world, &contract).await;
+        assert_eq!(again.funding_tx_id, Some(third));
     }
 
     #[tokio::test]

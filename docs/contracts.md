@@ -15,7 +15,7 @@ OPTN Hedge has two contracts, and the difference that matters most is the oracle
 | Liquidation | Yes | None |
 | The most you can lose | Everything you locked | Holder: the premium. Writer: what the swap costs compared with the market |
 | If the oracle signs a wrong price | The payout is wrong and nobody can correct it | The contract does not change. Our bot goes by the same price, so use your right yourself before the end |
-| If the oracle goes silent | Coins stay locked until both sides sign an early close. After ten minutes the page proposes Chainlink's price for that | The contract does not change. Our bot waits for a price, so use your right yourself before the end |
+| If the oracle goes silent | Coins stay locked until both sides sign an early close. For a contract in dollars the page proposes Chainlink's price for that after ten minutes. Our bot does not sign one while the oracle is silent | The contract does not change. Our bot waits for a price, so use your right yourself before the end |
 | If no bot is there | You can settle yourself, with the price the oracle signed | You have to use your right yourself before the end, or the writer gets the coins back 12 hours later |
 | What you rely on | The oracle | The issuer of the stablecoin token. To be paid without doing anything, also a bot |
 | OPTN fee | A share of the size, shown before you sign | None in this version |
