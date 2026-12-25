@@ -7,10 +7,11 @@ mod hedge;
 mod hedge_tests;
 
 use hedge::{
-    cancel_offer, choose_coins, close_contract, offer_limits, prove_cancel, prove_order,
-    signed_price, take_funds, Matched, NewOrder, OfferForm, Take, Tick,
+    cancel_offer, choose_coins, close_contract, direct_funds, offer_limits, prove_cancel,
+    prove_order, signed_price, take_funds, Matched, NewOrder, OfferForm, Take, Tick,
 };
 use optn_core::address::{locking_bytecode_to_address, Network};
+use optn_core::direct::DirectTerms;
 use optn_core::draft::{Draft, Holding, WalletCoin};
 use optn_core::market::{hedge_price, options_price, Deal};
 use optn_core::offer::OfferTerms;
@@ -94,11 +95,18 @@ enum Request {
         holder: Option<String>,
         coin: Holding,
     },
-    /// Coins that hold `satoshis` together, the largest first.
+    /// Coins that hold `satoshis` together, the largest first, or one of this key.
     ChooseCoins {
         wallet: Vec<WalletCoin>,
         #[serde(with = "optn_core::number::text")]
         satoshis: i64,
+        public_key: Option<String>,
+    },
+    /// The most that a side can end up paying for a contract with free terms.
+    DirectFunds {
+        terms: DirectTerms,
+        side: Side,
+        price: i64,
     },
     OfferLimits {
         series_id: String,
@@ -250,8 +258,16 @@ impl Request {
                 build_reclaim(&terms, holder.as_deref(), &coin)?,
                 String::new(),
             ),
-            Request::ChooseCoins { wallet, satoshis } => {
-                return Ok(json!(choose_coins(&wallet, satoshis.into())?))
+            Request::ChooseCoins {
+                wallet,
+                satoshis,
+                public_key,
+            } => {
+                let coins = choose_coins(&wallet, satoshis.into(), public_key.as_deref())?;
+                return Ok(json!(coins));
+            }
+            Request::DirectFunds { terms, side, price } => {
+                return Ok(json!(direct_funds(&terms, side, price)?.to_string()))
             }
             Request::OfferLimits { series_id } => return offer_limits(&series_id),
             Request::OfferFunds { form, price, now } => {

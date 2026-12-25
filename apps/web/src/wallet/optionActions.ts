@@ -1,7 +1,7 @@
 import { api, type OptionRecord } from '../api';
 import { loadCore, type DollarToken, type Draft, type Network } from '../core/core';
 import { assetsOf, dollarText, writePrompt, type ReadForm } from '../options';
-import { holding, sign, walletCoins } from './sign';
+import { freeCoins, holding, sign } from './sign';
 import type { WizardConnectWallet } from './wizardConnect';
 
 /**
@@ -15,7 +15,7 @@ export async function writeOptions(
   read: Exclude<ReadForm, { problem: string }>,
   token: DollarToken,
 ): Promise<OptionRecord[]> {
-  const [core, coins] = await Promise.all([loadCore(), walletCoins(wallet)]);
+  const [core, coins] = await Promise.all([loadCore(), freeCoins(wallet)]);
   const { swap, premium, offerEnd, expiry, lots } = read;
   const { collateral, strike } = assetsOf(swap, token);
   const draft = core('offerOption', {
@@ -43,7 +43,7 @@ export async function buyOptions(
   offers: OptionRecord[],
   prompt: string,
 ): Promise<OptionRecord[]> {
-  const [core, coins] = await Promise.all([loadCore(), walletCoins(wallet)]);
+  const [core, coins] = await Promise.all([loadCore(), freeCoins(wallet)]);
   const terms = offers.map(({ terms, coin }) => ({ terms, coin }));
   return spend(wallet, core('takeOptions', { offers: terms, wallet: coins, prompt }));
 }
@@ -54,7 +54,7 @@ export async function exerciseOptions(
   options: OptionRecord[],
   prompt: string,
 ): Promise<OptionRecord[]> {
-  const [core, coins] = await Promise.all([loadCore(), walletCoins(wallet)]);
+  const [core, coins] = await Promise.all([loadCore(), freeCoins(wallet)]);
   const holder = options[0]?.holderPubkey;
   if (!holder) throw new Error('Nobody has bought this option.');
   const held = options.map(({ terms, coin }) => ({ terms, coin }));
@@ -80,7 +80,7 @@ export async function claimTestDollars(
 ): Promise<string> {
   const core = await loadCore();
   const { address, perClaim } = core('faucet', { network });
-  const [coins, { utxos }] = await Promise.all([walletCoins(wallet), api.chainUtxos([address], true)]);
+  const [coins, { utxos }] = await Promise.all([freeCoins(wallet), api.chainUtxos([address], true)]);
   const filled = utxos.filter(
     (coin) => coin.token?.category === token.category && BigInt(coin.token.amount) > BigInt(perClaim),
   );

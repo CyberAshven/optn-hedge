@@ -1,13 +1,14 @@
 import { useState } from 'react';
 import type { EnrichedP2POffer, MatchedContract } from '../types';
 import { api, type OracleWithTick } from '../api';
-import type { UserIdentity } from '../components/Navbar';
+import { takeOffer, type Trader } from '../wallet/directActions';
 
 interface OrderbookPageProps {
   oracles: OracleWithTick[];
   offers: EnrichedP2POffer[];
   cancelTokens: Record<string, string>;
-  identity: UserIdentity | null;
+  /** Whoever trades here, once there is a wallet or an address. */
+  trader: Trader | null;
   onOpenWallet: () => void;
   onRefresh: () => void;
   onOfferCancelled: (offerId: string) => void;
@@ -18,7 +19,7 @@ export function OrderbookPage({
   oracles,
   offers,
   cancelTokens,
-  identity,
+  trader,
   onOpenWallet,
   onRefresh,
   onOfferCancelled,
@@ -41,18 +42,16 @@ export function OrderbookPage({
   });
 
   const handleTake = async (offer: EnrichedP2POffer) => {
-    if (!identity) {
+    if (!trader) {
       onOpenWallet();
       return;
     }
+    const oracle = oracles.find(({ publicKey }) => publicKey === offer.oraclePublicKey);
+    if (!oracle) return;
     setBusyId(offer.id);
     setError(null);
     try {
-      const res = await api.takeOffer(offer.id, {
-        takerAddress: identity.address,
-        takerMutualRedeemPublicKey: identity.publicKey,
-      });
-      onContractMatched(res.contract);
+      onContractMatched(await takeOffer(trader, offer, oracle));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Take offer failed');
     } finally {
@@ -191,22 +190,23 @@ export function OrderbookPage({
                         : `${Number(o.estimatedTotalDevFeeSatoshis).toLocaleString()} sats`}
                     </td>
                     <td style={{ display: 'flex', gap: 6 }}>
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-primary"
-                        disabled={busyId === o.id}
-                        onClick={() => handleTake(o)}
-                      >
-                        {busyId === o.id ? 'Matching...' : 'Take Offer'}
-                      </button>
-                      {cancelTokens[o.id] && (
+                      {cancelTokens[o.id] ? (
                         <button
                           type="button"
                           className="btn btn-sm btn-danger"
                           disabled={busyId === o.id}
-                          onClick={() => handleCancel(o.id)}
+                          onClick={() => void handleCancel(o.id)}
                         >
-                          Cancel
+                          Cancel mine
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          disabled={busyId === o.id}
+                          onClick={() => void handleTake(o)}
+                        >
+                          {busyId === o.id ? 'Matching...' : 'Take Offer'}
                         </button>
                       )}
                     </td>

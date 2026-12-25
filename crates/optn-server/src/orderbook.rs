@@ -5,8 +5,9 @@ use crate::app::App;
 use crate::records::{P2pOffer, P2pStatus, StoredP2pOffer};
 use crate::store::Changes;
 use optn_core::anyhedge::{create_contract, fee_records, NewContract};
-use optn_core::crypto::{parse_public_key, sha256, verify_digest_signature};
-use optn_core::economy::{economy_from_collateral, Economy, EconomyRequest};
+use optn_core::crypto::{parse_public_key, verify_digest_signature};
+use optn_core::direct::cancel_offer_digest;
+use optn_core::economy::Economy;
 use optn_core::fees::{fee_outputs, FeeBasis};
 use optn_core::number;
 use optn_core::oracle::{Oracle, SignedPrice};
@@ -97,10 +98,6 @@ fn compressed_key(text: &str) -> Result<String> {
     Ok(key)
 }
 
-pub fn cancel_message_digest(offer_id: &str) -> [u8; 32] {
-    sha256(format!("OPTN-HEDGE-CANCEL-OFFER:{offer_id}").as_bytes())
-}
-
 /// Compares every byte, so the time taken says nothing about the token.
 fn same_secret(a: &str, b: &str) -> bool {
     let differences = a
@@ -108,19 +105,6 @@ fn same_secret(a: &str, b: &str) -> bool {
         .zip(b.bytes())
         .fold(0, |sum, (x, y)| sum | (x ^ y));
     a.len() == b.len() && differences == 0
-}
-
-fn economy(offer: &P2pOffer, oracle: &Oracle, start_price: i64) -> Economy {
-    economy_from_collateral(&EconomyRequest {
-        start_price: start_price as f64,
-        mode: offer.mode,
-        side: offer.maker_side,
-        collateral_bch: offer.collateral_bch,
-        low_multiplier: offer.low_liquidation_price_multiplier,
-        high_multiplier: offer.high_liquidation_price_multiplier,
-        minimum_nominal_units: oracle.minimum_nominal_units as f64,
-        maximum_nominal_units: oracle.maximum_nominal_units as f64,
-    })
 }
 
 impl App {
@@ -157,7 +141,7 @@ impl App {
         let Some(tick) = self.prices.tick(&offer.oracle_public_key) else {
             return Ok(enriched);
         };
-        let economy = economy(offer, oracle, tick.price_value);
+        let economy = offer.terms().economy(oracle, tick.price_value);
         let input = |side| match side {
             Side::Short => economy.short_input as i64,
             Side::Long => economy.long_input as i64,
@@ -295,7 +279,7 @@ impl App {
         let mut stored = self.open_p2p_offer(id)?;
         if let Some(signature) = &request.signature {
             let key = &stored.offer.maker_mutual_redeem_public_key;
-            if !verify_digest_signature(&cancel_message_digest(id), key, signature.trim()) {
+            if !verify_digest_signature(&cancel_offer_digest(id), key, signature.trim()) {
                 bail!("Invalid cancel signature.");
             }
         } else {
@@ -347,7 +331,10 @@ impl App {
             short_public_key: short.1,
             long_public_key: long.1,
             enable_mutual_redemption: offer.enable_mutual_redemption,
-            nominal_units: economy(offer, oracle, tick.price_value).nominal_units,
+            nominal_units: offer
+                .terms()
+                .economy(oracle, tick.price_value)
+                .nominal_units,
             maturity_timestamp: tick.message_timestamp + offer.duration_in_seconds,
             start: signed_price(&tick),
             low_multiplier: offer.low_liquidation_price_multiplier,
@@ -703,13 +690,13 @@ mod tests {
         assert!(take(&world, &id).await.is_err());
 
         let (id, _) = create();
-        let digest = cancel_message_digest(&id);
-        let other_offer = cancel_message_digest(&create().0);
+        let digest = cancel_offer_digest(&id);
+        let other_offer = cancel_offer_digest(&create().0);
         assert!(cancel(&id, with_signature(world.long.sign(&digest))).is_err());
         assert!(cancel(&id, with_signature(world.short.sign(&other_offer))).is_err());
         cancel(&id, with_signature(world.short.sign(&digest))).unwrap();
         let (id, _) = create();
-        let ecdsa = world.short.key.sign_digest_der(&cancel_message_digest(&id));
+        let ecdsa = world.short.key.sign_digest_der(&cancel_offer_digest(&id));
         cancel(&id, with_signature(hex::encode(ecdsa))).unwrap();
         assert!(cancel("optn_none", CancelRequest::default()).is_err());
     }

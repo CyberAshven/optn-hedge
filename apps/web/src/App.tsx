@@ -8,9 +8,11 @@ import type {
 import { api, type OracleWithTick } from './api';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Navbar, type UserIdentity } from './components/Navbar';
+import { WaitingContract } from './components/WaitingContract';
 import { WalletModal } from './components/WalletModal';
 import type { Network } from './core/core';
 import { AuctionPage } from './pages/AuctionPage';
+import type { Trader } from './wallet/directActions';
 import { WizardConnectWallet, type WalletStatus } from './wallet/wizardConnect';
 import { ContractsPage } from './pages/ContractsPage';
 import { DocsPage } from './pages/DocsPage';
@@ -217,6 +219,10 @@ export function App() {
     setOffers((prev) => prev.filter((o) => o.id !== offerId));
   };
 
+  let trader: Trader | null = null;
+  if (walletStatus.state === 'connected' && wallet) trader = { wallet };
+  else if (identity?.source === 'manual') trader = { identity };
+
   const openContract = (address: string) => {
     setSelectedContractAddr(address);
     openTab('contracts');
@@ -255,13 +261,15 @@ export function App() {
             )}
           </div>
         )}
+        {activeTab !== 'contracts' && <WaitingContract contracts={contracts ?? []} onOpenContract={openContract} />}
         <ErrorBoundary key={activeTab}>
           {activeTab === 'home' && (
             <LandingPage
               oracles={oracles}
               contracts={contracts}
               hasOptions={hasOptions}
-              onChipnet={network === 'chipnet'}
+              network={network}
+              testAddress={walletStatus.state === 'connected' && wallet ? wallet.identity().address : null}
               onNavigate={openTab}
               onOpenWallet={() => setWalletOpen(true)}
             />
@@ -271,7 +279,7 @@ export function App() {
             <TradePage
               oracles={oracles}
               offers={offers}
-              identity={identity}
+              trader={trader}
               onOpenWallet={() => setWalletOpen(true)}
               onOfferCreated={handleOfferCreated}
               onContractMatched={handleContractMatched}
@@ -315,7 +323,7 @@ export function App() {
               oracles={oracles}
               offers={offers}
               cancelTokens={cancelTokens}
-              identity={identity}
+              trader={trader}
               onOpenWallet={() => setWalletOpen(true)}
               onRefresh={() => void refreshAll()}
               onOfferCancelled={handleOfferCancelled}
@@ -376,6 +384,7 @@ export function App() {
 
       {walletOpen && (
         <WalletModal
+          network={network}
           identity={identity}
           wallet={wallet}
           walletStatus={walletStatus}

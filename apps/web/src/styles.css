@@ -784,6 +784,16 @@ line.now {
   }
 }
 
+/* A contract that waits for the reader, on every page */
+.waiting-contract {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 0 18px;
+}
+
 /* What a tester can do, step by step */
 .guide {
   counter-reset: step;

@@ -7,6 +7,7 @@ use optn_core::address::{locking_bytecode_to_address, Network};
 use optn_core::anyhedge::{create_contract, NewContract};
 use optn_core::checks::{take_cost_limit, MAX_FEE_BPS};
 use optn_core::crypto::Key;
+use optn_core::direct::DirectTerms;
 use optn_core::draft::{Holding, WalletCoin};
 use optn_core::fees::FeeConfig;
 use optn_core::funding::{check_signed_side, plan_funding};
@@ -186,6 +187,28 @@ fn coins_are_chosen_the_largest_first() {
     let missing = choose(&wallet, 1_001).unwrap_err();
     assert!(missing.contains("holds 1000 sats in usable coins; 1001 sats"));
     assert!(choose(&wallet[3..], 0).is_err());
+
+    // A contract names a key. Then a coin of that key comes first.
+    let of_key = |owner: u8, satoshis: i64| {
+        let public_key = key(owner).public_key_hex();
+        let request = json!({
+            "wallet": wallet,
+            "satoshis": satoshis.to_string(),
+            "publicKey": public_key,
+        });
+        let chosen: Vec<WalletCoin> = serde_json::from_value(ask("chooseCoins", request)?).unwrap();
+        Ok::<_, String>(outpoints(&chosen))
+    };
+    let [largest, second, third] = expected.as_slice() else {
+        panic!("{expected:?}");
+    };
+    let of_first = [second.clone(), largest.clone(), third.clone()];
+    for (satoshis, count) in [(300, 1), (301, 2), (801, 3)] {
+        assert_eq!(of_key(WALLET, satoshis).unwrap(), of_first[..count]);
+    }
+    assert_eq!(of_key(WALLET_2, 1_000).unwrap(), expected);
+    let nothing = of_key(OTHER, 1).unwrap_err();
+    assert!(nothing.contains("no coin at the address"), "{nothing}");
 
     // The server takes twenty coins for one order.
     let many: Vec<_> = (0..21).map(|id| coin(WALLET, id, 10)).collect();
@@ -487,18 +510,33 @@ fn funding_side(owner: u8, coins: &[WalletCoin]) -> FundingSide {
     }
 }
 
+/// The session of a contract once both sides have named their coins.
+fn session_of(sides: (FundingSide, FundingSide)) -> FundingSession {
+    FundingSession {
+        status: SessionStatus::CollectingSignatures,
+        inputs_deadline_ms: 0,
+        signing_deadline_ms: None,
+        short: Some(sides.0),
+        long: Some(sides.1),
+        unsigned_transaction_hex: None,
+        wallet_connect_requests: None,
+        funding_tx_id: None,
+        error: None,
+        defaulted_side: None,
+    }
+}
+
 #[test]
 fn a_matched_contract_is_funded_only_as_it_was_ordered() {
     let coins = [coin(WALLET, 8, 60_000_000), coin(WALLET_2, 9, 40_000_000)];
     let theirs = [coin(OTHER, 10, 90_000_000)];
     let (mut contract, premium) = matched_contract();
     let request = |contract: &Contract| {
+        let order = json!({ "seriesId": SERIES, "lots": LOTS, "limitPremiumBps": 25 });
         json!({
             "contract": contract,
-            "seriesId": SERIES,
             "side": "short",
-            "lots": LOTS,
-            "limitPremiumBps": 25,
+            "agreed": { "order": order },
             "coins": coins,
             "changeAddress": address(WALLET),
             "tick": PRICE.tick(),
@@ -522,18 +560,7 @@ fn a_matched_contract_is_funded_only_as_it_was_ordered() {
     refused("fundContract", &committed, |_| (), waiting);
     let sides = (funding_side(WALLET, &coins), funding_side(OTHER, &theirs));
     let plan = plan_funding(&contract, premium, &sides.0, &sides.1).unwrap();
-    let mut session = FundingSession {
-        status: SessionStatus::CollectingSignatures,
-        inputs_deadline_ms: 0,
-        signing_deadline_ms: None,
-        short: Some(sides.0),
-        long: Some(sides.1),
-        unsigned_transaction_hex: None,
-        wallet_connect_requests: None,
-        funding_tx_id: None,
-        error: None,
-        defaulted_side: None,
-    };
+    let mut session = session_of(sides);
     contract.funding_session = Some(session.clone());
     refused("fundContract", &request(&contract), |_| (), waiting);
     session.unsigned_transaction_hex = Some(plan.unsigned_hex());
@@ -551,13 +578,16 @@ fn a_matched_contract_is_funded_only_as_it_was_ordered() {
 
     for method in ["commitCoins", "fundContract"] {
         let refused = |change: fn(&mut Value), why| refused(method, &funded, change, why);
-        refused(|ask| ask["lots"] = json!(LOTS - 1), "you ordered 3");
+        refused(
+            |ask| ask["agreed"]["order"]["lots"] = json!(LOTS - 1),
+            "you ordered 3",
+        );
         refused(
             |ask| ask["side"] = json!("long"),
             "your key on the long side",
         );
         refused(
-            |ask| ask["seriesId"] = json!("USD-LONG_4X-1D"),
+            |ask| ask["agreed"]["order"]["seriesId"] = json!("USD-LONG_4X-1D"),
             "the terms of USD-LONG_4X-1D",
         );
         refused(|ask| ask["coins"] = json!([]), "at least one coin");
@@ -569,7 +599,10 @@ fn a_matched_contract_is_funded_only_as_it_was_ordered() {
         );
     }
     let refused = |change: fn(&mut Value), why| refused("fundContract", &funded, change, why);
-    refused(|ask| ask["limitPremiumBps"] = json!(-85), "costs you");
+    refused(
+        |ask| ask["agreed"]["order"]["limitPremiumBps"] = json!(-85),
+        "costs you",
+    );
     refused(
         |ask| ask["changeAddress"] = json!(address(FEE)),
         "costs you",
@@ -578,6 +611,114 @@ fn a_matched_contract_is_funded_only_as_it_was_ordered() {
         |ask| ask["contract"]["fundingSession"]["long"] = Value::Null,
         "does not say what",
     );
+}
+
+/// The wallet takes an offer: it protects what a tenth of a BCH covers against a
+/// fall of 25%, for two hours.
+#[test]
+fn a_contract_with_free_terms_is_funded_only_as_it_was_agreed() {
+    let coins = [coin(WALLET_2, 8, 60_000_000), coin(WALLET, 9, 40_000_000)];
+    let theirs = [coin(OTHER, 10, 90_000_000)];
+    let agreed = DirectTerms {
+        unit_code: "USD".into(),
+        maker_side: Side::Long,
+        mode: Mode::Hedge,
+        collateral_bch: 0.1,
+        low_liquidation_price_multiplier: 0.75,
+        high_liquidation_price_multiplier: 10.0,
+        duration_in_seconds: 7_200,
+        maker_premium_bps: 50,
+    };
+    let funds = json!({ "terms": agreed, "side": "short", "price": 18_038 });
+    let funds = ok("directFunds", funds);
+    let funds: i64 = funds.as_str().unwrap().parse().unwrap();
+    // Three times as much as the other side, the premium, and at most 1% of a fee.
+    assert!((30_050_000..30_500_000).contains(&funds), "{funds}");
+
+    let start = parse_price_message(EARLIER.0).unwrap();
+    let oracle = optn_core::oracle::public_oracles();
+    let oracle = oracle.iter().find(|o| o.public_key == DOLLAR_ORACLE);
+    let new = NewContract {
+        offer_id: "optn_1".into(),
+        unit_code: "USD".into(),
+        oracle_public_key: DOLLAR_ORACLE.into(),
+        attestation_scaling: 100,
+        mode: agreed.mode,
+        maker_side: agreed.maker_side,
+        short_payout_address: address(WALLET_2),
+        long_payout_address: address(OTHER),
+        short_public_key: key(WALLET_2).public_key_hex(),
+        long_public_key: key(OTHER).public_key_hex(),
+        enable_mutual_redemption: true,
+        nominal_units: agreed.economy(oracle.unwrap(), start.price).nominal_units,
+        start: EARLIER.price(),
+        maturity_timestamp: start.timestamp + agreed.duration_in_seconds,
+        low_multiplier: 0.75,
+        high_multiplier: 10.0,
+        maker_premium_bps: 50,
+        premium_satoshis: None,
+        bch_usd_price: None,
+    };
+    let mut contract = create_contract(&new, &FeeConfig::default(), Network::Chipnet, 1).unwrap();
+    let sides = (funding_side(WALLET_2, &coins), funding_side(OTHER, &theirs));
+    let premium = contract.maker_premium_satoshis;
+    let plan = plan_funding(&contract, premium, &sides.0, &sides.1).unwrap();
+    let mut session = session_of(sides);
+    session.unsigned_transaction_hex = Some(plan.unsigned_hex());
+    contract.funding_session = Some(session);
+    let request = json!({
+        "contract": contract,
+        "side": "short",
+        "agreed": { "offer": agreed },
+        "coins": coins,
+        "changeAddress": address(WALLET_2),
+        "tick": PRICE.tick(),
+        "now": NOW,
+    });
+    let committed = ok("commitCoins", request.clone());
+    let digest = funding_inputs_signing_digest(
+        &contract.contract_address,
+        Side::Short,
+        &outpoints(&coins),
+        &address(WALLET_2),
+    );
+    assert!(proves(&committed, &coins, &digest));
+    let funded = ok("fundContract", request.clone());
+    let half = signed(&funded, &coins).encode_hex();
+    check_signed_side(&plan, &half, Side::Short).unwrap();
+    let prompt = request_of(&funded)["userPrompt"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        prompt.starts_with("Fund OPTN Hedge contract: short 54.1"),
+        "{prompt}"
+    );
+
+    for method in ["commitCoins", "fundContract"] {
+        let refused = |change: fn(&mut Value), why| refused(method, &request, change, why);
+        let other_terms = "does not have the terms of the offer";
+        refused(
+            |ask| ask["agreed"]["offer"]["durationInSeconds"] = json!(7_201),
+            other_terms,
+        );
+        refused(
+            |ask| ask["agreed"]["offer"]["collateralBch"] = json!(0.11),
+            other_terms,
+        );
+        refused(
+            |ask| ask["contract"]["shortPayoutAddress"] = json!(address(OTHER)),
+            "does not pay out to the address of your key",
+        );
+        refused(
+            |ask| ask["contract"]["oraclePublicKey"] = json!(key(1).public_key_hex()),
+            "does not know the oracle",
+        );
+        refused(|ask| ask["now"] = json!(OLD), "seconds ago");
+    }
+    // The premium is not in the script. It shows in what the funding costs.
+    let dearer = |ask: &mut Value| ask["agreed"]["offer"]["makerPremiumBps"] = json!(-500);
+    refused("fundContract", &request, dearer, "costs you");
 }
 
 #[test]

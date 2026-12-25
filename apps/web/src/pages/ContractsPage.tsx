@@ -4,20 +4,19 @@ import { api } from '../api';
 import { FeeBreakdown } from '../components/FeeBreakdown';
 import type { UserIdentity } from '../components/Navbar';
 import { TxLink } from '../components/TxLink';
-import { sortContracts } from '../contracts';
+import { fundingDeadline, fundingStep, sortContracts } from '../contracts';
 import type { Network } from '../core/core';
 import { useCore } from '../core/useCore';
 import type { MatchedContract } from '../types';
 import {
   acceptClose,
   commitFundingInputs,
-  loadOrderRecords,
-  myOrder,
   planClose,
   proposeClose,
   signFunding,
   walletSideForContract,
-} from '../wallet/orderActions';
+} from '../wallet/contractActions';
+import { loadRecords, myPart } from '../wallet/records';
 import type { WalletStatus, WizardConnectWallet } from '../wallet/wizardConnect';
 
 interface ContractsPageProps {
@@ -48,12 +47,14 @@ function WalletFunding({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const record = myOrder(contract, loadOrderRecords());
-  if (!record) return null;
-  const { side } = record;
+  const part = myPart(contract, loadRecords());
+  if (!part) return null;
+  const { side } = part;
   const other = side === 'short' ? 'long' : 'short';
   const session = contract.fundingSession;
-  const connected = walletStatus.state === 'connected' && wallet !== null;
+  const step = fundingStep(contract, side);
+  const until = new Date(fundingDeadline(contract)).toLocaleTimeString();
+  const isMyTurn = step === 'my coins' || step === 'my signature';
 
   const run = async (action: () => Promise<MatchedContract>) => {
     setBusy(true);
@@ -67,57 +68,56 @@ function WalletFunding({
     }
   };
 
-  let step: JSX.Element;
-  if (contract.status === 'voided') {
-    step = <div className="alert alert-error">{session?.error ?? 'This contract was not funded in time.'}</div>;
-  } else if (contract.status !== 'awaiting_funding' || session?.status === 'broadcast') {
-    step = (
+  let body: JSX.Element;
+  if (step === 'voided') {
+    body = <div className="alert alert-error">{session?.error ?? 'This contract was not funded in time.'}</div>;
+  } else if (step === 'nothing') {
+    body = (
       <div className="alert alert-success">
         The contract is funded. It pays out by itself at the end, so there is nothing more to do.
       </div>
     );
-  } else if (!connected) {
-    step = (
+  } else if (walletStatus.state !== 'connected' || !wallet) {
+    body = (
       <button type="button" className="btn btn-primary btn-sm" onClick={onOpenWallet}>
-        Connect the wallet that placed this order
+        Connect the wallet with which you made this deal
       </button>
     );
-  } else if (!session?.[side]) {
-    step = (
+  } else if (step === 'my coins') {
+    body = (
       <button
         type="button"
         className="btn btn-primary btn-sm"
         disabled={busy}
-        onClick={() => void run(() => commitFundingInputs(wallet!, contract, record))}
+        onClick={() => void run(() => commitFundingInputs(wallet, contract, part))}
       >
         Step 1: commit my coins
       </button>
     );
-  } else if (session.status === 'collecting_inputs') {
-    step = (
-      <div className="alert alert-info">
-        Coins committed. Waiting for the {other} side until{' '}
-        {new Date(session.inputsDeadlineMs).toLocaleTimeString()}.
-      </div>
-    );
-  } else if (!session[side]?.signed) {
-    step = (
+  } else if (step === 'my signature') {
+    body = (
       <button
         type="button"
         className="btn btn-primary btn-sm"
         disabled={busy}
-        onClick={() => void run(() => signFunding(wallet!, contract, record))}
+        onClick={() => void run(() => signFunding(wallet, contract, part))}
       >
         Step 2: sign the funding transaction
       </button>
     );
-  } else {
-    const deadline = session.signingDeadlineMs ? new Date(session.signingDeadlineMs).toLocaleTimeString() : '—';
-    step = (
+  } else if (step === 'their coins') {
+    body = (
       <div className="alert alert-info">
-        {session[other]?.signed
-          ? `Both sides signed, but the network has not taken the transaction yet. It is sent again until ${deadline}.`
-          : `Signed. Waiting for the ${other} side to sign until ${deadline}.`}
+        Coins committed. Waiting for the {other} side until {until}. Then your wallet signs once more, so stay on this
+        page.
+      </div>
+    );
+  } else {
+    body = (
+      <div className="alert alert-info">
+        {session?.[other]?.signed
+          ? `Both sides signed, but the network has not taken the transaction yet. It is sent again until ${until}.`
+          : `Signed. Waiting for the ${other} side to sign until ${until}.`}
       </div>
     );
   }
@@ -128,8 +128,9 @@ function WalletFunding({
       <p style={{ color: 'var(--text-muted)', fontSize: '0.84rem', marginTop: 0 }}>
         Both traders fund this contract in one transaction. Nothing is sent until both wallets have signed,
         and the deal is cancelled if either side misses its deadline.
+        {isMyTurn && ` Yours is ${until}.`}
       </p>
-      {step}
+      {body}
       {error && <div className="alert alert-error">{error}</div>}
     </div>
   );
@@ -318,10 +319,10 @@ export function ContractsPage({
   onOpenWallet,
 }: ContractsPageProps) {
   const contracts = loaded ?? [];
-  const records = loadOrderRecords();
+  const records = loadRecords();
   const isMine = (contract: MatchedContract) =>
     [contract.shortMutualRedeemPublicKey, contract.longMutualRedeemPublicKey].includes(identity?.publicKey ?? '') ||
-    myOrder(contract, records) !== undefined ||
+    myPart(contract, records) !== undefined ||
     // A wallet that is not paired has no keys to compare.
     (wallet?.connected === true && walletSideForContract(wallet, contract) !== null);
   const { mine, others } = sortContracts(contracts, isMine);

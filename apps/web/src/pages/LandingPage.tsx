@@ -2,6 +2,7 @@ import { ArrowRight, FileCheck2, Lock, Scale, Shield } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api, type OracleWithTick } from '../api';
 import { TestGuide } from '../components/TestGuide';
+import type { Network } from '../core/core';
 import { fileOfPage } from '../server';
 import type { PageTab } from '../tabs';
 import type { MatchedContract } from '../types';
@@ -12,8 +13,9 @@ interface LandingPageProps {
   contracts: MatchedContract[] | null;
   /** The option contract can be tried on this server. */
   hasOptions: boolean;
-  /** Everything here is done with test coins. */
-  onChipnet: boolean;
+  network: Network;
+  /** Where a connected wallet gets its test coins. */
+  testAddress: string | null;
   onNavigate: (tab: PageTab) => void;
   onOpenWallet: () => void;
 }
@@ -69,7 +71,8 @@ export function LandingPage({
   oracles,
   contracts,
   hasOptions,
-  onChipnet,
+  network,
+  testAddress,
   onNavigate,
   onOpenWallet,
 }: LandingPageProps) {
@@ -120,7 +123,9 @@ export function LandingPage({
         <LiveNumbers contracts={contracts} price={price} />
       </section>
 
-      {onChipnet && <TestGuide hasOptions={hasOptions} onOpenWallet={onOpenWallet} />}
+      {network === 'chipnet' && (
+        <TestGuide hasOptions={hasOptions} testAddress={testAddress} onOpenWallet={onOpenWallet} />
+      )}
 
       <section style={{ marginTop: 10 }}>
         <h2 style={{ marginBottom: 4 }}>Two contracts: with an oracle, and without one</h2>

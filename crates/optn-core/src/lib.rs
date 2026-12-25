@@ -10,6 +10,7 @@ pub mod address;
 pub mod anyhedge;
 pub mod checks;
 pub mod crypto;
+pub mod direct;
 pub mod draft;
 pub mod economy;
 pub mod error;

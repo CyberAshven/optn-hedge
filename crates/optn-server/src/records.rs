@@ -1,6 +1,7 @@
 //! What the server keeps besides contracts. The JSON written here is what
 //! earlier versions of the server wrote, so an existing database opens as is.
 
+use optn_core::direct::DirectTerms;
 use optn_core::draft::Holding;
 use optn_core::number;
 use optn_core::offer_series::OnchainOffer;
@@ -56,6 +57,22 @@ pub struct P2pOffer {
     pub expires_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matched_contract_address: Option<String>,
+}
+
+impl P2pOffer {
+    /// What its two sides agree to.
+    pub fn terms(&self) -> DirectTerms {
+        DirectTerms {
+            unit_code: self.unit_code.clone(),
+            maker_side: self.maker_side,
+            mode: self.mode,
+            collateral_bch: self.collateral_bch,
+            low_liquidation_price_multiplier: self.low_liquidation_price_multiplier,
+            high_liquidation_price_multiplier: self.high_liquidation_price_multiplier,
+            duration_in_seconds: self.duration_in_seconds,
+            maker_premium_bps: self.maker_premium_bps,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

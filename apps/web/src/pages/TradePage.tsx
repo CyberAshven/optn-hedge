@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, type OracleWithTick } from '../api';
 import { FeeBreakdown } from '../components/FeeBreakdown';
-import type { UserIdentity } from '../components/Navbar';
 import { PayoutChart } from '../components/PayoutChart';
 import type {
   ContractMode,
@@ -10,11 +9,13 @@ import type {
   MatchedContract,
   SimulationResponse,
 } from '../types';
+import { makeOffer, takeOffer, type Trader } from '../wallet/directActions';
 
 interface TradePageProps {
   oracles: OracleWithTick[];
   offers: EnrichedP2POffer[];
-  identity: UserIdentity | null;
+  /** Whoever trades here, once there is a wallet or an address. */
+  trader: Trader | null;
   onOpenWallet: () => void;
   onOfferCreated: (offer: EnrichedP2POffer, cancelToken: string) => void;
   onContractMatched: (contract: MatchedContract) => void;
@@ -37,7 +38,7 @@ const highestOf = (leverage: number): number => Number((1 + 1 / (leverage - 1)).
 export function TradePage({
   oracles,
   offers,
-  identity,
+  trader,
   onOpenWallet,
   onOfferCreated,
   onContractMatched,
@@ -109,13 +110,15 @@ export function TradePage({
     makerPremiumBps,
   ]);
 
+  const selectedOracle = oracles.find((o) => o.publicKey === oraclePublicKey);
+
   const handlePostOffer = async () => {
-    if (!identity) {
+    if (!trader) {
       onOpenWallet();
       return;
     }
     const bchNum = Number(collateralBch);
-    if (!oraclePublicKey) return;
+    if (!selectedOracle) return;
     if (!Number.isFinite(bchNum) || bchNum <= 0.0005) {
       setSimError('Enter at least 0.001 BCH collateral.');
       return;
@@ -123,22 +126,21 @@ export function TradePage({
     setSubmitting(true);
     setStatusMsg(null);
     setSimError(null);
+    const terms = {
+      unitCode: selectedOracle.unitCode,
+      makerSide: side,
+      mode,
+      collateralBch: bchNum,
+      lowLiquidationPriceMultiplier: lowMult,
+      highLiquidationPriceMultiplier: highMult,
+      durationInSeconds: durationSeconds,
+      makerPremiumBps,
+    };
     try {
-      const res = await api.createOffer({
-        oraclePublicKey,
-        makerSide: side,
-        mode,
-        makerAddress: identity.address,
-        makerMutualRedeemPublicKey: identity.publicKey,
-        collateralBch: bchNum,
-        lowLiquidationPriceMultiplier: lowMult,
-        highLiquidationPriceMultiplier: highMult,
-        durationInSeconds: durationSeconds,
-        makerPremiumBps,
-      });
-      onOfferCreated(res.offer, res.cancelToken);
+      const { offer, cancelToken } = await makeOffer(trader, terms, selectedOracle);
+      onOfferCreated(offer, cancelToken);
       setStatusMsg(
-        `Offer ${res.offer.id} posted to the P2P orderbook! Any peer can now take the ${res.offer.takerSide.toUpperCase()} side.`,
+        `Your offer ${offer.id} is in the order book. When somebody takes it, both of you have ten minutes to fund the contract, so keep this page open. It tells you when that happens.`,
       );
     } catch (err) {
       setSimError(err instanceof Error ? err.message : 'Failed to post offer');
@@ -147,19 +149,16 @@ export function TradePage({
     }
   };
 
-  const handleTakeCounterOffer = async (offerId: string) => {
-    if (!identity) {
+  const handleTakeCounterOffer = async (offer: EnrichedP2POffer) => {
+    if (!trader) {
       onOpenWallet();
       return;
     }
+    if (!selectedOracle) return;
     setSubmitting(true);
     setSimError(null);
     try {
-      const res = await api.takeOffer(offerId, {
-        takerAddress: identity.address,
-        takerMutualRedeemPublicKey: identity.publicKey,
-      });
-      onContractMatched(res.contract);
+      onContractMatched(await takeOffer(trader, offer, selectedOracle));
     } catch (err) {
       setSimError(err instanceof Error ? err.message : 'Failed to match offer');
     } finally {
@@ -167,7 +166,6 @@ export function TradePage({
     }
   };
 
-  const selectedOracle = oracles.find((o) => o.publicKey === oraclePublicKey);
   const counterSide: ContractSide = side === 'short' ? 'long' : 'short';
   const matchingCounterOffers = offers.filter(
     (o) =>
@@ -340,9 +338,9 @@ export function TradePage({
             disabled={submitting}
             onClick={handlePostOffer}
           >
-            {identity
+            {trader
               ? `Post P2P ${mode.toUpperCase()} Offer (Need ${counterSide.toUpperCase()} Taker)`
-              : 'Connect Identity to Post Offer'}
+              : 'Connect a wallet to post an offer'}
           </button>
         </div>
 
@@ -461,7 +459,7 @@ export function TradePage({
                             type="button"
                             className="btn btn-sm btn-primary"
                             disabled={submitting}
-                            onClick={() => handleTakeCounterOffer(o.id)}
+                            onClick={() => void handleTakeCounterOffer(o)}
                           >
                             Take Offer
                           </button>

@@ -1,9 +1,9 @@
 import type { ReactNode } from 'react';
 import { linkTo } from '../tabs';
+import { TestCoins } from './TestCoins';
 
 /** The smallest hedge for the shortest time, at a premium for which our bot takes the other side. */
 const FIRST_HEDGE = linkTo('auction', { tenor: '1D', side: 'short', lots: '1', premium: '30' });
-const FAUCET = 'https://tbch.googol.cash/';
 export const PROBLEMS = 'https://github.com/CyberAshven/optn-hedge/issues/new';
 
 function Step({ title, action, children }: { title: string; action: ReactNode; children: ReactNode }) {
@@ -19,7 +19,16 @@ function Step({ title, action, children }: { title: string; action: ReactNode; c
 const away = { target: '_blank', rel: 'noreferrer' } as const;
 
 /** What a tester can do here, from the first coin to the report of a problem. */
-export function TestGuide({ hasOptions, onOpenWallet }: { hasOptions: boolean; onOpenWallet: () => void }) {
+export function TestGuide({
+  hasOptions,
+  testAddress,
+  onOpenWallet,
+}: {
+  hasOptions: boolean;
+  /** Where a connected wallet gets its test coins. */
+  testAddress: string | null;
+  onOpenWallet: () => void;
+}) {
   return (
     <section style={{ marginTop: 10, marginBottom: 34 }}>
       <h2 style={{ marginBottom: 4 }}>Try it with test coins</h2>
@@ -41,13 +50,16 @@ export function TestGuide({ hasOptions, onOpenWallet }: { hasOptions: boolean; o
         <Step
           title="Get test coins"
           action={
-            <a className="btn btn-sm" href={FAUCET} {...away}>
-              Open the faucet
-            </a>
+            testAddress ? (
+              <TestCoins address={testAddress} network="chipnet" />
+            ) : (
+              <button type="button" className="btn btn-sm" onClick={onOpenWallet}>
+                Connect a wallet first
+              </button>
+            )
           }
         >
-          The faucet gives enough for an option. A hedge of 10 USD locks about 0.06 BCH, so ask whoever sent you this
-          link for more.
+          They arrive a few seconds after you ask, and are enough for several trades. Each address gets some once a day.
         </Step>
         <Step
           title="Trade in the auction"
@@ -57,19 +69,30 @@ export function TestGuide({ hasOptions, onOpenWallet }: { hasOptions: boolean; o
             </a>
           }
         >
-          Hold 10 USD of BCH at its dollar value for a day. The form is filled in: sign the order, open the contract and
-          follow its two steps. It pays out by itself a day later.
+          Hold 10 USD of BCH at its dollar value for a day. The form is filled in: sign the order and wait for the next
+          price, a minute at most. Then the page asks you to fund the contract. It pays out by itself a day later.
         </Step>
         <Step
-          title="Make an offer on the chain"
+          title="Take an offer from the order book"
+          action={
+            <a className="btn btn-sm" href="#orderbook">
+              Open the order book
+            </a>
+          }
+        >
+          Here the maker chooses all terms. Our bot always has some offers there, also for two hours only, so you can see
+          a contract from its start to the payout. Or post one of your own: the bot takes it if it does not cost more.
+        </Step>
+        <Step
+          title="Make or fill an offer on the chain"
           action={
             <a className="btn btn-sm" href="#offers">
               Open the offers
             </a>
           }
         >
-          Lock your side of a hedge in one transaction. Somebody else can fill it at any time, and until then you can
-          take it back.
+          Lock your side of a hedge in one transaction. Somebody else can fill it at any time, also while you are away,
+          and until then you can take it back.
         </Step>
         {hasOptions && (
           <Step

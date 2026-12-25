@@ -34,7 +34,7 @@ use std::collections::BTreeSet;
 /// Highest settlement fee a signer accepts, of the nominal value. The longest contracts cost 0.83%.
 pub const MAX_FEE_BPS: i64 = 100;
 /// Miner fees, contract dust, payout miner fee and change too small to send back.
-const FIXED_ALLOWANCE: i128 = 4_600;
+pub(crate) const FIXED_ALLOWANCE: i128 = 4_600;
 /// A contract whose start price is further than this from the current one is refused.
 const MAX_PRICE_MOVE_BPS: i128 = 100;
 
@@ -227,12 +227,44 @@ impl OwnOrder<'_> {
     }
 }
 
-/// A contract whose terms passed [`check_matched_contract`].
+/// A contract that has the terms its signer agreed to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct MatchedContract {
+pub struct AgreedContract {
     pub start: PriceMessage,
-    pub lots: i64,
-    pub amounts: HedgeAmounts,
+    /// What it holds for its two sides together.
+    pub payout_sats: i128,
+    /// The most that the signer can end up paying for it, miner fees included.
+    pub cost_limit: i128,
+}
+
+/// Checks that a contract has the key of `own` on their side and starts at a price
+/// that the oracle signed, that is recent and that is near `current_price`.
+pub(crate) fn check_start(
+    contract: &Contract,
+    own: (Side, &str),
+    oracle: &Oracle,
+    current_price: i64,
+    now_seconds: i64,
+) -> Result<PriceMessage> {
+    let (side, public_key) = own;
+    if contract.public_key(side) != public_key {
+        bail!(
+            "The contract does not have your key on the {} side.",
+            side.as_str()
+        );
+    }
+    let signed = SignedPrice {
+        message_hex: contract.starting_oracle_message.clone(),
+        signature_hex: contract.starting_oracle_signature.clone(),
+    };
+    let start = check_signed_price_age(
+        &signed,
+        &oracle.public_key,
+        now_seconds,
+        MAX_MATCHED_PRICE_AGE_SECONDS,
+    )?;
+    check_price_move(start.price, current_price)?;
+    Ok(start)
 }
 
 /// Checks that a contract the matcher made out of `order` has the terms of its
@@ -245,25 +277,10 @@ pub fn check_matched_contract(
     oracle: &Oracle,
     current_price: i64,
     now_seconds: i64,
-) -> Result<MatchedContract> {
-    if contract.public_key(order.side) != order.public_key {
-        bail!(
-            "The contract does not have your key on the {} side.",
-            order.side.as_str()
-        );
-    }
+) -> Result<AgreedContract> {
+    let own = (order.side, order.public_key);
+    let start = check_start(contract, own, oracle, current_price, now_seconds)?;
     let shape = offer_shape_for_series(&parse_series_id(order.series_id)?, oracle);
-    let signed = SignedPrice {
-        message_hex: contract.starting_oracle_message.clone(),
-        signature_hex: contract.starting_oracle_signature.clone(),
-    };
-    let start = check_signed_price_age(
-        &signed,
-        &oracle.public_key,
-        now_seconds,
-        MAX_MATCHED_PRICE_AGE_SECONDS,
-    )?;
-    check_price_move(start.price, current_price)?;
     let lots = contract.nominal_units / shape.nominal_units_per_lot as f64;
     if lots.fract() != 0.0 || !(1.0..=order.lots as f64).contains(&lots) {
         bail!(
@@ -271,8 +288,7 @@ pub fn check_matched_contract(
             order.lots
         );
     }
-    let lots = lots as i64;
-    let amounts = hedge_amounts(&shape, start.price, lots);
+    let amounts = hedge_amounts(&shape, start.price, lots as i64);
     let script = hedge_redeem_script(
         &shape,
         &amounts,
@@ -287,17 +303,16 @@ pub fn check_matched_contract(
             order.series_id
         );
     }
-    Ok(MatchedContract {
+    Ok(AgreedContract {
         start,
-        lots,
-        amounts,
+        payout_sats: amounts.payout_sats,
+        cost_limit: cost_limit(order.side, &amounts, order.limit_premium_bps, MAX_FEE_BPS),
     })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckedFunding {
     pub transaction: Transaction,
-    pub contract: MatchedContract,
     /// Everything the signer's coins pay, miner fees included.
     pub pays: i128,
 }
@@ -309,19 +324,15 @@ pub struct OwnCoins<'a> {
     pub change_address: &'a str,
 }
 
-/// Checks a two-party funding transaction before one side signs it: the
-/// contract is the one ordered and gets its full amount, and the signer pays no
-/// more than its order allows.
+/// Checks a two-party funding transaction before one side signs it: `contract`,
+/// which passed as `agreed`, gets its full amount, and the signer pays no more
+/// than it agreed to.
 pub fn check_prepared_funding(
     contract: &Contract,
     unsigned_transaction_hex: &str,
-    order: &OwnOrder,
+    agreed: &AgreedContract,
     own: &OwnCoins,
-    oracle: &Oracle,
-    current_price: i64,
-    now_seconds: i64,
 ) -> Result<CheckedFunding> {
-    let matched = check_matched_contract(contract, order, oracle, current_price, now_seconds)?;
     let transaction = read_prepared(unsigned_transaction_hex)?;
 
     // The other half of the contract's coins may only be promised, so the
@@ -334,9 +345,8 @@ pub fn check_prepared_funding(
         .filter(|output| output.locking_field == locking)
         .map(TxOutput::sats)
         .sum();
-    let needed = matched.amounts.payout_sats
-        + crate::ANYHEDGE_DUST
-        + Parameters::of(contract)?.payout_miner_fee();
+    let needed =
+        agreed.payout_sats + crate::ANYHEDGE_DUST + Parameters::of(contract)?.payout_miner_fee();
     if held != needed {
         bail!("The transaction puts {held} sats into the contract instead of {needed}.");
     }
@@ -360,20 +370,11 @@ pub fn check_prepared_funding(
         .map(TxOutput::sats)
         .sum();
     let pays = spent - returned;
-    let limit = cost_limit(
-        order.side,
-        &matched.amounts,
-        order.limit_premium_bps,
-        MAX_FEE_BPS,
-    );
+    let limit = agreed.cost_limit;
     if pays > limit {
         bail!("The contract costs you {pays} sats; at most {limit} is right.");
     }
-    Ok(CheckedFunding {
-        transaction,
-        contract: matched,
-        pays,
-    })
+    Ok(CheckedFunding { transaction, pays })
 }
 
 /// Rebuilds the early close the server proposes. The caller shows
@@ -656,7 +657,9 @@ mod tests {
             current: i64,
             now: i64,
         ) -> Result<CheckedFunding> {
-            check_prepared_funding(&self.contract, hex, order, own, &oracle(), current, now)
+            let contract = &self.contract;
+            let agreed = check_matched_contract(contract, order, &oracle(), current, now)?;
+            check_prepared_funding(contract, hex, &agreed, own)
         }
     }
 
@@ -671,8 +674,7 @@ mod tests {
             lots: 4,
             limit_premium_bps: 25,
         };
-        let checked = good.check(&good.hex, &order, NOW + 3_600).unwrap();
-        assert_eq!(checked.contract.lots, 4);
+        assert!(good.check(&good.hex, &order, NOW + 3_600).is_ok());
         assert!(good.check(&good.hex, &order, NOW + 3_601).is_err());
         let own = OwnCoins {
             coins: &good.coins,

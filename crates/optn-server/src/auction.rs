@@ -18,7 +18,7 @@ use optn_core::series::{
     list_series_ids, lots_to_nominal_units, parse_series_id, premium_satoshis, shape_of,
     tenor_seconds, SeriesId, LOT_CURRENCY_UNITS,
 };
-use optn_core::types::{Contract, Mode, Side};
+use optn_core::types::{Contract, ContractStatus, Mode, Side};
 use optn_core::{bail, Error, Result, ANYHEDGE_DUST, SATS_PER_BCH};
 use optn_match::{
     cancel_signing_digest, clear_batch, order_signing_digest, BatchInput, BatchResult, Fill,
@@ -241,6 +241,31 @@ impl App {
             }
         }
         Ok(())
+    }
+
+    /// The coins that an open order or the funding of a contract waits for.
+    pub fn coins_in_use(&self) -> HashSet<String> {
+        let mut coins = HashSet::new();
+        for order in self.store.orders() {
+            if order.status == OrderStatus::Open {
+                coins.extend(order.funding_outpoints.iter().cloned());
+            }
+        }
+        for contract in self.store.contracts() {
+            if contract.status != ContractStatus::AwaitingFunding {
+                continue;
+            }
+            let orders = [&contract.short_order_id, &contract.long_order_id];
+            for order in orders.into_iter().flatten() {
+                let order = self.store.order(order);
+                coins.extend(order.iter().flat_map(|o| o.funding_outpoints.clone()));
+            }
+            let sessions = contract.funding_session.iter();
+            for side in sessions.flat_map(|s| [&s.short, &s.long]).flatten() {
+                coins.extend(side.inputs.iter().map(|input| input.outpoint()));
+            }
+        }
+        coins
     }
 
     pub async fn submit_order(&self, request: SubmitOrderRequest) -> Result<SeriesOrder> {

@@ -1,7 +1,7 @@
 import { api } from '../api';
 import { loadCore, type OfferForm } from '../core/core';
 import type { OnchainOffer, OraclePriceTick } from '../types';
-import { keyOf, nowSeconds, outpointOf, sign, walletCoins } from './sign';
+import { coinsWith, freeCoins, keyOf, nowSeconds, outpointOf, sign } from './sign';
 import type { WizardConnectWallet } from './wizardConnect';
 
 /**
@@ -14,7 +14,7 @@ export async function postOnchainOffer(
   form: OfferForm,
   tick: OraclePriceTick,
 ): Promise<OnchainOffer> {
-  const [core, coins] = await Promise.all([loadCore(), walletCoins(wallet)]);
+  const [core, coins] = await Promise.all([loadCore(), freeCoins(wallet)]);
   const draft = core('postOffer', { form, tick, wallet: coins, now: nowSeconds() });
   return (await api.submitOnchainOffer({ transactionHex: await sign(wallet, draft) })).offer;
 }
@@ -25,9 +25,9 @@ export async function takeOnchainOffer(
   lots: number,
   tick: OraclePriceTick,
 ): Promise<{ offer: OnchainOffer; contractAddress: string }> {
-  const [core, held] = await Promise.all([loadCore(), walletCoins(wallet)]);
+  const core = await loadCore();
   const satoshis = core('takeFunds', { terms: offer.terms, price: tick.priceValue, lots });
-  const coins = core('chooseCoins', { wallet: held, satoshis });
+  const coins = await coinsWith(core, wallet, satoshis);
   const takerPubkey = coins[0].publicKey;
   const changeAddress = keyOf(wallet, takerPubkey).address;
   const { prepared } = await api.prepareOnchainTake(offer.id, {

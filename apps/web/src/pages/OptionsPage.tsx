@@ -125,7 +125,7 @@ function Balance({ coins, token }: { coins: OwnedCoin[]; token: DollarToken }) {
     <span>
       You have <strong className="mono">{dollarText(dollars, token)}</strong> and{' '}
       <strong className="mono">{bchText(satoshis)}</strong>.
-      {satoshis === 0n && ' Get some chipnet BCH from a faucet such as tbch.googol.cash first.'}
+      {satoshis === 0n && ' The wallet window at the top has test coins for you.'}
     </span>
   );
 }

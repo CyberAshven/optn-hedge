@@ -25,15 +25,28 @@
 //! - `MM_OPTION_VOLATILITY` how far BCH moves in a year, in percent (default 70)
 //! - `MM_OPTION_MARGIN_BPS` what to ask above the fair premium, in bps of the BCH (default 100)
 //! - `MM_OPTION_MAX_SATS`  most BCH the options of each kind are about, on offer and sold (default 100000000)
+//! - `MM_ONCHAIN_SERIES`   series in which to keep an on-chain offer on each side, as a comma list (default none)
+//! - `MM_ONCHAIN_LOTS`     lots of each of these offers (default `MM_LOTS`)
+//! - `MM_DIRECT_HOURS`     how long contracts with free terms run, as a comma list of hours: the bot offers them to both sides, and takes offers of others (default none)
+//! - `MM_DIRECT_BCH`       what the bot puts up in each of its offers with free terms, in BCH (default 0.1)
+//! - `MM_DIRECT_PREMIUM_BPS` what the other side pays the bot for a contract with free terms, in bps of what the maker puts up (default `MM_HALF_SPREAD_BPS`)
+//! - `MM_DIRECT_MAX_SATS`  most satoshis for one contract with free terms (default 100000000)
+//! - `MM_SPARE_COINS`      coins of the size of a quote to have ready: the bot splits large coins and merges small ones for it, 0 = never (default 3)
+//! - `MM_TEST_COINS_SATS`  test coins for each address that asks the server for some, not on mainnet, 0 = none (default 0)
+//! - `MM_TEST_COINS_DAILY_SATS` most test coins to give away in 24 hours, in sats (default 2000000000)
 //! - `MM_POLL_SECONDS`     funding check interval (default 5)
 //! - `MM_REQUOTE_SECONDS`  quote refresh interval (default 30)
 
 use optn_core::address::Network;
 use optn_core::crypto::Key;
+use optn_core::oracle::Oracle;
 use optn_core::premium::USUAL_VOLATILITY;
 use optn_core::tokens::dollar_tokens;
+use optn_mm::coins::Gifts;
+use optn_mm::direct::Desk;
 use optn_mm::http::Endpoint;
 use optn_mm::keeper::dollar_oracle;
+use optn_mm::onchain::Board;
 use optn_mm::writer::Shelf;
 use optn_mm::{Bot, Config};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -55,11 +68,67 @@ fn env_num<T: std::str::FromStr>(name: &str, default: T) -> Result<T, String> {
     }
 }
 
+/// A comma list. Empty entries do not count.
+fn env_list(name: &str, default: &str) -> Vec<String> {
+    let list = env_or(name, default);
+    let entries = list.split(',').map(str::trim);
+    let entries = entries.filter(|entry| !entry.is_empty());
+    entries.map(String::from).collect()
+}
+
+/// The offers with free terms to make and to take, if any.
+fn desk(half_spread_bps: i32) -> Result<Option<Desk>, String> {
+    let hours = env_list("MM_DIRECT_HOURS", "");
+    let hours: Result<Vec<i64>, _> = hours.iter().map(|hours| hours.parse()).collect();
+    let desk = Desk {
+        hours: hours.map_err(|_| "MM_DIRECT_HOURS is a list of numbers, such as 2,24,168")?,
+        collateral_bch: env_num("MM_DIRECT_BCH", 0.1)?,
+        premium_bps: env_num("MM_DIRECT_PREMIUM_BPS", half_spread_bps.into())?,
+        most_satoshis: env_num("MM_DIRECT_MAX_SATS", 100_000_000)?,
+    };
+    if desk.hours.is_empty() {
+        return Ok(None);
+    }
+    // The server refuses what is outside of this.
+    if !(-500..=500).contains(&desk.premium_bps) || !(desk.collateral_bch > 0.0005) {
+        return Err(
+            "MM_DIRECT_PREMIUM_BPS is at most 500, and MM_DIRECT_BCH more than 0.0005".into(),
+        );
+    }
+    Ok(Some(desk))
+}
+
+/// The offers to keep on the chain, if any.
+fn board(lots: u32) -> Result<Option<Board>, String> {
+    let board = Board {
+        series: env_list("MM_ONCHAIN_SERIES", ""),
+        lots: env_num("MM_ONCHAIN_LOTS", lots.into())?,
+    };
+    if board.lots < 1 {
+        return Err("MM_ONCHAIN_LOTS must be at least 1".into());
+    }
+    Ok(Some(board).filter(|board| !board.series.is_empty()))
+}
+
+/// The test coins to give away, if any.
+fn gifts(network: Network) -> Result<Option<Gifts>, String> {
+    let gifts = Gifts {
+        satoshis: env_num("MM_TEST_COINS_SATS", 0)?,
+        daily_satoshis: env_num("MM_TEST_COINS_DAILY_SATS", 2_000_000_000)?,
+    };
+    if gifts.satoshis <= 0 {
+        return Ok(None);
+    }
+    if network == Network::Mainnet {
+        return Err("MM_TEST_COINS_SATS: coins of mainnet are not for giving away".into());
+    }
+    Ok(Some(gifts))
+}
+
 /// The options to keep on offer, if any.
 fn shelf(network: Network) -> Result<Option<Shelf>, String> {
-    let days = env_or("MM_OPTION_DAYS", "");
-    let days = days.split(',').map(str::trim).filter(|day| !day.is_empty());
-    let days: Result<Vec<i64>, _> = days.map(str::parse).collect();
+    let days = env_list("MM_OPTION_DAYS", "");
+    let days: Result<Vec<i64>, _> = days.iter().map(|day| day.parse()).collect();
     let shelf = Shelf {
         days: days.map_err(|_| "MM_OPTION_DAYS is a list of numbers, such as 1,7,30")?,
         satoshis: env_num("MM_OPTION_SATS", 1_000_000)?,
@@ -105,6 +174,23 @@ fn print_log(lines: Result<Vec<String>, String>) {
     }
 }
 
+/// What others are waiting for right now.
+fn check_in(bot: &mut Bot) {
+    print_log(bot.handle_funding(now_ms() / 1_000));
+    print_log(bot.give_test_coins(now_ms() / 1_000));
+}
+
+/// Everything that can wait for half a minute.
+fn look_around(bot: &mut Bot, dollar: &Oracle) {
+    print_log(bot.prepare_coins(now_ms() / 1_000));
+    print_log(bot.refresh_quotes(now_ms()));
+    print_log(bot.post_offers(now_ms() / 1_000));
+    print_log(bot.take_offers(now_ms() / 1_000));
+    print_log(bot.trade_directly(now_ms()));
+    print_log(bot.settle_options(dollar, now_ms() / 1_000));
+    print_log(bot.write_options(dollar, now_ms() / 1_000));
+}
+
 fn run() -> Result<(), String> {
     let command = std::env::args().nth(1).unwrap_or_else(|| "run".to_string());
     let network = match env_or("MM_NETWORK", "chipnet").as_str() {
@@ -117,15 +203,12 @@ fn run() -> Result<(), String> {
         }
     };
     let lots = env_num("MM_LOTS", 1u32)?;
+    let half_spread_bps = env_num("MM_HALF_SPREAD_BPS", 25i32)?;
     let config = Config {
-        series: env_or("MM_SERIES", "USD-HEDGE-1D,USD-LONG_2X-1D")
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect(),
+        series: env_list("MM_SERIES", "USD-HEDGE-1D,USD-LONG_2X-1D"),
         lots,
         mid_bps: env_num("MM_MID_BPS", 0i32)?,
-        half_spread_bps: env_num("MM_HALF_SPREAD_BPS", 25i32)?,
+        half_spread_bps,
         take_lots: env_num("MM_TAKE_LOTS", lots)?,
         max_fee_bps: env_num("MM_MAX_FEE_BPS", 100u32)?,
         settle_margin_bps: match env_or("MM_SETTLE_MARGIN_BPS", "50").as_str() {
@@ -134,6 +217,10 @@ fn run() -> Result<(), String> {
         },
         settle_daily_satoshis: env_num("MM_SETTLE_DAILY_SATS", 100_000_000i64)?,
         shelf: shelf(network)?,
+        board: board(lots)?,
+        desk: desk(half_spread_bps)?,
+        spare_coins: env_num("MM_SPARE_COINS", 3)?,
+        gifts: gifts(network)?,
         network,
     };
     if config.lots == 0 || config.half_spread_bps < 0 {
@@ -151,11 +238,8 @@ fn run() -> Result<(), String> {
             Ok(())
         }
         "once" => {
-            print_log(bot.handle_funding(now_ms() / 1000));
-            print_log(bot.refresh_quotes(now_ms()));
-            print_log(bot.take_offers(now_ms() / 1000));
-            print_log(bot.settle_options(&dollar, now_ms() / 1000));
-            print_log(bot.write_options(&dollar, now_ms() / 1000));
+            check_in(&mut bot);
+            look_around(&mut bot, &dollar);
             Ok(())
         }
         "run" => {
@@ -167,12 +251,9 @@ fn run() -> Result<(), String> {
             );
             let mut last_quote: Option<Instant> = None;
             loop {
-                print_log(bot.handle_funding(now_ms() / 1000));
+                check_in(&mut bot);
                 if last_quote.is_none_or(|t| t.elapsed() >= requote) {
-                    print_log(bot.refresh_quotes(now_ms()));
-                    print_log(bot.take_offers(now_ms() / 1000));
-                    print_log(bot.settle_options(&dollar, now_ms() / 1000));
-                    print_log(bot.write_options(&dollar, now_ms() / 1000));
+                    look_around(&mut bot, &dollar);
                     last_quote = Some(Instant::now());
                 }
                 std::thread::sleep(poll);

@@ -10,6 +10,7 @@ mod backup;
 mod chain;
 mod close;
 mod config;
+mod faucet;
 mod funding;
 mod guard;
 mod http;
