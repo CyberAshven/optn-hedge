@@ -79,7 +79,7 @@ impl App {
                 config.chainlink_rpc_urls.clone(),
                 config.guard_max_deviation_bps,
             ),
-            limiter: RateLimiter::new(&config.limits, config.ws_max_per_ip),
+            limiter: RateLimiter::new(&config.limits, config.max_connections),
             events: broadcast::channel(EVENT_BACKLOG).0,
             locks: Locks::default(),
             book: Mutex::new(()),

@@ -1,7 +1,7 @@
 //! Settings, all read from environment variables.
 
 use crate::chain::ServerAddress;
-use crate::limits::{Limits, TrustProxy};
+use crate::limits::{Limits, MaxConnections, TrustProxy};
 use optn_core::address::{address_to_locking_bytecode, Network};
 use optn_core::fees::{FeeConfig, ADDRESS_PLACEHOLDER};
 use optn_core::{bail, Result};
@@ -58,8 +58,7 @@ pub struct Config {
     pub backups_kept: usize,
     pub trust_proxy: TrustProxy,
     pub limits: Limits,
-    /// Open WebSocket connections per client address; 0 is no limit.
-    pub ws_max_per_ip: usize,
+    pub max_connections: MaxConnections,
 }
 
 /// Reads settings by name. One that is not understood stops the start.
@@ -229,7 +228,10 @@ impl Config {
             backups_kept: settings.number("BACKUP_KEEP", 1, 28)? as usize,
             trust_proxy: settings.trust_proxy()?,
             limits: settings.limits()?,
-            ws_max_per_ip: settings.number("WS_MAX_PER_IP", 0, 20)? as usize,
+            max_connections: MaxConnections {
+                per_client: settings.number("WS_MAX_PER_IP", 0, 20)? as usize,
+                in_total: settings.number("WS_MAX_TOTAL", 0, 1_000)? as usize,
+            },
         })
     }
 }

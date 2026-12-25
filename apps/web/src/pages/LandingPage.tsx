@@ -1,5 +1,7 @@
 import { ArrowRight, FileCheck2, Lock, Scale, Shield } from 'lucide-react';
 import type { OracleWithTick } from '../api';
+import { TestGuide } from '../components/TestGuide';
+import { fileOfPage } from '../server';
 import type { PageTab } from '../tabs';
 
 interface LandingPageProps {
@@ -8,7 +10,10 @@ interface LandingPageProps {
   contractsCount: number;
   /** The option contract can be tried on this server. */
   hasOptions: boolean;
+  /** Everything here is done with test coins. */
+  onChipnet: boolean;
   onNavigate: (tab: PageTab) => void;
+  onOpenWallet: () => void;
 }
 
 export function LandingPage({
@@ -16,7 +21,9 @@ export function LandingPage({
   openOffersCount,
   contractsCount,
   hasOptions,
+  onChipnet,
   onNavigate,
+  onOpenWallet,
 }: LandingPageProps) {
   const openFeeds = oracles.filter((oracle) => oracle.openForNewContracts);
 
@@ -85,6 +92,8 @@ export function LandingPage({
           </div>
         </div>
       </section>
+
+      {onChipnet && <TestGuide hasOptions={hasOptions} onOpenWallet={onOpenWallet} />}
 
       <section style={{ marginTop: 10 }}>
         <h2 style={{ marginBottom: 4 }}>Two contracts: with an oracle, and without one</h2>
@@ -202,7 +211,7 @@ export function LandingPage({
             <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
               <a
                 className="btn btn-sm"
-                href="/docs/archive/AnyHedge_Whitepaper.pdf"
+                href={fileOfPage('docs/archive/AnyHedge_Whitepaper.pdf')}
                 target="_blank"
                 rel="noreferrer"
               >
@@ -210,7 +219,7 @@ export function LandingPage({
               </a>
               <a
                 className="btn btn-sm"
-                href="/docs/archive/AnyHedge_Numerical_Analysis_Audit.pdf"
+                href={fileOfPage('docs/archive/AnyHedge_Numerical_Analysis_Audit.pdf')}
                 target="_blank"
                 rel="noreferrer"
               >

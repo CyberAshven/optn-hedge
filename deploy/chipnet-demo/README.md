@@ -1,6 +1,6 @@
 # Chipnet demo
 
-A public test deployment on BCH chipnet (test coins, no real value): the server, a relay for the oracle prices, the web app and the reference market maker (`crates/optn-mm`), each in a locked-down container (read-only filesystem, no Linux capabilities, non-root where the image allows, memory and process limits). Only the web container is published, on `127.0.0.1`.
+A public test deployment on BCH chipnet (test coins, no real value): the server, a relay for the oracle prices, the web app and the reference market maker (`crates/optn-mm`), each in a locked-down container (read-only filesystem, no Linux capabilities, non-root where the image allows, memory, CPU and process limits). Only the web container is published, on `127.0.0.1`.
 
 1. Create `deploy/chipnet-demo/.env` (never commit it):
 
@@ -20,6 +20,17 @@ A public test deployment on BCH chipnet (test coins, no real value): the server,
    ```
 
 Testers need a chipnet wallet that supports WizardConnect (Paytaca or Selene in chipnet mode) and some chipnet coins.
+
+## The page on another host
+
+The page does not have to come from this computer. [pages.yml](../../.github/workflows/pages.yml) puts it on GitHub Pages, where it uses the server at the address from step 4. That address is in the repository secret `DEMO_SERVER_URL`, for example `https://host.example:8443` without a slash at the end, so it stands in no file here and in no public log. Start the workflow after each update of the demo, so that the page fits the server:
+
+```bash
+gh secret set DEMO_SERVER_URL     # once; asks for the address
+gh workflow run pages.yml
+```
+
+`VITE_SERVER_URL=https://host.example:8443 npm run build` writes such a page to `apps/web/dist` for any other web server. While the demo is away, the page says so and keeps trying.
 
 ## Update it
 

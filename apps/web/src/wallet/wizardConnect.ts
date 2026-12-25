@@ -5,6 +5,7 @@ import {
   hash160,
 } from '@bitauth/libauth';
 import type { DappConnectionManager } from '@wizardconnect/dapp';
+import { fileOfPage } from '../server';
 import { relayContractFields } from './relaySourceOutput';
 import type { DappRelayResult } from '@wizardconnect/core';
 
@@ -74,7 +75,8 @@ export class WizardConnectWallet {
       import('@wizardconnect/dapp'),
     ]);
     this.readyHandled = false;
-    const manager = new DappConnectionManager('OPTN Hedge', `${location.origin}/optn-hedge-logo.svg`, {
+    const logo = new URL(fileOfPage('optn-hedge-logo.svg'), location.origin).href;
+    const manager = new DappConnectionManager('OPTN Hedge', logo, {
       session: { key: SESSION_KEY },
     });
     const relay = initiateDappRelay(

@@ -1,6 +1,7 @@
 import { Wallet, ShieldCheck } from 'lucide-react';
 import type { OracleRelayStatusDto } from '../types';
 import type { OracleWithTick } from '../api';
+import { fileOfPage } from '../server';
 import type { PageTab } from '../tabs';
 
 export interface UserIdentity {
@@ -63,7 +64,7 @@ export function Navbar({
             if (e.key === 'Enter') onNavigate('home');
           }}
         >
-          <img src="/optn-hedge-logo.svg" alt="OPTN Hedge" />
+          <img src={fileOfPage('optn-hedge-logo.svg')} alt="OPTN Hedge" />
           <span>OPTN Hedge</span>
           <span className="brand-badge">OPTN LABS</span>
         </div>
@@ -83,8 +84,8 @@ export function Navbar({
 
         <div className="nav-right">
           <span className="pill mono" title={sourceLabel}>
-            <span className="dot-live" />
-            {usdPrice !== undefined ? `BCH $${usdPrice.toFixed(2)}` : 'Oracle Live'}
+            {usdPrice !== undefined && <span className="dot-live" />}
+            {usdPrice !== undefined ? `BCH $${usdPrice.toFixed(2)}` : 'No price yet'}
           </span>
 
           <button

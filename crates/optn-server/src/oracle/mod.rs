@@ -14,7 +14,7 @@ use crate::background::{Rounds, Stop, LIMITER_CLEANUP};
 use crate::chain::all;
 use crate::config::{Settings, DEFAULT_RELAY_URL};
 use crate::http::{host, Http};
-use crate::limits::{Limits, RateLimiter, TrustProxy};
+use crate::limits::{Limits, MaxConnections, RateLimiter, TrustProxy};
 use crate::prices::{newest, read_relay, MAX_HISTORY};
 use archive::Archive;
 use axum::extract::{ConnectInfo, Request, State};
@@ -282,7 +282,7 @@ impl Service {
             None => None,
         };
         Ok(Service {
-            limiter: RateLimiter::new(&config.limits, 0),
+            limiter: RateLimiter::new(&config.limits, MaxConnections::default()),
             config,
             archive,
             signer,

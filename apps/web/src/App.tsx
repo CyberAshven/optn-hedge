@@ -19,6 +19,7 @@ import { OnchainOffersPage } from './pages/OnchainOffersPage';
 import { OptionsPage } from './pages/OptionsPage';
 import { OrderbookPage } from './pages/OrderbookPage';
 import { TradePage } from './pages/TradePage';
+import { fileOfPage, followServer } from './server';
 import { readLink, type PageTab } from './tabs';
 
 const STORAGE_IDENTITY_KEY = 'optn_hedge_identity_v1';
@@ -41,6 +42,7 @@ export function App() {
   const [selectedContractAddr, setSelectedContractAddr] = useState<
     string | null
   >(null);
+  const [serverAway, setServerAway] = useState(false);
   const [network, setNetwork] = useState<Network>('mainnet');
   const [hasOptions, setHasOptions] = useState(false);
   // Only a server that has options can show their page.
@@ -103,35 +105,9 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    void refreshAll();
-  }, [refreshAll]);
-
-  useEffect(() => {
     const follow = () => setHash(window.location.hash);
     window.addEventListener('hashchange', follow);
     return () => window.removeEventListener('hashchange', follow);
-  }, []);
-
-  // One WizardConnect wallet per page load, on the server's network.
-  useEffect(() => {
-    let unsubscribe: (() => void) | undefined;
-    let cancelled = false;
-    api
-      .health()
-      .catch((): Awaited<ReturnType<typeof api.health>> => ({ network: 'mainnet' }))
-      .then((health) => {
-        if (cancelled) return;
-        setNetwork(health.network);
-        setHasOptions(health.options === true);
-        const instance = new WizardConnectWallet(health.network === 'chipnet' ? 'bchtest' : 'bitcoincash');
-        unsubscribe = instance.subscribe(setWalletStatus);
-        setWallet(instance);
-        void instance.resume();
-      });
-    return () => {
-      cancelled = true;
-      unsubscribe?.();
-    };
   }, []);
 
   // A paired wallet becomes the identity for offers and contracts.
@@ -151,12 +127,10 @@ export function App() {
   }, [walletStatus.state, walletStatus.walletName, wallet]);
 
   useEffect(() => {
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
-
-    ws.onmessage = (evt) => {
+    let unsubscribe: (() => void) | undefined;
+    const receive = (text: string) => {
       try {
-        const msg = JSON.parse(evt.data as string) as {
+        const msg = JSON.parse(text) as {
           type: string;
           ticks?: OraclePriceTick[];
           oracleStatus?: OracleRelayStatusDto;
@@ -208,9 +182,27 @@ export function App() {
         // Ignore malformed socket frames
       }
     };
-
-    return () => ws.close();
-  }, []);
+    const stop = followServer(api.health, {
+      here: (health) => {
+        setServerAway(false);
+        setNetwork(health.network);
+        setHasOptions(health.options === true);
+        void refreshAll();
+        // One WizardConnect wallet per page load, and none before the server has named its network.
+        if (unsubscribe) return;
+        const instance = new WizardConnectWallet(health.network === 'chipnet' ? 'bchtest' : 'bitcoincash');
+        unsubscribe = instance.subscribe(setWalletStatus);
+        setWallet(instance);
+        void instance.resume();
+      },
+      away: () => setServerAway(true),
+      message: receive,
+    });
+    return () => {
+      stop();
+      unsubscribe?.();
+    };
+  }, [refreshAll]);
 
   const handleOfferCreated = (
     offer: EnrichedP2POffer,
@@ -260,13 +252,21 @@ export function App() {
       />
 
       <main className="container main">
+        {serverAway && (
+          <div className="alert alert-error" role="status">
+            The server of this site does not answer right now. Contracts on the chain stay as they are. This page keeps
+            trying.
+          </div>
+        )}
         {activeTab === 'home' && (
           <LandingPage
             oracles={oracles}
             openOffersCount={offers.length}
             contractsCount={contracts.length}
             hasOptions={hasOptions}
+            onChipnet={network === 'chipnet'}
             onNavigate={openTab}
+            onOpenWallet={() => setWalletOpen(true)}
           />
         )}
         {activeTab === 'market' && <MarketPage hasOptions={hasOptions} />}
@@ -357,14 +357,14 @@ export function App() {
           </span>
           <div style={{ display: 'flex', gap: 16 }}>
             <a
-              href="/docs/archive/AnyHedge_Whitepaper.pdf"
+              href={fileOfPage('docs/archive/AnyHedge_Whitepaper.pdf')}
               target="_blank"
               rel="noreferrer"
             >
               Whitepaper
             </a>
             <a
-              href="/docs/archive/AnyHedge_Numerical_Analysis_Audit.pdf"
+              href={fileOfPage('docs/archive/AnyHedge_Numerical_Analysis_Audit.pdf')}
               target="_blank"
               rel="noreferrer"
             >

@@ -1773,7 +1773,7 @@ async fn pages_hear_what_happens() {
     // One connection per address is the limit here; the next one is told so.
     let (kind, content) = Socket::open(&api).await.next().await;
     assert_eq!((kind, &content[..2]), (8, &1008u16.to_be_bytes()[..]));
-    assert!(content.ends_with(b"Too many connections from this address."));
+    assert!(content.ends_with(b"Too many connections."));
     drop(page);
     let reopened = timeout(Duration::from_secs(5), async {
         while Socket::open(&api).await.next().await.0 != 1 {}

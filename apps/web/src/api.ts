@@ -24,6 +24,7 @@ import type {
   TakeOnchainOfferRequest,
 } from './types';
 import type { Assets, Holding, OptionTerms } from './core/core';
+import { SERVER } from './server';
 
 export type OracleWithTick = OracleCatalogEntry & {
   latestTick: OraclePriceTick | null;
@@ -51,10 +52,9 @@ export interface OptionRecord {
 }
 
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
-    ...init,
-  });
+  // Without a body there is nothing to name the type of, and a browser would ask a server on another host first.
+  const type: HeadersInit = init?.body ? { 'Content-Type': 'application/json' } : {};
+  const res = await fetch(`${SERVER}${url}`, { ...init, headers: { ...type, ...init?.headers } });
   const text = await res.text();
   const data = text ? (JSON.parse(text) as unknown) : {};
   if (!res.ok) {
@@ -128,7 +128,7 @@ export const api = {
       /** Options without an oracle can be traded here. */
       options?: boolean;
       priceGuard?: PriceGuardStatusDto;
-    }>('/api/v1/health'),
+    }>('/api/v1/health', { signal: AbortSignal.timeout(10_000) }),
   getOnchainOffers: (status: OnchainOfferStatus = 'open') =>
     jsonFetch<{ offers: OnchainOffer[] }>(`/api/v1/onchain-offers?status=${status}&limit=2000`),
   submitOnchainOffer: (body: { transactionHex: string } | { txid: string }) =>

@@ -741,7 +741,7 @@ async fn events(
             } else {
                 let refusal = Message::Close(Some(CloseFrame {
                     code: close_code::POLICY,
-                    reason: "Too many connections from this address.".into(),
+                    reason: "Too many connections.".into(),
                 }));
                 let _ = timeout(EVENT_TIMEOUT, socket.send(refusal)).await;
             }
