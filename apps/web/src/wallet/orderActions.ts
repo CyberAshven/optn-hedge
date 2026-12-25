@@ -1,7 +1,7 @@
-import { api } from '../api';
+import { ServerAway, api } from '../api';
 import { loadCore } from '../core/core';
 import type { ContractSide, SeriesOrder } from '../types';
-import { saveOrderRecord, type LocalOrderRecord } from './records';
+import { forgetOrderRecord, saveOrderRecord, type LocalOrderRecord } from './records';
 import { coinsWith, outpointOf, ownFirst, signProof, walletCoins } from './sign';
 import type { WizardConnectWallet } from './wizardConnect';
 
@@ -25,9 +25,14 @@ export async function placeOrder(
   const outpoints = coins.map(outpointOf);
   const asked = { ...terms, id: randomId(), traderPubkey: publicKey, fundingOutpoints: outpoints };
   const signature = await signProof(wallet, core('proveOrder', { order: asked, coins }));
-  const { order } = await api.submitOrder({ ...asked, signature });
+  // Kept before it goes out: when the answer gets lost, the order may be in the book all the same.
   saveOrderRecord({ ...terms, orderId: asked.id, publicKey, coins: outpoints, placedAtMs: Date.now() });
-  return order;
+  try {
+    return (await api.submitOrder({ ...asked, signature })).order;
+  } catch (error) {
+    if (!(error instanceof ServerAway)) forgetOrderRecord(asked.id);
+    throw error;
+  }
 }
 
 export async function cancelOrder(wallet: WizardConnectWallet, record: LocalOrderRecord): Promise<SeriesOrder> {

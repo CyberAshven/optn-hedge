@@ -51,6 +51,17 @@ export const loadRecords = (): OwnRecords => ({ orders: load(ORDERS_KEY), offers
 
 export const saveOrderRecord = (record: LocalOrderRecord): void => save(ORDERS_KEY, record.orderId, record);
 
+export function forgetOrderRecord(orderId: string): void {
+  const { [orderId]: _, ...others } = load<LocalOrderRecord>(ORDERS_KEY);
+  localStorage.setItem(kept(ORDERS_KEY), JSON.stringify(others));
+}
+
+/** The orders of this browser, the newest first. The page asks the server for each of them, so there is an end to it. */
+export const newestOrders = (count = 20): LocalOrderRecord[] =>
+  Object.values(load<LocalOrderRecord>(ORDERS_KEY))
+    .sort((a, b) => b.placedAtMs - a.placedAtMs)
+    .slice(0, count);
+
 export const saveOfferRecord = (record: LocalOfferRecord): void => save(OFFERS_KEY, record.offerId, record);
 
 /** The part of this browser in a contract. */
