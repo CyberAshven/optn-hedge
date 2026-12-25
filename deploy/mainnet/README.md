@@ -7,8 +7,8 @@ It needs no coins to run. There is no bot, so nobody trades here with coins of w
 | | Here | To change it |
 | --- | --- | --- |
 | Auction and order book, with the AnyHedge contract | On | |
-| Largest contract | 10 lots, which is 100 USD | `MAX_ORDER_LOTS` |
-| On-chain offers | Off. Whoever has an open one can still take the coins back | `ONCHAIN_OFFERS=on` |
+| Largest contract | 10 lots, which is 100 USD. Both sides together lock at most twice as much | `MAX_ORDER_LOTS` |
+| On-chain offers | Off. While somebody has an open one, the page to take it back stays in the menu | `ONCHAIN_OFFERS=on` |
 | Options | Off, because no dollar token for mainnet is chosen | An audit, then the code |
 | Fee | None | `OPTN_HEDGE_FEE_RECIPIENT_1`, up to `_3` |
 
@@ -40,9 +40,10 @@ It needs no coins to run. There is no bot, so nobody trades here with coins of w
 The server also writes a copy of its database to `MAINNET_BACKUP_DIR` at every start and then every six hours, and keeps the newest 28. To go back to one of them, stop the server and remove every file that begins with `optn-hedge.db`, because what a crash left in the others would get into the copy:
 
 ```bash
+. deploy/mainnet/.env   # has the two folders
 docker stop optn-mainnet-server-1
-rm "$MAINNET_DATA_DIR"/optn-hedge.db*
-cp "$MAINNET_BACKUP_DIR"/optn-hedge-<date>.db "$MAINNET_DATA_DIR"/optn-hedge.db
+rm "${MAINNET_DATA_DIR:?}"/optn-hedge.db*
+cp "${MAINNET_BACKUP_DIR:?}"/optn-hedge-<date>.db "$MAINNET_DATA_DIR"/optn-hedge.db
 docker start optn-mainnet-server-1
 ```
 

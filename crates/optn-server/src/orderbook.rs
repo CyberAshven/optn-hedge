@@ -128,14 +128,18 @@ impl App {
     }
 
     /// `MAX_ORDER_LOTS` holds for contracts with free terms too, whatever currency their oracle has.
+    /// Like in a series, both sides together lock at most twice what the contract is worth.
     fn check_size(&self, economy: &Economy) -> Result<()> {
         let most = self.config.max_order_lots * LOT_CURRENCY_UNITS;
         let Some(usd) = self.prices.bch_usd() else {
             bail!("There is no dollar price to measure the contract with. Try again in about a minute.");
         };
-        let satoshis = economy.nominal_units_x_sats / economy.start_price;
-        if satoshis as f64 / SATS_PER_BCH as f64 * usd > most as f64 {
-            bail!("A contract on this server can be worth at most {most} USD at its start.");
+        // In whole cents, or a contract of exactly this size could be too large by a rounding error.
+        let cents = |satoshis: i128| (satoshis as f64 * usd * 100.0 / SATS_PER_BCH as f64).round();
+        let hedged = cents(economy.nominal_units_x_sats / economy.start_price);
+        let locked = cents(economy.payout_sats);
+        if hedged.max(locked / 2.0) > most as f64 * 100.0 {
+            bail!("A contract on this server can be worth at most {most} USD at its start, and hold at most twice as much.");
         }
         Ok(())
     }
@@ -601,6 +605,33 @@ mod tests {
         assert!(refused.contains("at most 100 USD"), "{refused}");
         world.next_price(40_000);
         assert_eq!(take(&second).await, Ok(10_000.0));
+    }
+
+    /// The further away the low limit is, the more the long side locks for the same hedge.
+    #[tokio::test]
+    async fn a_contract_holds_at_most_twice_the_largest_order() {
+        let world = World::new(&[("MAX_ORDER_LOTS", "10")]);
+        // One BCH is 400 dollars.
+        for (low, bch, is_accepted) in [
+            (0.5, 0.25, true),
+            (0.49, 0.255, true),
+            (0.49, 0.2551, false),
+            (0.25, 0.375, true),
+            (0.25, 0.3751, false),
+            (0.0501, 4.73, false),
+        ] {
+            let mut request = world.hedge_offer();
+            request.maker_side = Side::Long;
+            request.maker_address = world.long.address();
+            request.maker_mutual_redeem_public_key = world.long.public_key();
+            request.low_liquidation_price_multiplier = low;
+            request.collateral_bch = bch;
+            let posted = world.app.create_p2p_offer(request);
+            let refusal = posted.err().map(|error| error.to_string());
+            assert_eq!(refusal.is_none(), is_accepted, "{low} {bch}: {refusal:?}");
+            let reason = refusal.unwrap_or("twice as much".into());
+            assert!(reason.contains("twice as much"), "{reason}");
+        }
     }
 
     /// Taken in its last second, a contract still has to end three days before the oracle.

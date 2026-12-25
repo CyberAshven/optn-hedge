@@ -618,7 +618,7 @@ async fn an_onchain_offer_is_posted_taken_and_cancelled() {
 async fn a_coin_is_not_offered_again_once_it_was_spent_here() {
     let (world, api) = world(&[]).await;
     let coins = [10_000, 20_000].map(|satoshis| world.fund(&world.short, satoshis));
-    world.chain.stop_indexing();
+    world.chain.stop_index();
     let (txid, _) = coins[0].split_once(':').unwrap();
     let mut transaction = spending(txid, 0);
     let sources = world.chain.transaction(txid).unwrap().outputs;
@@ -644,11 +644,18 @@ async fn a_list_of_coins_has_an_end() {
     assert_eq!(listed.json()["utxos"].as_array().unwrap().len(), 10_000);
     world.chain.add(payment(&coins(&world.long, 1)));
     let refused = api.post("/api/v1/chain/utxos", addresses).await;
-    let reason = "These addresses have more than 10000 coins.".to_string();
-    assert_eq!((refused.status, refused.error()), (400, reason));
-    let one = json!({"addresses": [world.long.address()]});
-    let listed = api.post("/api/v1/chain/utxos", one).await;
+    let reason = crate::chain::TOO_MANY_COINS.to_string();
+    assert_eq!((refused.status, refused.error()), (400, reason.clone()));
+    // An address counts once, however often it is named.
+    let one = json!({"addresses": [world.long.address(), world.long.address()]});
+    let listed = api.post("/api/v1/chain/utxos", one.clone()).await;
     assert_eq!(listed.json()["utxos"].as_array().unwrap().len(), 4_001);
+    world.chain.add(payment(&coins(&world.long, 6_000)));
+    let refused = api.post("/api/v1/chain/utxos", one.clone()).await;
+    assert_eq!((refused.status, refused.error()), (400, reason));
+    world.chain.ledger().offline = true;
+    let other = json!({"addresses": [world.short.address()]});
+    assert_eq!(api.post("/api/v1/chain/utxos", other).await.status, 502);
 }
 
 async fn coins_of(api: &Api, trader: &Trader) -> Vec<WalletCoin> {

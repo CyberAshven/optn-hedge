@@ -1130,7 +1130,8 @@ impl App {
         let history = chain.history(&locking).await?;
         for item in history.iter().filter(|item| item.txid != offer.txid) {
             let transaction = chain.transaction(&item.txid).await?;
-            if transaction.inputs.iter().any(|i| i.outpoint() == outpoint) {
+            let spends = transaction.inputs.iter().any(|i| i.outpoint() == outpoint);
+            if spends && chain.has(&item.txid).await? {
                 save(here)?;
                 return self.record_spends(&transaction, None).await;
             }

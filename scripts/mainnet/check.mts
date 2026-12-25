@@ -102,7 +102,7 @@ if (process.argv[2] === 'trade') {
     await refused(
       `a coin of the ${side} side that does not exist`,
       api.submitFundingInputs(contract.contractAddress, body),
-      /No such mempool or blockchain transaction/,
+      /already spent or unknown to the chain/,
     );
   }
   const order = { seriesId: 'USD-HEDGE-1D', side: 'short' as const, lots: 1, limitPremiumBps: 0 };

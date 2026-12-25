@@ -37,14 +37,22 @@ keep_database() {
   local server=$1 copy="$keep/$1"
   mkdir -p "$copy"
   docker stop "$server" >/dev/null
-  beside "$server" "$(id -u):$(id -g)" "$copy:/copy" 'cp /data/optn-hedge.db* /copy/'
+  beside "$server" "$(id -u):$(id -g)" "$copy:/copy" 'cp /data/optn-hedge.db* /copy/' ||
+    go_on_as_before "$server" "its database cannot be copied to $copy"
   ls -l "$copy"
 }
 
+# The copy is on the disk of the server before anything there is removed.
 put_database_back() {
   local server=$1
   beside "$server" "$(docker inspect -f '{{.Config.User}}' "$server")" "$old/$server:/copy:ro" \
-    'rm -f /data/optn-hedge.db* && cp /copy/optn-hedge.db* /data/'
+    'cd /data && rm -rf back && mkdir back && cp /copy/optn-hedge.db* back/ && rm -f optn-hedge.db* && mv back/* . && rmdir back' ||
+    go_on_as_before "$server" "the database in $old/$server cannot be put back"
+}
+
+go_on_as_before() {
+  docker start "$1" >/dev/null
+  fail "$2. The server runs again as it was"
 }
 
 # Puts the version in the current directory on a site.
@@ -55,7 +63,7 @@ install() {
   get_images "$@"
   keep_database "$server"
   test -z "$old" || put_database_back "$server"
-  "$@" up -d --no-build --remove-orphans
+  "$@" up -d --no-build --remove-orphans || fail "the site does not start. Its database is in $keep/$server as it was before"
   curl -sf --retry 60 --retry-delay 1 --retry-all-errors "http://127.0.0.1:$port/api/v1/health" && echo && return
   docker logs --tail 5 "$server" >&2
   fail "the site does not answer. Its database is in $keep/$server as it was before"

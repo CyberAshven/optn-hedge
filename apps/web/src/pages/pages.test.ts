@@ -74,9 +74,13 @@ const contractIn = (status: MatchedContract['status']): MatchedContract =>
 
 it('a network without a server shows nothing but the way to the other one', () => {
   const place = { pathname: '/optn-hedge/', hash: '#auction' };
-  const page = (wanted: 'chipnet' | 'mainnet') =>
-    renderToStaticMarkup(createElement(OtherNetworkPage, { wanted, place }));
+  const page = (wanted: 'chipnet' | 'mainnet', hasMainnet = false) =>
+    renderToStaticMarkup(createElement(OtherNetworkPage, { wanted, hasMainnet, place }));
   expect(page('mainnet')).toContain('Mainnet is not open yet');
+  expect(page('mainnet')).toContain('There are no orders, offers or contracts with real coins');
+  // Where there is a server for it, there can be contracts, also while this visitor does not reach it.
+  expect(page('mainnet', true)).toContain('Mainnet does not answer');
+  expect(page('mainnet', true)).not.toContain('There are no');
   expect(page('mainnet')).toContain('href="/optn-hedge/?network=chipnet#auction"');
   expect(page('chipnet')).toContain('href="/optn-hedge/?network=mainnet#auction"');
 });
@@ -209,6 +213,19 @@ describe('without a wallet', () => {
     else expect(page).not.toContain('Show the other');
   });
 
+  it('on-chain offers that are switched off can only be taken back', () => {
+    const network = 'mainnet' as const;
+    const usual = { oracles: [usd], network, wish: new URLSearchParams(), onOpenWallet: nothing };
+    for (const isOn of [true, false]) {
+      const page = renderToStaticMarkup(
+        createElement(OnchainOffersPage, { ...usual, isOn, wallet: null, walletStatus: away }),
+      );
+      expect(page).toContain('My offers');
+      expect(page.includes('Connect a wallet to post or take')).toBe(isOn);
+      expect(page.includes('Nobody can post or take')).toBe(!isOn);
+    }
+  });
+
   it('the forms and lists are drawn with and without a price', () => {
     const tick = { priceValue: 18_880, humanPrice: 188.8, attestationScaling: 100 } as OracleWithTick['latestTick'];
     for (const wallet of wallets) {
@@ -226,7 +243,7 @@ describe('without a wallet', () => {
             onNavigate: nothing,
           }),
           createElement(AuctionPage, { ...signing, onOpenContract: nothing }),
-          createElement(OnchainOffersPage, { ...signing, network: 'chipnet' }),
+          createElement(OnchainOffersPage, { ...signing, isOn: true, network: 'chipnet' }),
           createElement(TradePage, {
             ...usual,
             offers: [offer],

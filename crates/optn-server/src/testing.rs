@@ -71,6 +71,8 @@ pub struct Ledger {
     /// How many transactions its index has, if not all. The index knows which
     /// coins and which history belong to a script.
     pub indexed: Option<usize>,
+    /// A transaction that one chain server shows and no other one has.
+    pub made_up: Option<String>,
     /// Transactions sent by the servers, oldest first.
     pub sent: Vec<Transaction>,
     /// How many they tried to send, with the refused ones.
@@ -98,10 +100,8 @@ impl FakeChain {
         Ok(ledger)
     }
 
-    /// From now on its lists show nothing new.
-    pub fn stop_indexing(&self) {
-        let mut ledger = self.ledger();
-        ledger.indexed = Some(ledger.transactions.len());
+    pub fn has_coins(&self, locking_bytecode: &[u8]) -> Result<bool> {
+        Ok(!self.utxos(locking_bytecode)?.is_empty())
     }
 
     pub fn utxos(&self, locking_bytecode: &[u8]) -> Result<Vec<Utxo>> {
@@ -150,6 +150,21 @@ impl FakeChain {
         found
             .map(|(transaction, _)| transaction.clone())
             .ok_or_else(|| Error::new("No such mempool or blockchain transaction."))
+    }
+
+    pub fn is_unspent(&self, outpoint: &str) -> Result<bool> {
+        let ledger = self.online()?;
+        let indexed = ledger.index();
+        let (txid, vout) = outpoint.split_once(':').unwrap();
+        let vout = vout.parse::<usize>().unwrap();
+        let mut found = indexed.iter().filter(|(t, _)| t.txid() == txid);
+        Ok(found.any(|(t, _)| vout < t.outputs.len()) && !is_spent(indexed, outpoint))
+    }
+
+    pub fn has(&self, txid: &str) -> Result<bool> {
+        let ledger = self.online()?;
+        let is_there = ledger.transactions.iter().any(|(t, _)| t.txid() == txid);
+        Ok(is_there && ledger.made_up.as_deref() != Some(txid))
     }
 
     pub fn tip(&self) -> Result<Tip> {
@@ -239,7 +254,9 @@ impl Ledger {
         let mut sources = Vec::new();
         for input in &transaction.inputs {
             let outpoint = input.outpoint();
-            if is_spent(&self.transactions, &outpoint) {
+            let is_real = |(t, _): &&(Transaction, i64)| Some(t.txid()) != self.made_up;
+            let mut real = self.transactions.iter().filter(is_real);
+            if real.any(|(t, _)| t.inputs.iter().any(|i| i.outpoint() == outpoint)) {
                 bail!("txn-mempool-conflict");
             }
             match self.output(&outpoint) {

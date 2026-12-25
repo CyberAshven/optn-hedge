@@ -3,7 +3,7 @@
 
 use crate::app::App;
 use crate::auction::{required_funds, SubmitOrderRequest, MAX_LISTED_BATCHES, MAX_LISTED_ORDERS};
-use crate::chain::{all, Utxo};
+use crate::chain::{Utxo, TOO_MANY_COINS};
 use crate::close::MutualCloseRequest;
 use crate::funding::{FundingInputsRequest, FundingSignatureRequest};
 use crate::limits::{classify, RateLimiter, TrustProxy};
@@ -38,7 +38,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cmp::Reverse;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::timeout;
@@ -49,8 +48,6 @@ use tower_http::services::{ServeDir, ServeFile};
 const MAX_BODY_BYTES: usize = 256 * 1024;
 /// Addresses looked up in one request.
 const MAX_ADDRESSES: usize = 60;
-/// Coins listed in one answer. An address can have a hundred thousand.
-const MAX_LISTED_COINS: usize = 10_000;
 const DEFAULT_BATCHES: usize = 20;
 /// Pages only listen on the WebSocket, so what they send stays tiny.
 const MAX_FRAME_BYTES: usize = 4_096;
@@ -531,48 +528,45 @@ async fn send_transaction(State(app): Server, Body(request): Body<SubmitSpend>) 
 
 /// Coins of a wallet that can pay for something here: those without a token, unless the caller asks for more.
 async fn utxos(State(app): Server, Body(request): Body<UtxosRequest>) -> Reply {
-    let addresses = &request.addresses;
-    if !(1..=MAX_ADDRESSES).contains(&addresses.len()) {
+    if !(1..=MAX_ADDRESSES).contains(&request.addresses.len()) {
         let reason = format!("addresses must list 1-{MAX_ADDRESSES} CashAddresses.");
         return Err(Error::new(reason).into());
     }
-    let scripts: Result<Vec<_>, _> = addresses
-        .iter()
-        .map(|address| app.locking_bytecode_of(address))
-        .collect();
-    let (scripts, chain) = (scripts?, app.chain()?);
-    let count = AtomicUsize::new(0);
-    let list = async |script: &[u8]| -> std::result::Result<Vec<Utxo>, Refusal> {
-        let list = chain.unspent(script).await;
-        let mut coins = list.map_err(|error| Refusal(StatusCode::BAD_GATEWAY, error.into()))?;
-        coins.retain(|coin| coin.is_plain() || (request.tokens && !coin.has_nft));
-        // The lists of all addresses are in memory together, so none is kept that is too much.
-        if count.fetch_add(coins.len(), Ordering::Relaxed) + coins.len() > MAX_LISTED_COINS {
-            let reason = format!("These addresses have more than {MAX_LISTED_COINS} coins.");
-            return Err(Error::new(reason).into());
-        }
-        Ok(coins)
-    };
-    let lists = all(scripts.iter().map(|script| list(script))).await;
-    let in_use = app.coins_in_use();
-    let mut coins = Vec::new();
-    for (address, list) in addresses.iter().zip(lists) {
-        for coin in list? {
-            let mut listed = json!({
-                "address": address,
-                "txid": coin.txid,
-                "vout": coin.vout,
-                "satoshis": coin.satoshis.to_string(),
-                "height": coin.height,
-                "inUse": in_use.contains(&coin.outpoint()),
-            });
-            if let Some(token) = coin.token {
-                listed["token"] = json!(token);
-            }
-            coins.push(listed);
+    let (mut addresses, mut scripts) = (Vec::new(), Vec::new());
+    for address in &request.addresses {
+        let script = app.locking_bytecode_of(address)?;
+        if !scripts.contains(&script) {
+            addresses.push(address);
+            scripts.push(script);
         }
     }
-    ok(json!({"utxos": coins}))
+    let wallet = app.chain()?.unspent(&scripts).await;
+    let wallet = wallet.map_err(|error| match error == Error::new(TOO_MANY_COINS) {
+        true => error.into(),
+        false => Refusal(StatusCode::BAD_GATEWAY, error.into()),
+    })?;
+    let is_asked_for = |coin: &Utxo| coin.is_plain() || (request.tokens && !coin.has_nft);
+    let held = addresses.into_iter().zip(wallet);
+    let held = held.flat_map(|(address, coins)| {
+        let asked_for = coins.into_iter().filter(is_asked_for);
+        asked_for.map(move |coin| (address, coin))
+    });
+    let in_use = app.coins_in_use();
+    let listed = held.map(|(address, coin)| {
+        let mut listed = json!({
+            "address": address,
+            "txid": coin.txid,
+            "vout": coin.vout,
+            "satoshis": coin.satoshis.to_string(),
+            "height": coin.height,
+            "inUse": in_use.contains(&coin.outpoint()),
+        });
+        if let Some(token) = coin.token {
+            listed["token"] = json!(token);
+        }
+        listed
+    });
+    ok(json!({"utxos": listed.collect::<Vec<_>>()}))
 }
 
 // -- batch auction ------------------------------------------------------------
