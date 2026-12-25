@@ -213,7 +213,7 @@ For a first mainnet run set `MAX_ORDER_LOTS` (1 lot is 10 USD) and raise it afte
 
 ### Abuse limits
 
-Each client IP gets a token bucket per class of request: reads 600/min, writes 60/min, and 30/min for the endpoints that query the chain or run simulations (`/api/v1/chain/utxos`, `/api/v1/simulate`, and posting to `/api/v1/onchain-offers` or `/api/v1/options`). Over the limit the API answers `429` with `Retry-After`. WebSocket connections are capped at 20 per IP. All limits are set in `.env` (`RATE_LIMIT_*`, `WS_MAX_PER_IP`; `0` turns one off), and `RATE_LIMIT_EXEMPT_IPS` lifts them for trusted bots such as a market maker running next to the server. The client IP comes from `X-Forwarded-For` only through proxies matched by `TRUST_PROXY` (default: loopback and private networks, which covers the bundled nginx and Caddy).
+Each client IP gets a token bucket per class of request: reads 600/min, writes 60/min, and 30/min for the endpoints that query the chain or run simulations (`/api/v1/chain/utxos`, `/api/v1/simulate`, and posting to `/api/v1/onchain-offers` or `/api/v1/options`). Over the limit the API answers `429` with `Retry-After`. WebSocket connections are capped at 20 per IP and 1,000 in total. All limits are set in `.env` (`RATE_LIMIT_*`, `WS_MAX_PER_IP`, `WS_MAX_TOTAL`; `0` turns one off), and `RATE_LIMIT_EXEMPT_IPS` lifts them for trusted bots such as a market maker running next to the server. The client IP comes from `X-Forwarded-For` only through proxies matched by `TRUST_PROXY` (default: loopback and private networks, which covers the bundled nginx and Caddy).
 
 ### Data and backups
 

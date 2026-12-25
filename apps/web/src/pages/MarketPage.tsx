@@ -3,6 +3,7 @@ import { api } from '../api';
 import { MarkKey, RangeChart } from '../components/RangeChart';
 import { agoText, hedgeRows, optionRows, scaleFor, spreadText, type Cell, type Row } from '../market';
 import { bchText } from '../options';
+import { SERVER } from '../server';
 import type { MarketSummary } from '../types';
 
 /** The two contracts, and what a price means in each. */
@@ -134,8 +135,14 @@ export function MarketPage({ hasOptions }: { hasOptions: boolean }) {
         <div className="card">
           <h3 style={{ marginTop: 0 }}>For your own page or bot</h3>
           <p className="muted">The same numbers, without a key and for every website:</p>
-          <a className="mono" href="/api/v1/market" target="_blank" rel="noreferrer" style={{ wordBreak: 'break-all' }}>
-            {window.location.origin}/api/v1/market
+          <a
+            className="mono"
+            href={`${SERVER}/api/v1/market`}
+            target="_blank"
+            rel="noreferrer"
+            style={{ wordBreak: 'break-all' }}
+          >
+            {SERVER ? '' : window.location.origin}/api/v1/market
           </a>
           <p className="muted" style={{ marginBottom: 0 }}>
             Please do not pay anybody by them, because one person can move them.

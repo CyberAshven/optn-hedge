@@ -154,6 +154,13 @@ pub struct Limits {
     pub exempt: Vec<IpAddr>,
 }
 
+/// How many WebSocket connections may be open at once. 0 is no limit.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MaxConnections {
+    pub per_client: usize,
+    pub in_total: usize,
+}
+
 struct Bucket {
     tokens: f64,
     updated_ms: i64,
@@ -232,11 +239,11 @@ pub struct RateLimiter {
     heavy: Mutex<Buckets>,
     /// Open WebSocket connections per client.
     connections: Mutex<HashMap<IpAddr, usize>>,
-    max_connections: usize,
+    max_connections: MaxConnections,
 }
 
 impl RateLimiter {
-    pub fn new(limits: &Limits, max_connections: usize) -> RateLimiter {
+    pub fn new(limits: &Limits, max_connections: MaxConnections) -> RateLimiter {
         RateLimiter {
             exempt: limits.exempt.clone(),
             read: Mutex::new(Buckets::new(limits.read_per_minute)),
@@ -273,15 +280,16 @@ impl RateLimiter {
     }
 
     pub fn open_connection(&self, client: IpAddr) -> bool {
+        let network = counted_as(client);
         let mut connections = self.connections.lock().unwrap();
-        let count = connections.entry(counted_as(client)).or_default();
-        if self.max_connections > 0
-            && *count >= self.max_connections
-            && !self.exempt.contains(&client)
-        {
+        let open = connections.get(&network).copied().unwrap_or(0);
+        let is_full = |open, max| max > 0 && open >= max;
+        let refused = is_full(open, self.max_connections.per_client)
+            || is_full(connections.values().sum(), self.max_connections.in_total);
+        if refused && !self.exempt.contains(&client) {
             return false;
         }
-        *count += 1;
+        connections.insert(network, open + 1);
         true
     }
 
@@ -303,6 +311,13 @@ mod tests {
 
     fn ip(text: &str) -> IpAddr {
         text.parse().unwrap()
+    }
+
+    fn one_connection_each() -> MaxConnections {
+        MaxConnections {
+            per_client: 1,
+            in_total: 0,
+        }
     }
 
     #[test]
@@ -357,7 +372,7 @@ mod tests {
             heavy_per_minute: 1,
             exempt: vec![ip("10.0.0.9")],
         };
-        let limiter = RateLimiter::new(&limits, 1);
+        let limiter = RateLimiter::new(&limits, one_connection_each());
         let (bot, other) = (ip("10.0.0.9"), ip("10.0.0.8"));
         for _ in 0..5 {
             assert_eq!(limiter.take(RequestClass::Read, other, 0), Ok(()));
@@ -380,7 +395,7 @@ mod tests {
             heavy_per_minute: 1,
             exempt: vec![ip("2001:db8:1:1::9")],
         };
-        let limiter = RateLimiter::new(&limits, 1);
+        let limiter = RateLimiter::new(&limits, one_connection_each());
         let [first, neighbour, last, next, bot] = [
             "2001:db8:1:1::1",
             "2001:db8:1:1::2",
@@ -396,6 +411,31 @@ mod tests {
         assert!(!limiter.open_connection(last));
         limiter.close_connection(first);
         assert!(limiter.open_connection(last));
+    }
+
+    #[test]
+    fn many_clients_together_reach_the_limit_of_all_connections() {
+        let limits = Limits {
+            read_per_minute: 0,
+            write_per_minute: 0,
+            heavy_per_minute: 0,
+            exempt: vec![ip("10.0.0.9")],
+        };
+        let max = MaxConnections {
+            per_client: 2,
+            in_total: 3,
+        };
+        let limiter = RateLimiter::new(&limits, max);
+        let [first, second, third, bot] = ["1.1.1.1", "2.2.2.2", "3.3.3.3", "10.0.0.9"].map(ip);
+        let open = |client| limiter.open_connection(client);
+        assert_eq!([first, first, first].map(open), [true, true, false]);
+        assert_eq!([second, second, third].map(open), [true, false, false]);
+        assert!(open(bot));
+        // Nobody who was refused is remembered.
+        assert_eq!(limiter.connections.lock().unwrap().len(), 3);
+        limiter.close_connection(bot);
+        limiter.close_connection(first);
+        assert_eq!([third, second].map(open), [true, false]);
     }
 
     #[test]

@@ -65,6 +65,7 @@ services:
       RATE_LIMIT_HEAVY_PER_MIN: "${RATE_LIMIT_HEAVY_PER_MIN:-30}"
       RATE_LIMIT_EXEMPT_IPS: "${RATE_LIMIT_EXEMPT_IPS:-}"
       WS_MAX_PER_IP: "${WS_MAX_PER_IP:-20}"
+      WS_MAX_TOTAL: "${WS_MAX_TOTAL:-1000}"
       BCH_NETWORK: "${BCH_NETWORK:-mainnet}"
       # Single dash: an empty value (chipnet) is kept and means the public servers of BCH_NETWORK.
       ELECTRUM_SERVERS: "${ELECTRUM_SERVERS-fulcrum.greyh.at:50002,bch.imaginary.cash:50002}"

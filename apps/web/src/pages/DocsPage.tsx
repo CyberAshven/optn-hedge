@@ -1,5 +1,6 @@
 import type { OracleRelayStatusDto } from '../types';
 import type { OracleWithTick } from '../api';
+import { fileOfPage } from '../server';
 
 interface DocsPageProps {
   oracles: OracleWithTick[];
@@ -63,7 +64,7 @@ export function DocsPage({ oracles, oracleStatus }: DocsPageProps) {
         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
           <a
             className="btn btn-primary"
-            href="/docs/archive/AnyHedge_Whitepaper.pdf"
+            href={fileOfPage('docs/archive/AnyHedge_Whitepaper.pdf')}
             target="_blank"
             rel="noreferrer"
           >
@@ -71,7 +72,7 @@ export function DocsPage({ oracles, oracleStatus }: DocsPageProps) {
           </a>
           <a
             className="btn"
-            href="/docs/archive/AnyHedge_Numerical_Analysis_Audit.pdf"
+            href={fileOfPage('docs/archive/AnyHedge_Numerical_Analysis_Audit.pdf')}
             target="_blank"
             rel="noreferrer"
           >
