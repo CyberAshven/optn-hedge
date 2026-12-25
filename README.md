@@ -51,8 +51,7 @@ optn-hedge/
 ├── docs/onchain-offers.md    # On-chain offer format, rules and API for wallets, bots and matchers
 ├── docs/options.md           # Options without an oracle: format, rules and API
 ├── docs/market.md            # Market prices from the order book: how they are made, and the feed
-├── docs/archive/             # AnyHedge Whitepaper PDF, Numerical Analysis Audit PDF, archived snapshots
-├── MATCHING_ENGINE_PLAN.md   # Matching engine, no-LP liquidity model, oracle strategy, prior art
+├── docs/archive/             # AnyHedge Whitepaper PDF, Numerical Analysis Audit PDF
 ├── PRODUCTION_ROADMAP.md     # Mainnet production roadmap (Rust-first architecture)
 ├── Dockerfile.server
 ├── Dockerfile.web
