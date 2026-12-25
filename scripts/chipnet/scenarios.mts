@@ -500,6 +500,7 @@ await Promise.all(
       (saw) => ended(saw, true),
       (error: Error) => ended(error.message, false),
     );
+    for (const trader of casts[index]) await trader.leave().catch((error: Error) => log(trader.name, error.message));
   }),
 );
 await backToPot(wallets);

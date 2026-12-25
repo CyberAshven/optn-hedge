@@ -226,8 +226,9 @@ impl App {
         }
     }
 
-    /// Refuses an order whose id or coins are already in use.
-    fn check_not_in_use(&self, order: &SeriesOrder) -> Result<()> {
+    /// Refuses an order whose id or coins are already in use, and one that would
+    /// trade with another order of the same key.
+    fn check_against_book(&self, order: &SeriesOrder) -> Result<()> {
         if self.store.order(&order.id).is_some() {
             bail!("Order id {} already exists.", order.id);
         }
@@ -238,6 +239,12 @@ impl App {
             let mut coins = order.funding_outpoints.iter();
             if let Some(coin) = coins.find(|coin| other.funding_outpoints.contains(coin)) {
                 bail!("Funding outpoint {coin} is already reserved by an open order.");
+            }
+            if other.trader_pubkey == order.trader_pubkey && order.crosses(&other) {
+                bail!(
+                    "This would trade with your own order {}. Cancel that one first.",
+                    other.id
+                );
             }
         }
         Ok(())
@@ -301,7 +308,7 @@ impl App {
             reject_reason: None,
             contract_addresses: Vec::new(),
         };
-        self.check_not_in_use(&order)?;
+        self.check_against_book(&order)?;
         let reputation = self.store.reputation(&order.trader_pubkey);
         if reputation.funding_defaults >= MAX_FUNDING_DEFAULTS
             && reputation.funding_defaults > reputation.fundings_completed
@@ -359,7 +366,7 @@ impl App {
 
         let _book = self.book.lock().unwrap();
         // Another request may have come first meanwhile.
-        self.check_not_in_use(&order)?;
+        self.check_against_book(&order)?;
         order.received_at_ms = self.now_ms();
         order.seq = self.store.take_order_seq()?;
         let state = SeriesState {

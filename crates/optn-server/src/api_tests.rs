@@ -4,7 +4,7 @@ use super::*;
 use crate::config::Config;
 use crate::http::Http;
 use crate::records::{OptionRecord, OptionStatus};
-use crate::store::Store;
+use crate::store::{Changes, Store};
 use crate::testing::{
     self, dollars, funding_of, option_coins, option_collateral, payment_of, spending, TempDir,
     Trader, World, COIN, SERIES, WEEK,
@@ -451,11 +451,18 @@ async fn an_auction_order_from_the_book_to_a_batch() {
 
     world.next_price(40_000);
     world.app.run_due_batches().await;
-    // Nobody trades with themselves, so the next round only refuses an order.
-    for side in [Side::Short, Side::Long] {
-        let order = world.order(&world.short, side, 10, 20);
-        world.app.submit_order(order).await.unwrap();
-    }
+    // Nobody trades with themselves, so the next round only refuses an order. One like
+    // that does not get into the book any more, but an older server may have left it.
+    let own = |side, limit| world.order(&world.short, side, 10, limit);
+    let short = own(Side::Short, 20);
+    world.app.submit_order(short).await.unwrap();
+    let mut long = world.app.submit_order(own(Side::Long, 21)).await.unwrap();
+    long.limit_premium_bps = 20;
+    let left = Changes {
+        orders: vec![long],
+        ..Changes::default()
+    };
+    world.app.store.save(left).unwrap();
     world.next_price(40_000);
     world.app.run_due_batches().await;
     let batches = format!("/api/v1/batches?seriesId={SERIES}");

@@ -246,6 +246,26 @@ async fn an_id_or_a_coin_serves_one_order() {
     assert!(refusal(&world, spent).await.contains("already spent"));
 }
 
+#[tokio::test]
+async fn nobody_trades_with_themselves() {
+    let world = World::new(&[]);
+    let short = world.place(Side::Short, 10, 20).await;
+    let own = |side, limit| world.order(&world.short, side, 10, limit);
+    let refused = refusal(&world, own(Side::Long, 20)).await;
+    let reason = format!("your own order {}. Cancel that one first.", short.id);
+    assert!(refused.contains(&reason), "{refused}");
+    // One basis point more, and the two do not meet. The market maker quotes like this.
+    let long = world.app.submit_order(own(Side::Long, 21)).await.unwrap();
+    let refused = refusal(&world, own(Side::Short, 21)).await;
+    assert!(refused.contains(&long.id), "{refused}");
+    let mut elsewhere = own(Side::Long, 20);
+    elsewhere.series_id = "USD-HEDGE-1D".into();
+    elsewhere.signature = world.short.sign(&order_digest(&elsewhere));
+    world.app.submit_order(elsewhere).await.unwrap();
+    // Somebody else may take either.
+    world.place(Side::Long, 10, 20).await;
+}
+
 /// Wallets that sign no messages sign a transaction that spends the coins.
 #[tokio::test]
 async fn a_proof_may_show_coins_on_several_keys_of_a_wallet() {

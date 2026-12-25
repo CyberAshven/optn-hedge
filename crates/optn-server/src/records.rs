@@ -132,6 +132,16 @@ impl SeriesOrder {
             signature: self.signature.clone(),
         }
     }
+
+    /// Whether the two would trade with each other.
+    pub fn crosses(&self, other: &SeriesOrder) -> bool {
+        let (short, long) = match (self.side, other.side) {
+            (Side::Short, Side::Long) => (self, other),
+            (Side::Long, Side::Short) => (other, self),
+            _ => return false,
+        };
+        short.series_id == long.series_id && short.limit_premium_bps >= long.limit_premium_bps
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
