@@ -1,6 +1,6 @@
 //! Settings, all read from environment variables.
 
-use crate::chain::ServerAddress;
+use crate::electrum::ServerAddress;
 use crate::limits::{Limits, MaxConnections, TrustProxy};
 use optn_core::address::{address_to_locking_bytecode, Network};
 use optn_core::fees::{FeeConfig, ADDRESS_PLACEHOLDER};
@@ -12,8 +12,13 @@ use std::time::Duration;
 pub const DEFAULT_RELAY_URL: &str = "https://oracles.generalprotocols.com";
 const DEFAULT_CHAINLINK_RPC_URLS: &str =
     "https://bsc-dataseed.binance.org,https://bsc-rpc.publicnode.com";
-const DEFAULT_ELECTRUM_MAINNET: &str = "fulcrum.greyh.at:50002,bch.imaginary.cash:50002";
-const DEFAULT_ELECTRUM_CHIPNET: &str = "chipnet.bch.ninja:50002,chipnet.imaginary.cash:50002";
+/// Public servers, each of another operator.
+const DEFAULT_ELECTRUM_MAINNET: &str = "fulcrum.greyh.at:50002,bch.imaginary.cash:50002,\
+    bch.loping.net:50002,blackie.c3-soft.com:50002,electron.jochen-hoenicke.de:51002,\
+    bch0.kister.net:50002,cashnode.bch.ninja:50002,fulcrum.criptolayer.net:50002,\
+    bch.soul-dev.com:50002,fulcrum.jettscythe.xyz:50002";
+const DEFAULT_ELECTRUM_CHIPNET: &str =
+    "chipnet.bch.ninja:50002,chipnet.imaginary.cash:50002,chipnet.c3-soft.com:64002";
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -31,7 +36,7 @@ pub struct Config {
     /// Own BCH/USD oracle keys in priority order, and when they stop signing.
     pub own_oracle_keys: Vec<String>,
     pub own_oracle_ending: i64,
-    /// `None` switches chain access off (development only).
+    /// The first one that is well is asked. `None` switches chain access off (development only).
     pub electrum_servers: Option<Vec<ServerAddress>>,
     /// Currencies that get standard series.
     pub series_units: Vec<String>,
@@ -236,21 +241,32 @@ impl Config {
     }
 }
 
-/// `none` is no chain access; unset or empty is the public servers of the network.
+/// Own servers first, and public ones that stand in for them. `none` is no public server, and
+/// without an own one that is no chain access; unset or empty is the list above.
 fn electrum_servers<F: Fn(&str) -> Option<String>>(
     settings: &Settings<F>,
     network: Network,
 ) -> Result<Option<Vec<ServerAddress>>> {
-    if settings.text("ELECTRUM_SERVERS").as_deref() == Some("none") {
-        return Ok(None);
-    }
     let default = match network {
         Network::Mainnet => DEFAULT_ELECTRUM_MAINNET,
         Network::Chipnet => DEFAULT_ELECTRUM_CHIPNET,
     };
-    let servers = settings.list("ELECTRUM_SERVERS", default);
-    let servers: Result<Vec<_>> = servers.iter().map(|s| ServerAddress::parse(s)).collect();
-    servers.map(Some)
+    let mut names = settings.list("OWN_ELECTRUM_SERVERS", "");
+    let has_public_ones = settings.text("ELECTRUM_SERVERS").as_deref() != Some("none");
+    if has_public_ones {
+        names.extend(settings.list("ELECTRUM_SERVERS", default));
+    }
+    let mut servers = Vec::new();
+    for name in names {
+        let server = ServerAddress::parse(&name)?;
+        if !servers.contains(&server) {
+            servers.push(server);
+        }
+    }
+    if servers.is_empty() && has_public_ones {
+        bail!("ELECTRUM_SERVERS names no server.");
+    }
+    Ok((!servers.is_empty()).then_some(servers))
 }
 
 fn exempt_addresses(list: &[String]) -> Result<Vec<IpAddr>> {
@@ -280,7 +296,7 @@ mod tests {
     fn defaults_run_on_mainnet_with_every_check_on() {
         let config = config(&[]).unwrap();
         assert_eq!((config.port, config.network), (8080, Network::Mainnet));
-        assert_eq!(config.electrum_servers.unwrap().len(), 2);
+        assert_eq!(config.electrum_servers.unwrap().len(), 10);
         assert_eq!(config.chainlink_rpc_urls.len(), 2);
         assert_eq!(config.backup_dir, Some("./data/backups".into()));
         assert_eq!(config.max_order_lots, 100_000);
@@ -297,6 +313,8 @@ mod tests {
             ("BCH_NETWORK", "testnet"),
             ("ORACLE_POLL_MS", "30s"),
             ("ELECTRUM_SERVERS", "host"),
+            ("ELECTRUM_SERVERS", ","),
+            ("OWN_ELECTRUM_SERVERS", "none"),
             ("MAX_ORDER_LOTS", "0"),
             ("OPTN_ORACLE_PUBLIC_KEYS", "02aa"),
             ("RATE_LIMIT_EXEMPT_IPS", "bot"),
@@ -353,5 +371,21 @@ mod tests {
         };
         assert_eq!(servers("chipnet")[0].host, "chipnet.bch.ninja");
         assert_eq!(servers("mainnet")[0].host, "fulcrum.greyh.at");
+    }
+
+    #[test]
+    fn own_servers_come_first_and_can_be_the_only_ones() {
+        let servers = |own, public| {
+            let settings = [("OWN_ELECTRUM_SERVERS", own), ("ELECTRUM_SERVERS", public)];
+            let servers = config(&settings).unwrap().electrum_servers;
+            servers.map(|servers| servers.iter().map(ToString::to_string).collect::<Vec<_>>())
+        };
+        let of = |names: &[&str]| Some(names.iter().map(ToString::to_string).collect());
+        assert_eq!(servers("a:1, b:2", "c:3"), of(&["a:1", "b:2", "c:3"]));
+        assert_eq!(servers("a:1", "").unwrap().len(), 11);
+        // One that is in both lists is asked once.
+        assert_eq!(servers("a:1", "b:2,a:1"), of(&["a:1", "b:2"]));
+        assert_eq!(servers("a:1", "none"), of(&["a:1"]));
+        assert_eq!(servers("", "none"), None);
     }
 }

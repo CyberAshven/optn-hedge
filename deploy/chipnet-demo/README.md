@@ -1,6 +1,6 @@
 # Chipnet demo
 
-A public test deployment on BCH chipnet (test coins, no real value): the server, a relay for the oracle prices, the web app and the reference market maker (`crates/optn-mm`), each in a locked-down container (read-only filesystem, no Linux capabilities, non-root where the image allows, memory, CPU and process limits). Their network leads nowhere. Only the container `gate` is also in a normal one: it lets visitors in on `127.0.0.1`, and it lets the server reach the chain, the public oracle relay and two price feeds, which [gate.conf](gate.conf) lists. So even somebody who breaks into the server finds neither the computer it runs on nor the other devices there.
+A public test deployment on BCH chipnet (test coins, no real value): the server, a relay for the oracle prices, the web app and the reference market maker (`crates/optn-mm`), each in a locked-down container (read-only filesystem, no Linux capabilities, non-root where the image allows, memory, CPU and process limits). Their network leads nowhere. Only the container `gate` is also in a normal one: it lets visitors in on `127.0.0.1`, and it lets the server reach the chain, the public oracle relay and two price feeds, which [gate.conf](gate.conf) lists. So even somebody who breaks into the server finds neither the computer it runs on nor the other devices there, except for the port of your own Fulcrum if you name one.
 
 1. Create `deploy/chipnet-demo/.env` (never commit it):
 
@@ -8,6 +8,7 @@ A public test deployment on BCH chipnet (test coins, no real value): the server,
    DEMO_FEE_ADDRESS=bchtest:...        # chipnet address that receives the settlement fee
    DEMO_DATA_DIR=/abs/path/demo-data   # owned by uid 1000, which the server runs as
    MM_WALLET_FILE=/abs/path/mm-wallet.json   # bot key: bare WIF or JSON with "wif"; mode 600
+   OWN_FULCRUM_IP=192.168.1.20         # optional: a chipnet Fulcrum of your own, port 50001; the public ones stand in for it
    ```
 
 2. Send the bot's address (`optn-mm address`) some chipnet coins, in one payment or in many: it splits and merges them itself. With the settings of `compose.yml` it needs about 1.5 tBCH for its quotes and its offers on the chain, 1 tBCH for the options (`MM_OPTION_MAX_SATS`), 0.3 tBCH a day for those of others that have ended (`MM_SETTLE_DAILY_SATS`), and 0.5 tBCH for each visitor who asks for test coins (`MM_TEST_COINS_SATS`, up to 20 tBCH a day). `update.sh` sets more: five lots in each of the sixteen series, in the auction and on the chain, which takes about 20 tBCH. It fetches test dollars itself. An empty `MM_OPTION_DAYS=`, `MM_ONCHAIN_SERIES=` or `MM_DIRECT_HOURS=` in `.env` switches that part off, and the bot takes back what it has on offer there.

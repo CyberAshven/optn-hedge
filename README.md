@@ -21,6 +21,7 @@ Non-custodial, peer-to-peer derivatives for **Bitcoin Cash**. Open hedged positi
 - **100% Local Settlement Fee Schedule:** Duration-based settlement fees (`~0.04%` at 2h up to `~1.11%` at 180d, configurable via `.env`) are computed locally with zero external fee-estimation API calls and split across configured payout recipients on-chain.
 - **Several Oracle Relays:** Hedge contracts settle on prices signed by an outside oracle that OPTN does not run. The server reads them from `PRIMARY_ORACLE_RELAY_URL`, then `BACKUP_ORACLE_RELAY_URL`, then `FALLBACK_ORACLE_RELAY_URL`, checks every signature, and goes back to the first one when it answers again. More relays help when a relay is down. They do not help against a wrong price, because they all pass on the messages of the same oracle. `optn-server oracle` is a relay of your own.
 - **On-Chain Funding Checks and Automatic Settlement:** The settlement watcher finds each contract's funding transaction through Fulcrum/Electrum, checks the exact contract amount and every fee output, then scans signed oracle prices in order and broadcasts the liquidation or maturity payout itself. Contracts closed some other way (for example by both traders agreeing to an early close) are detected and marked settled.
+- **Several Chain Servers:** The server reads the chain from Fulcrum servers, your own ones first (`OWN_ELECTRUM_SERVERS`), then public ones of different operators (`ELECTRUM_SERVERS`). One that is lost, two blocks behind the others or on another network is left out until it is well again, and a transaction goes to three of them at once.
 - **Settle Without OPTN:** `optn-server settle contract.json --broadcast` pays out a contract from its saved file ("Save contract file" on the Contracts page, or `GET /api/v1/contracts/:address`) using any Electrum server and oracle relay, so traders never depend on OPTN's server to get paid. Build it with `cargo build --locked --release -p optn-server`.
 - **Rust Server (`crates/optn-server`):** One small binary with the API, the order books, contract funding and settlement, and an oracle relay. Everything behind the page is Rust. The contract math, scripts and signatures are in `crates/optn-core`, which gives the same bytes as the vendored AnyHedge library.
 - **Rust Matching Engine (`crates/optn-match`):** Deterministic batch auction for premium series, cleared once per oracle price update. Anyone can re-run a published batch and get the same fills and hashes.
@@ -140,13 +141,13 @@ docker compose up -d --build
 To try it on chipnet (test coins) on your own computer, install Docker and run this one line (macOS or Linux). It downloads, builds, starts and opens the site at http://localhost:8088:
 
 ```bash
-git clone https://github.com/CyberAshven/optn-hedge.git && cd optn-hedge && BCH_NETWORK=chipnet ELECTRUM_SERVERS= WEB_PORT=8088 docker compose up -d --build && until curl -sf http://localhost:8088/api/v1/health >/dev/null; do sleep 2; done && (open http://localhost:8088 || xdg-open http://localhost:8088)
+git clone https://github.com/CyberAshven/optn-hedge.git && cd optn-hedge && BCH_NETWORK=chipnet WEB_PORT=8088 docker compose up -d --build && until curl -sf http://localhost:8088/api/v1/health >/dev/null; do sleep 2; done && (open http://localhost:8088 || xdg-open http://localhost:8088)
 ```
 
 Windows (PowerShell):
 
 ```powershell
-git clone https://github.com/CyberAshven/optn-hedge.git; cd optn-hedge; $env:BCH_NETWORK="chipnet"; $env:ELECTRUM_SERVERS=" "; $env:WEB_PORT="8088"; docker compose up -d --build; Start-Process http://localhost:8088
+git clone https://github.com/CyberAshven/optn-hedge.git; cd optn-hedge; $env:BCH_NETWORK="chipnet"; $env:WEB_PORT="8088"; docker compose up -d --build; Start-Process http://localhost:8088
 ```
 
 Stop it with `docker compose down` in the `optn-hedge` folder.
@@ -209,6 +210,10 @@ Caddy (`Caddyfile`) obtains and renews the certificate itself, redirects HTTP to
 `docker compose run --rm server optn-server preflight` (without Docker: `optn-server preflight`) reads the same settings as the server and reports what is wrong or missing: payout addresses and their network, every Electrum server's height, the oracle's price age and end date, the Chainlink check, the database, backups and the order size cap. It changes nothing and exits with an error while a check fails.
 
 For a first mainnet run set `MAX_ORDER_LOTS` (1 lot is 10 USD) and raise it after an audit of the offer covenant.
+
+### Chain servers
+
+`OWN_ELECTRUM_SERVERS=host:50001` puts a Fulcrum server of your own in front of the public ones, which then stand in for it. The first server in the list that is well does the work. All of them are asked for their height every 30 seconds, and a server that was left out gets its place back by itself. A transaction goes to three servers at once and counts as sent when one of them takes it. `chainServers` in `/api/v1/health` says how many are listed, how many answer and are up to date, and the height; the log names them. With `ELECTRUM_SERVERS=none` as well, only your own servers are asked.
 
 ### Start-price check
 

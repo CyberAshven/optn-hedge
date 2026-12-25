@@ -10,7 +10,8 @@
 # of its commit, so that going back to it needs no new build.
 #
 # Settings: SECOND_SITE (path of that checkout), WEB_PORT (8088) and BOT_WALLET_FILE (key of its bot),
-# KEEP_DIR (~/optn-hedge-backups, for the copies), BUILD_JOBS (6).
+# KEEP_DIR (~/optn-hedge-backups, for the copies), BUILD_JOBS (6), OWN_FULCRUM_IP (a chipnet server of your own, which
+# both sites ask first on port 50001).
 set -euo pipefail
 
 fail() {
@@ -102,6 +103,7 @@ main() {
   git fetch -q origin main
   git checkout -q --detach "$commit"
   export WEB_PORT=${WEB_PORT:-8088} BCH_NETWORK=chipnet ELECTRUM_SERVERS=
+  export OWN_ELECTRUM_SERVERS=${OWN_FULCRUM_IP:+$OWN_FULCRUM_IP:50001}
   export BOT_WALLET_FILE=${BOT_WALLET_FILE:-$HOME/.optn-hedge-chipnet/keeper.json}
   # The relay is open on this computer only. The public one has the older prices.
   export PRIMARY_ORACLE_RELAY_URL=http://oracle:7080 ORACLE_EXTERNAL_PORT=127.0.0.1:7080 ORACLE_KEEP_PRICES=1500

@@ -288,6 +288,7 @@ async fn health(State(app): Server) -> Reply {
         "contractsTracked": app.store.contracts().len(),
         "network": app.config.network.as_str(),
         "chainVerification": has_chain,
+        "chainServers": app.chain.as_ref().map(|chain| chain.servers()),
         "batchAuction": has_chain,
         "onchainOffers": has_chain,
         "options": app.has_options(),
