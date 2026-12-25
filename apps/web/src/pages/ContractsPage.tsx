@@ -365,8 +365,11 @@ export function ContractsPage({
   const details = useRef<HTMLDivElement>(null);
   const open = (address: string) => {
     onSelectAddress(address);
-    // On a narrow screen the details are below the list.
-    if (window.matchMedia('(max-width: 980px)').matches) details.current?.scrollIntoView({ behavior: 'smooth' });
+    // Once they are drawn. Whoever is far down in the list does not see the details, on any screen.
+    requestAnimationFrame(() => {
+      const top = details.current?.getBoundingClientRect().top ?? 0;
+      if (top < 0 || top > window.innerHeight / 2) details.current?.scrollIntoView({ behavior: 'smooth' });
+    });
   };
 
   const isUnfunded = selected?.status === 'awaiting_funding';
@@ -485,7 +488,11 @@ export function ContractsPage({
           </div>
 
           {selected && (
-            <div className="card" ref={details} style={{ scrollMarginTop: 100 }}>
+            <div
+              className={`card ${selectedAddress !== null || mine.length > 0 ? 'opened-contract' : ''}`}
+              ref={details}
+              style={{ scrollMarginTop: 100 }}
+            >
               <div
                 style={{
                   display: 'flex',
