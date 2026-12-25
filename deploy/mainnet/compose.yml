@@ -131,7 +131,7 @@ services:
           - bsc-rpc.publicnode.com
           - 1rpc.io
           - bsc.nodereal.io
-          - bsc.blockrazor.xyz
+          - public-bsc.nownodes.io
 
 volumes:
   # Only prices that can be read again.
