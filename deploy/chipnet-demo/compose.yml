@@ -25,7 +25,9 @@ services:
     cpus: 2
     environment:
       BCH_NETWORK: chipnet
+      # The public servers in gate.conf, and before them one of your own if OWN_FULCRUM_IP is set.
       ELECTRUM_SERVERS: ""
+      OWN_ELECTRUM_SERVERS: "${OWN_FULCRUM_IP:+own-fulcrum:50011:tcp}"
       DATA_DIR: /data
       # The public relay stands in when this one does not answer.
       PRIMARY_ORACLE_RELAY_URL: http://oracle:7080
@@ -97,6 +99,9 @@ services:
       - web
     ports:
       - "127.0.0.1:${DEMO_PORT:-18100}:8080"
+    # The only address of your own network that can be reached through the gate, and only on port 50001.
+    extra_hosts:
+      - "own-fulcrum:${OWN_FULCRUM_IP:-127.0.0.1}"
     networks:
       outside:
       inside:
@@ -105,6 +110,8 @@ services:
         aliases:
           - chipnet.bch.ninja
           - chipnet.imaginary.cash
+          - chipnet.c3-soft.com
+          - own-fulcrum
           - oracles.generalprotocols.com
           - bsc-dataseed.binance.org
           - bsc-rpc.publicnode.com

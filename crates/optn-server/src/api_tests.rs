@@ -255,6 +255,7 @@ async fn without_the_chain_the_routes_that_need_it_say_so() {
     }
     let health = api.get("/api/v1/health").await.json();
     assert_eq!(health["chainVerification"], false);
+    assert_eq!(health["chainServers"], Value::Null);
     assert_eq!(health["options"], false);
     assert_eq!(
         api.get("/api/v1/offers").await.json(),
@@ -376,6 +377,9 @@ async fn a_contract_from_offer_to_payout() {
         (&health["network"], &health["contractsTracked"]),
         (&json!("chipnet"), &json!(1))
     );
+    let height = world.chain.ledger().tip.height;
+    let servers = json!({"listed": 1, "answering": 1, "height": height});
+    assert_eq!(health["chainServers"], servers);
     expect(api.get("/api/v1/fee-config").await, 200);
     let recipients = &world.app.config.fees.recipients;
     assert_eq!(recipients.len(), 2);

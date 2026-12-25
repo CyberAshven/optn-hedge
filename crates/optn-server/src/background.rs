@@ -4,6 +4,7 @@
 
 use crate::app::App;
 use crate::backup;
+use crate::electrum::LOOK_EVERY;
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
@@ -68,6 +69,19 @@ pub fn start(app: &Arc<App>, stop: &Stop) -> JoinSet<()> {
     });
 
     if app.chain.is_some() {
+        let (this, mut rounds) = every(LOOK_EVERY);
+        let mut stopping = stop.clone();
+        jobs.spawn(async move {
+            while rounds.next().await {
+                let look = async { this.chain.as_ref().expect("checked above").look().await };
+                // It waits for servers that do not answer, and the end of the server need not.
+                tokio::select! {
+                    _ = stopping.wait_for(|stop| *stop) => {}
+                    () = look => {}
+                }
+            }
+        });
+
         let (this, mut prices) = (app.clone(), new_prices.clone());
         jobs.spawn(async move {
             // Ends with the job above, which holds the other end.
@@ -246,6 +260,7 @@ mod tests {
             kinds.push(event["type"].as_str().unwrap().to_string());
         }
         assert!(kinds.contains(&"prices".to_string()), "{kinds:?}");
+        assert!(world.chain.ledger().looks > 0);
 
         stop.send_replace(true);
         let ended = timeout(PATIENCE, async {

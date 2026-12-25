@@ -1,8 +1,9 @@
 //! What every part of the server shares. The parts themselves are further
 //! `impl App` blocks, one file each.
 
-use crate::chain::{Chain, Electrum};
+use crate::chain::Chain;
 use crate::config::Config;
+use crate::electrum::Electrum;
 use crate::faucet::TestCoins;
 use crate::guard::PriceGuard;
 use crate::http::Http;
@@ -54,7 +55,8 @@ pub struct App {
 impl App {
     pub fn new(config: Config, store: Store) -> Result<App> {
         let servers = config.electrum_servers.clone();
-        let chain = servers.map(|servers| Chain::Electrum(Electrum::new(servers)));
+        let electrum = servers.map(|servers| Electrum::new(servers, config.network));
+        let chain = electrum.map(Chain::Electrum);
         App::with(config, store, chain, Http::new(), Arc::new(now_ms))
     }
 

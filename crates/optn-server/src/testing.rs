@@ -5,6 +5,7 @@ use crate::app::App;
 use crate::auction::SubmitOrderRequest;
 use crate::chain::{Chain, HistoryItem, Tip, Utxo};
 use crate::config::Config;
+use crate::electrum::ChainServers;
 use crate::funding::{FundingInputsRequest, FundingSignatureRequest};
 use crate::http::Http;
 use crate::offers::SubmitOfferRequest;
@@ -76,6 +77,8 @@ pub struct Ledger {
     pub attempts: usize,
     /// How many questions were asked, with those nobody answered.
     pub asked: usize,
+    /// How often the servers were looked at.
+    pub looks: usize,
 }
 
 #[derive(Default)]
@@ -146,7 +149,17 @@ impl FakeChain {
         Ok(self.online()?.tip)
     }
 
-    pub fn broadcast(&self, transaction: &Transaction) -> Result<String> {
+    /// One server, which is well as long as it answers.
+    pub fn servers(&self) -> ChainServers {
+        let ledger = self.ledger();
+        ChainServers {
+            listed: 1,
+            answering: usize::from(!ledger.offline),
+            height: (!ledger.offline).then_some(ledger.tip.height),
+        }
+    }
+
+    pub fn broadcast(&self, transaction: &Transaction) -> Result<()> {
         let mut ledger = self.online()?;
         ledger.attempts += 1;
         if let Some(reason) = &ledger.refusal {
@@ -159,7 +172,7 @@ impl FakeChain {
         if ledger.loses_answers {
             bail!("no answer");
         }
-        Ok(transaction.txid())
+        Ok(())
     }
 
     /// Puts a transaction on the chain that no server sent, and returns its id.

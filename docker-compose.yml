@@ -67,8 +67,9 @@ services:
       WS_MAX_PER_IP: "${WS_MAX_PER_IP:-20}"
       WS_MAX_TOTAL: "${WS_MAX_TOTAL:-1000}"
       BCH_NETWORK: "${BCH_NETWORK:-mainnet}"
-      # Single dash: an empty value (chipnet) is kept and means the public servers of BCH_NETWORK.
-      ELECTRUM_SERVERS: "${ELECTRUM_SERVERS-fulcrum.greyh.at:50002,bch.imaginary.cash:50002}"
+      # Your own servers, and those that stand in for them. Empty: the public ones of BCH_NETWORK.
+      OWN_ELECTRUM_SERVERS: "${OWN_ELECTRUM_SERVERS:-}"
+      ELECTRUM_SERVERS: "${ELECTRUM_SERVERS:-}"
       SETTLEMENT_POLL_MS: "${SETTLEMENT_POLL_MS:-60000}"
       SETTLEMENT_AUTO_BROADCAST: "${SETTLEMENT_AUTO_BROADCAST:-true}"
       FUNDING_WATCH_MS: "${FUNDING_WATCH_MS:-86400000}"

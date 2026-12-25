@@ -3,8 +3,9 @@
 //! nothing and prints no payout address.
 
 use crate::app::App;
-use crate::chain::{Chain, Electrum, Tip};
+use crate::chain::{Chain, Tip};
 use crate::config::Config;
+use crate::electrum::Electrum;
 use crate::orderbook::MAX_START_AGE_PERIODS;
 use crate::store::Store;
 use optn_core::address::Network;
@@ -59,8 +60,11 @@ pub async fn run() -> Result<ExitCode> {
     let chains: Vec<(String, Chain)> = servers
         .into_iter()
         .map(|server| {
-            let name = format!("{}:{}", server.host, server.port);
-            (name, Chain::Electrum(Electrum::new(vec![server])))
+            let name = server.to_string();
+            (
+                name,
+                Chain::Electrum(Electrum::new(vec![server], config.network)),
+            )
         })
         .collect();
     let app = App::new(config, Store::in_memory()?)?;
@@ -154,7 +158,12 @@ async fn check_chain(app: &App, chains: &[(String, Chain)], report: &mut Report)
         return report.add("chain access", Level::Fail, detail);
     }
     let tips = crate::chain::all(chains.iter().map(|(_, chain)| within(chain.tip()))).await;
-    let mut heights = Vec::new();
+    let mut heights: Vec<i64> = tips.iter().flatten().map(|tip| tip.height).collect();
+    heights.sort_unstable();
+    let middle = heights.get(heights.len() / 2).copied().unwrap_or_default();
+    let agrees = |height: i64| (height - middle).abs() <= MAX_HEIGHT_SPREAD;
+    // With two that agree, the server does without the others.
+    let enough = heights.iter().filter(|height| agrees(**height)).count() >= 2;
     for ((server, _), tip) in chains.iter().zip(tips) {
         let name = format!("chain {server}");
         match tip {
@@ -162,24 +171,21 @@ async fn check_chain(app: &App, chains: &[(String, Chain)], report: &mut Report)
                 height,
                 median_time_past,
             }) => {
-                heights.push(height);
                 let lag = app.now_seconds() - median_time_past;
                 let detail = format!("height {height}, median time {} minutes ago", lag / 60);
-                report.check(&name, lag <= MAX_CLOCK_LAG_SECONDS, Level::Warn, detail);
+                let is_up_to_date = lag <= MAX_CLOCK_LAG_SECONDS && (agrees(height) || !enough);
+                report.check(&name, is_up_to_date, Level::Warn, detail);
             }
+            Err(error) if enough => report.add(name, Level::Warn, error),
             Err(error) => report.add(name, Level::Fail, error),
-        }
-    }
-    let (lowest, highest) = (heights.iter().min(), heights.iter().max());
-    if let (Some(lowest), Some(highest)) = (lowest, highest) {
-        if highest - lowest > MAX_HEIGHT_SPREAD {
-            let detail = format!("servers report heights {heights:?}");
-            report.add("chain agreement", Level::Fail, detail);
         }
     }
     if heights.len() < 2 {
         let detail = "fewer than two Electrum servers answer";
         report.add("chain redundancy", Level::Warn, detail);
+    } else if !enough {
+        let detail = format!("servers report heights {heights:?}");
+        report.add("chain agreement", Level::Fail, detail);
     }
 }
 
@@ -442,6 +448,22 @@ mod tests {
             ("chain redundancy".to_string(), Warn),
         ];
         assert_eq!(one_offline.findings().await, expected);
+        // With two that agree, a third may be away or behind.
+        let three = || {
+            let mut deployment = new();
+            deployment.tips.push(deployment.tips[0]);
+            deployment
+        };
+        let mut third_is_away = three();
+        third_is_away.tips[2] = None;
+        let findings = third_is_away.findings().await;
+        assert_eq!(findings, [("chain server-2".to_string(), Warn)]);
+        let behind = |blocks| three().tip(0, move |tip| tip.height -= blocks);
+        assert_eq!(behind(2).findings().await, []);
+        let findings = behind(3).findings().await;
+        assert_eq!(findings, [("chain server-0".to_string(), Warn)]);
+        let all_apart = behind(3).tip(1, |tip| tip.height += 3).findings().await;
+        assert_eq!(all_apart, [("chain agreement".to_string(), Fail)]);
         let mut none = new();
         none.tips.clear();
         assert_eq!(none.findings().await, [("chain access".to_string(), Fail)]);
