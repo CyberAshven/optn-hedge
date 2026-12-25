@@ -96,10 +96,11 @@ async function atOnce<T>(attempts: Array<() => Promise<T>>): Promise<{ done: T[]
   return { done, told: [...told].join(' | ') };
 }
 
+/** All of the auction are on the same side of a series, so that they trade with the bot and not with each other. */
 const SCENARIOS: Scenario[] = [
   {
     name: 'auction-all',
-    what: 'Auction: one order in each of the 16 series, on either side in turn. Each contract is ended early with the bot',
+    what: 'Auction: an order in each of the 16 series, funded and ended early with the bot',
     coins: [SERIES.map(() => ONE_LOT)],
     run: async ([trader], keep) => {
       const ends = await Promise.allSettled(
@@ -125,8 +126,8 @@ const SCENARIOS: Scenario[] = [
     what: 'Auction: three people order the same series at the same time',
     coins: [[ONE_LOT], [ONE_LOT], [ONE_LOT]],
     run: async (traders, keep) => {
-      const price = await Trader.bestPrice('USD-HEDGE-7D', 'short');
-      const orders = await Promise.all(traders.map((trader) => trader.order('USD-HEDGE-7D', 'short', 1, price)));
+      const price = await Trader.bestPrice('USD-HEDGE-1D', 'short');
+      const orders = await Promise.all(traders.map((trader) => trader.order('USD-HEDGE-1D', 'short', 1, price)));
       const contracts = await Promise.all(
         traders.map(async (trader, index) => {
           const [address] = await trader.matched(orders[index]);
@@ -143,24 +144,24 @@ const SCENARIOS: Scenario[] = [
   },
   {
     name: 'auction-large',
-    what: 'Auction: an order for more than one offer has. The bot fills it in two rounds',
+    what: 'Auction: an order larger than any offer is filled in parts',
     coins: [[0.6]],
     run: async ([trader], keep) => {
-      const price = await Trader.bestPrice('USD-LONG_2X-30D', 'long');
-      const order = await trader.order('USD-LONG_2X-30D', 'long', 7, price);
-      for (let count = 1; count <= 2; count += 1) {
+      const price = await Trader.bestPrice('USD-LONG_2X-30D', 'short');
+      const order = await trader.order('USD-LONG_2X-30D', 'short', 7, price);
+      for (let count = 1; ; count += 1) {
         const address = (await trader.matched(order, count))[count - 1];
         const funded = await trader.fund(address);
         const ended = await trader.endEarly(address);
         keep(funded.fundingTxId, ended.settlementTxId);
+        const { filledLots } = (await api.getOrder(order.id)).order;
+        if (filledLots === 7) return `7 lots in ${count} contracts, all funded and paid out`;
       }
-      const { filledLots } = (await api.getOrder(order.id)).order;
-      return `${filledLots} of 7 lots in two contracts, both funded and paid out`;
     },
   },
   {
     name: 'auction-cancel',
-    what: 'Auction: an order that nobody fills is cancelled',
+    what: 'Auction: an order is cancelled',
     coins: [[ONE_LOT]],
     run: async ([trader]) => {
       const price = await Trader.bestPrice('USD-HEDGE-30D', 'short');
@@ -177,8 +178,8 @@ const SCENARIOS: Scenario[] = [
     what: 'Auction: somebody is matched and never sends coins',
     coins: [[ONE_LOT]],
     run: async ([trader]) => {
-      const price = await Trader.bestPrice('USD-SHORT_2X-1D', 'long');
-      const [address] = await trader.matched(await trader.order('USD-SHORT_2X-1D', 'long', 1, price));
+      const price = await Trader.bestPrice('USD-SHORT_2X-1D', 'short');
+      const [address] = await trader.matched(await trader.order('USD-SHORT_2X-1D', 'short', 1, price));
       const since = Date.now();
       const voided = await until('the end of the deal', 2_400, async () => {
         const contract = await contractAt(address);
@@ -190,7 +191,7 @@ const SCENARIOS: Scenario[] = [
   },
   {
     name: 'onchain-bot',
-    what: 'Offer on the chain: parts of four offers of the bot are taken, two on each side, and ended early',
+    what: 'On-chain offers: four of the bot are taken in part and ended early',
     coins: [[0.2, 0.2, 0.2, 0.2]],
     run: async ([trader], keep) => {
       const { offers } = await api.getOnchainOffers();
@@ -213,7 +214,7 @@ const SCENARIOS: Scenario[] = [
   },
   {
     name: 'onchain-together',
-    what: 'Offer on the chain: three people take a lot of the same offer at the same time',
+    what: 'On-chain offers: three people take the same one at the same time',
     coins: [[ONE_LOT], [ONE_LOT], [ONE_LOT]],
     run: async (traders, keep) => {
       const { offers } = await api.getOnchainOffers();
@@ -233,7 +234,7 @@ const SCENARIOS: Scenario[] = [
   },
   {
     name: 'onchain-own',
-    what: 'Offer on the chain: somebody posts two lots for ten minutes, another one takes one. The rest comes back by itself',
+    what: 'On-chain offers: one of two lots is taken, and the other comes back when the time is over',
     coins: [[0.3], [ONE_LOT]],
     run: async ([maker, taker], keep) => {
       const form = {
@@ -241,7 +242,8 @@ const SCENARIOS: Scenario[] = [
         side: 'short',
         lots: 2,
         minFillLots: 1,
-        limitPremiumBps: 25,
+        // Too little for the bot, which would take the rest otherwise.
+        limitPremiumBps: 0,
         priceRangeBps: 500,
         validForSeconds: 600,
       } as const;
@@ -264,7 +266,7 @@ const SCENARIOS: Scenario[] = [
   },
   {
     name: 'onchain-cancel',
-    what: 'Offer on the chain: posted and taken back',
+    what: 'On-chain offers: one is posted and cancelled',
     coins: [[0.3]],
     run: async ([maker], keep) => {
       const form = {
@@ -284,7 +286,7 @@ const SCENARIOS: Scenario[] = [
   },
   {
     name: 'direct-two-hours',
-    what: 'Free terms: an offer of the bot for two hours, left to its end. The server pays it out',
+    what: 'Orderbook: a contract for two hours runs to its end and pays out',
     coins: [[0.1]],
     run: async ([trader], keep) => {
       const { offers } = await api.getOffers();
@@ -299,7 +301,7 @@ const SCENARIOS: Scenario[] = [
   },
   {
     name: 'direct-own',
-    what: 'Free terms: somebody makes an offer, and the bot takes it',
+    what: 'Orderbook: somebody makes an offer, and the bot takes it',
     coins: [[0.1]],
     run: async ([trader], keep) => {
       const oracle = await usd();
@@ -324,7 +326,7 @@ const SCENARIOS: Scenario[] = [
   },
   {
     name: 'direct-cancel',
-    what: 'Free terms: an offer is taken back',
+    what: 'Orderbook: an offer is cancelled',
     coins: [[0.1]],
     run: async ([trader]) => {
       const terms = {
@@ -347,7 +349,7 @@ const SCENARIOS: Scenario[] = [
   },
   {
     name: 'options-bot',
-    what: 'Options without an oracle: two rights to sell and two to buy from the bot. One of each is used at once',
+    what: 'Options: rights to sell and to buy from the bot, bought and used',
     coins: [[0.2, 0.1]],
     run: async ([trader], keep) => {
       const token = await dollars();
@@ -369,7 +371,7 @@ const SCENARIOS: Scenario[] = [
   },
   {
     name: 'options-own',
-    what: 'Options without an oracle: somebody writes three rights to buy. One is sold and used, two are taken back',
+    what: 'Options: three are written, one is sold and used, two are taken back',
     coins: [[0.1], [0.05, 0.05]],
     run: async ([writer, buyer], keep) => {
       const token = await dollars();
@@ -401,7 +403,7 @@ const SCENARIOS: Scenario[] = [
   },
   {
     name: 'options-together',
-    what: 'Options without an oracle: two people buy the same one at the same time',
+    what: 'Options: two people buy the same one at the same time',
     coins: [[0.05], [0.05]],
     run: async (traders, keep) => {
       const token = await dollars();
@@ -420,7 +422,7 @@ const SCENARIOS: Scenario[] = [
   },
   {
     name: 'test-coins',
-    what: 'Test coins: a new wallet asks for some, and once more',
+    what: 'Test coins: a new wallet gets some, but only once',
     coins: [],
     run: async (_, keep) => {
       const newcomer = new Trader(`new-${randomBytes(3).toString('hex')}`);
@@ -440,7 +442,7 @@ const SCENARIOS: Scenario[] = [
   },
   {
     name: 'refusals',
-    what: 'What is refused, and what the page says about it',
+    what: 'Refused in plain words: too little money, no lots, too many lots, an unknown series, a mainnet address',
     coins: [[0.02]],
     run: async ([trader]) => {
       const price = await Trader.bestPrice('USD-HEDGE-1D', 'short');

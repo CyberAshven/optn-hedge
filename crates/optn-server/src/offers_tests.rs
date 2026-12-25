@@ -534,7 +534,7 @@ async fn a_part_of_an_offer_can_be_taken() {
         assert!(again
             .unwrap_err()
             .to_string()
-            .contains("does not spend this offer"));
+            .contains("this offer has changed"));
     }
 }
 
