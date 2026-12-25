@@ -2,12 +2,15 @@
 import type { Network } from './core/core';
 import { WANTED } from './network';
 
-/** The server for the chosen network, out of the usual one and the one for mainnet. Empty is the host of the page. */
-export const serverFor = (wanted: Network | null, usual = '', ofMainnet = ''): string =>
-  (wanted === 'mainnet' && ofMainnet) || usual;
+/** The server for the chosen network: the one named for it, or else the usual one. Empty is the host of the page. */
+export const serverFor = (wanted: Network | null, usual = '', named: Partial<Record<Network, string>> = {}): string =>
+  (wanted && named[wanted]) || usual;
 
-/** Both can be named when the page is built. The one for mainnet does not have to run yet. */
-export const SERVER = serverFor(WANTED, import.meta.env.VITE_SERVER_URL, import.meta.env.VITE_MAINNET_SERVER_URL);
+/** All of them can be named when the page is built. None has to run yet. */
+export const SERVER = serverFor(WANTED, import.meta.env.VITE_SERVER_URL, {
+  mainnet: import.meta.env.VITE_MAINNET_SERVER_URL,
+  chipnet: import.meta.env.VITE_CHIPNET_SERVER_URL,
+});
 
 /** The address of a file that comes with the page, which does not have to be at the top of its host. */
 export const fileOfPage = (name: string): string => `${import.meta.env.BASE_URL}${name}`;

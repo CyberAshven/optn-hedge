@@ -276,6 +276,20 @@ fn crossing(offers: &[Arc<StoredOffer>]) -> bool {
 impl App {
     // -- reads --------------------------------------------------------------
 
+    /// Whether offers can be posted and taken here.
+    pub fn has_onchain_offers(&self) -> bool {
+        self.chain.is_some() && self.config.onchain_offers
+    }
+
+    /// Stands before everything that brings coins into an offer or takes it.
+    /// Its owner always gets the coins back.
+    fn check_switched_on(&self) -> Result<()> {
+        if !self.config.onchain_offers {
+            bail!("On-chain offers are switched off on this server.");
+        }
+        Ok(())
+    }
+
     pub fn list_offers(
         &self,
         series_id: Option<&str>,
@@ -298,7 +312,8 @@ impl App {
         let in_range = |tick: PriceTick| {
             (terms.min_start_price..=terms.max_start_price).contains(&tick.price_value)
         };
-        stored.absent.is_none()
+        self.config.onchain_offers
+            && stored.absent.is_none()
             && terms.valid_until > self.now_seconds()
             && self
                 .prices
@@ -426,6 +441,7 @@ impl App {
     /// Unsigned funding transaction of a new offer. Nothing is stored; the
     /// wallet decides.
     pub async fn prepare_offer(&self, request: PrepareOfferRequest) -> Result<PreparedOffer> {
+        self.check_switched_on()?;
         let series = parse_series_id(&request.series_id)?;
         let oracle = self.series_oracle(series.oracle())?;
         self.check_lots(request.lots, oracle)?;
@@ -466,6 +482,7 @@ impl App {
     /// Lists an offer from its funding transaction. The terms come from the
     /// transaction, never from the caller.
     pub async fn submit_offer(&self, request: SubmitOfferRequest) -> Result<OnchainOffer> {
+        self.check_switched_on()?;
         let _lock = self.locks.lock(BOOK).await;
         let chain = self.chain()?;
         let (transaction, is_new) = request.transaction(chain).await?;
@@ -539,6 +556,7 @@ impl App {
         id: &str,
         request: TakeOfferRequest,
     ) -> Result<PreparedOfferSpend> {
+        self.check_switched_on()?;
         let offer = self.open_offer(id)?;
         let terms = &offer.terms;
         let oracle = self.oracle_of_offer(terms)?;
@@ -651,6 +669,7 @@ impl App {
             bail!("{OFFER_HAS_CHANGED}");
         };
         if let OfferSpend::Fill { start, .. } = decode_offer_spend(&input.unlocking_bytecode)? {
+            self.check_switched_on()?;
             self.check_fill_price(&offer.terms, &start)?;
         }
         self.chain()?.broadcast(&transaction).await?;
@@ -1177,6 +1196,9 @@ impl App {
     /// Matches crossing offers in every series at the latest price. Returns the
     /// number of contracts created.
     pub async fn match_offers(&self) -> usize {
+        if !self.config.onchain_offers {
+            return 0;
+        }
         let _lock = self.locks.lock(BOOK).await;
         let offers = self.store.offers();
         let series: BTreeSet<&String> = offers

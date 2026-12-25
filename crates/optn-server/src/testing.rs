@@ -98,18 +98,25 @@ impl FakeChain {
         Ok(ledger)
     }
 
+    /// From now on its lists show nothing new.
+    pub fn stop_indexing(&self) {
+        let mut ledger = self.ledger();
+        ledger.indexed = Some(ledger.transactions.len());
+    }
+
     pub fn utxos(&self, locking_bytecode: &[u8]) -> Result<Vec<Utxo>> {
         let ledger = self.online()?;
         let indexed = ledger.index();
         let mut coins = Vec::new();
         for (transaction, height) in indexed {
+            let txid = transaction.txid();
             for (vout, output) in transaction.outputs.iter().enumerate() {
                 // A coin with a token is listed under its script without the token.
                 let pays = output.locking_field.ends_with(locking_bytecode);
-                let outpoint = format!("{}:{vout}", transaction.txid());
+                let outpoint = format!("{txid}:{vout}");
                 if pays && !is_spent(indexed, &outpoint) {
                     coins.push(Utxo {
-                        txid: transaction.txid(),
+                        txid: txid.clone(),
                         vout: vout as u32,
                         satoshis: output.value as i64,
                         height: *height,
@@ -821,7 +828,7 @@ fn server(
     }));
     let clock = clock.clone();
     let clock = Arc::new(move || clock.load(Ordering::Relaxed));
-    let chain = Some(Chain::Fake(chain.clone()));
+    let chain = Some(Chain::from(chain.clone()));
     Arc::new(App::with(config.unwrap(), store, chain, http, clock).unwrap())
 }
 

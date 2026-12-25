@@ -38,6 +38,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::cmp::Reverse;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::timeout;
@@ -48,6 +49,8 @@ use tower_http::services::{ServeDir, ServeFile};
 const MAX_BODY_BYTES: usize = 256 * 1024;
 /// Addresses looked up in one request.
 const MAX_ADDRESSES: usize = 60;
+/// Coins listed in one answer. An address can have a hundred thousand.
+const MAX_LISTED_COINS: usize = 10_000;
 const DEFAULT_BATCHES: usize = 20;
 /// Pages only listen on the WebSocket, so what they send stays tiny.
 const MAX_FRAME_BYTES: usize = 4_096;
@@ -266,7 +269,7 @@ fn on_offer(app: &App) -> Value {
     let open_orders = orders.iter().filter(|o| o.status == OrderStatus::Open);
     let open_offers = offers
         .iter()
-        .filter(|o| o.offer.status == OnchainOfferStatus::Open);
+        .filter(|o| app.has_onchain_offers() && o.offer.status == OnchainOfferStatus::Open);
     json!({
         "auction": open_orders.count(),
         "onchain": open_offers.count(),
@@ -290,7 +293,7 @@ async fn health(State(app): Server) -> Reply {
         "chainVerification": has_chain,
         "chainServers": app.chain.as_ref().map(|chain| chain.servers()),
         "batchAuction": has_chain,
-        "onchainOffers": has_chain,
+        "onchainOffers": app.has_onchain_offers(),
         "options": app.has_options(),
         "priceGuard": app.guard.status(app.prices.bch_usd(), app.now_ms()),
         "settlementAutoBroadcast": app.config.settlement_auto_broadcast,
@@ -538,13 +541,23 @@ async fn utxos(State(app): Server, Body(request): Body<UtxosRequest>) -> Reply {
         .map(|address| app.locking_bytecode_of(address))
         .collect();
     let (scripts, chain) = (scripts?, app.chain()?);
-    let lists = all(scripts.iter().map(|script| chain.utxos(script))).await;
+    let count = AtomicUsize::new(0);
+    let list = async |script: &[u8]| -> std::result::Result<Vec<Utxo>, Refusal> {
+        let list = chain.unspent(script).await;
+        let mut coins = list.map_err(|error| Refusal(StatusCode::BAD_GATEWAY, error.into()))?;
+        coins.retain(|coin| coin.is_plain() || (request.tokens && !coin.has_nft));
+        // The lists of all addresses are in memory together, so none is kept that is too much.
+        if count.fetch_add(coins.len(), Ordering::Relaxed) + coins.len() > MAX_LISTED_COINS {
+            let reason = format!("These addresses have more than {MAX_LISTED_COINS} coins.");
+            return Err(Error::new(reason).into());
+        }
+        Ok(coins)
+    };
+    let lists = all(scripts.iter().map(|script| list(script))).await;
     let in_use = app.coins_in_use();
     let mut coins = Vec::new();
     for (address, list) in addresses.iter().zip(lists) {
-        let list = list.map_err(|error| Refusal(StatusCode::BAD_GATEWAY, error.into()))?;
-        let is_asked_for = |coin: &Utxo| coin.is_plain() || (request.tokens && !coin.has_nft);
-        for coin in list.into_iter().filter(is_asked_for) {
+        for coin in list? {
             let mut listed = json!({
                 "address": address,
                 "txid": coin.txid,

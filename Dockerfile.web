@@ -16,6 +16,9 @@ COPY apps/web/package.json apps/web/
 
 RUN npm ci --ignore-scripts
 
+# Where the menu at the top of the page finds the other network, if there is a server for it.
+ARG VITE_MAINNET_SERVER_URL=
+ARG VITE_CHIPNET_SERVER_URL=
 COPY apps/web apps/web
 COPY --from=core /src/target/wasm32-unknown-unknown/web/optn_wasm.wasm apps/web/src/core/optn.wasm
 

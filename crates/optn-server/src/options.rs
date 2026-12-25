@@ -433,6 +433,9 @@ impl App {
     /// offers that were listed, those are over.
     pub async fn submit_options(&self, request: SubmitOfferRequest) -> Result<Vec<OptionRecord>> {
         let chain = self.chain()?;
+        if !self.has_options() {
+            bail!("There are no options on this network yet.");
+        }
         let (transaction, is_new) = request.transaction(chain).await?;
         let lock = self.locks.lock(&transaction.txid()).await;
         let mut offers = self.announced_options(&transaction)?;
@@ -575,9 +578,6 @@ impl App {
     /// The offers in a transaction: each output that holds what its announcement says.
     fn announced_options(&self, transaction: &Transaction) -> Result<Vec<OptionRecord>> {
         let dollars = dollar_tokens(self.config.network);
-        if dollars.is_empty() {
-            bail!("There are no options on this network yet.");
-        }
         let mut outputs = transaction.outputs.iter();
         let Some(terms) = outputs.find_map(|output| decode_announcement(&output.locking_field))
         else {

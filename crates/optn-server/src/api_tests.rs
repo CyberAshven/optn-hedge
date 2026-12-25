@@ -6,8 +6,8 @@ use crate::http::Http;
 use crate::records::{OptionRecord, OptionStatus};
 use crate::store::{Changes, Store};
 use crate::testing::{
-    self, dollars, funding_of, option_coins, option_collateral, payment_of, spending, TempDir,
-    Trader, World, COIN, SERIES, WEEK,
+    self, dollars, funding_of, option_coins, option_collateral, payment, payment_of, spending,
+    TempDir, Trader, World, COIN, SERIES, WEEK,
 };
 use optn_core::address::Network;
 use optn_core::draft::{Holding, WalletCoin};
@@ -233,7 +233,8 @@ async fn every_address_has_its_own_budget() {
 
 #[tokio::test]
 async fn without_the_chain_the_routes_that_need_it_say_so() {
-    let config = Config::from_settings(|_| None).unwrap();
+    let offers_on = |name: &str| (name == "ONCHAIN_OFFERS").then(|| "on".to_string());
+    let config = Config::from_settings(offers_on).unwrap();
     let store = Store::in_memory().unwrap();
     let http = Http::Fake(Arc::new(|_, _| bail!("no answer")));
     let app = App::with(config, store, None, http, Arc::new(crate::app::now_ms)).unwrap();
@@ -256,6 +257,7 @@ async fn without_the_chain_the_routes_that_need_it_say_so() {
     let health = api.get("/api/v1/health").await.json();
     assert_eq!(health["chainVerification"], false);
     assert_eq!(health["chainServers"], Value::Null);
+    assert_eq!(health["onchainOffers"], false);
     assert_eq!(health["options"], false);
     assert_eq!(
         api.get("/api/v1/offers").await.json(),
@@ -536,6 +538,28 @@ async fn the_server_counts_what_is_on_offer() {
 }
 
 #[tokio::test]
+async fn the_server_says_whether_it_has_onchain_offers() {
+    for (setting, expected) in [("on", true), ("off", false)] {
+        let (world, api) = world(&[("ONCHAIN_OFFERS", setting)]).await;
+        let health = async || api.get("/api/v1/health").await.json();
+        assert_eq!(health().await["onchainOffers"], expected);
+        assert_eq!(health().await["batchAuction"], true);
+        // One from before counts only where somebody can take it.
+        let another = World::new(&[]);
+        let request = another.offer_request(&another.short, Side::Short, 10, 20);
+        another.post_offer(&another.short, request).await;
+        let offers = another.app.store.offers();
+        let offers = offers.iter().map(|stored| (**stored).clone()).collect();
+        let records = Changes {
+            offers,
+            ..Changes::default()
+        };
+        world.app.store.save(records).unwrap();
+        assert_eq!(health().await["onOffer"]["onchain"], i32::from(expected));
+    }
+}
+
+#[tokio::test]
 async fn an_onchain_offer_is_posted_taken_and_cancelled() {
     let (world, api) = world(&[]).await;
     let offers = "/api/v1/onchain-offers";
@@ -590,6 +614,43 @@ async fn an_onchain_offer_is_posted_taken_and_cancelled() {
 }
 
 /// The coins of a trader as the page gets them.
+#[tokio::test]
+async fn a_coin_is_not_offered_again_once_it_was_spent_here() {
+    let (world, api) = world(&[]).await;
+    let coins = [10_000, 20_000].map(|satoshis| world.fund(&world.short, satoshis));
+    world.chain.stop_indexing();
+    let (txid, _) = coins[0].split_once(':').unwrap();
+    let mut transaction = spending(txid, 0);
+    let sources = world.chain.transaction(txid).unwrap().outputs;
+    let signed = transaction.sign_p2pkh_input(0, &world.short.key, &sources);
+    signed.unwrap();
+    let send = json!({"signedTransactionHex": transaction.encode_hex()});
+    let sent = api.post("/api/v1/chain/transactions", send).await;
+    assert_eq!(sent.json()["txid"], transaction.txid(), "{}", sent.body);
+    let addresses = json!({"addresses": [world.short.address()]});
+    let listed = api.post("/api/v1/chain/utxos", addresses).await.json();
+    let left = listed["utxos"].as_array().unwrap();
+    assert_eq!((left.len(), &left[0]["satoshis"]), (1, &json!("20000")));
+}
+
+#[tokio::test]
+async fn a_list_of_coins_has_an_end() {
+    let (world, api) = world(&[]).await;
+    let coins = |trader: &Trader, count| vec![(trader.script(), 1_000); count];
+    let addresses = json!({"addresses": [world.short.address(), world.long.address()]});
+    world.chain.add(payment(&coins(&world.short, 6_000)));
+    world.chain.add(payment(&coins(&world.long, 4_000)));
+    let listed = api.post("/api/v1/chain/utxos", addresses.clone()).await;
+    assert_eq!(listed.json()["utxos"].as_array().unwrap().len(), 10_000);
+    world.chain.add(payment(&coins(&world.long, 1)));
+    let refused = api.post("/api/v1/chain/utxos", addresses).await;
+    let reason = "These addresses have more than 10000 coins.".to_string();
+    assert_eq!((refused.status, refused.error()), (400, reason));
+    let one = json!({"addresses": [world.long.address()]});
+    let listed = api.post("/api/v1/chain/utxos", one).await;
+    assert_eq!(listed.json()["utxos"].as_array().unwrap().len(), 4_001);
+}
+
 async fn coins_of(api: &Api, trader: &Trader) -> Vec<WalletCoin> {
     let question = json!({"addresses": [trader.address()], "tokens": true});
     let coins = api.post("/api/v1/chain/utxos", question).await.json();

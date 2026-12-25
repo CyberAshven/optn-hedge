@@ -4,5 +4,5 @@
     "allowImportingTsExtensions": true,
     "types": ["node"]
   },
-  "include": ["**/*.mts"]
+  "include": ["**/*.mts", "../mainnet/*.mts"]
 }

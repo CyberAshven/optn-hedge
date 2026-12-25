@@ -106,6 +106,9 @@ function fillContractInput(spend: Spend, inputIndex: number, key: Key, source: R
   );
 }
 
+const accountOf = (seed: Uint8Array): HdPrivateNodeValid =>
+  deriveHdPath(deriveHdPrivateNodeFromSeed(seed), "m/44'/145'/0'");
+
 /** A wallet with test coins. It pairs with the page over the public relay and signs, as a wallet on a phone does. */
 export class Wallet {
   signatures = 0;
@@ -113,7 +116,13 @@ export class Wallet {
   private constructor(
     readonly name: string,
     private readonly account: HdPrivateNodeValid,
+    private readonly prefix: 'bchtest' | 'bitcoincash' = 'bchtest',
   ) {}
+
+  /** A wallet with mainnet addresses that is gone when the script ends, and with it everything on them. */
+  static forNothing(name: string): Wallet {
+    return new Wallet(name, accountOf(randomBytes(32)), 'bitcoincash');
+  }
 
   /** Makes the wallet if there is none of that name. */
   static load(name: string): Wallet {
@@ -123,7 +132,7 @@ export class Wallet {
       fs.writeFileSync(file, JSON.stringify({ seed: binToHex(randomBytes(32)) }), { mode: 0o600 });
     }
     const { seed } = JSON.parse(fs.readFileSync(file, 'utf8')) as { seed: string };
-    return new Wallet(name, deriveHdPath(deriveHdPrivateNodeFromSeed(hexToBin(seed)), "m/44'/145'/0'"));
+    return new Wallet(name, accountOf(hexToBin(seed)));
   }
 
   private chain(path: string): HdPrivateNodeValid {
@@ -135,7 +144,7 @@ export class Wallet {
   }
 
   address(path: string, index: number): string {
-    return p2pkhAddress(this.key(path, index).publicKey, 'bchtest');
+    return p2pkhAddress(this.key(path, index).publicKey, this.prefix);
   }
 
   /** Pairs with the page that shows `uri`, and signs all it asks for. */
