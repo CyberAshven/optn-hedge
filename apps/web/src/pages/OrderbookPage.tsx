@@ -102,7 +102,7 @@ export function OrderbookPage({
             value={filterOracle}
             onChange={(e) => setFilterOracle(e.target.value)}
           >
-            <option value="">All 9 Assets</option>
+            <option value="">All assets</option>
             {oracles.map((o) => (
               <option key={o.publicKey} value={o.publicKey}>
                 {o.pairLabel}

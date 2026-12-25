@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { api } from '../api';
+import { ServerAway, api } from '../api';
 import { MarkKey, RangeChart } from '../components/RangeChart';
 import { agoText, hedgeRows, optionRows, scaleFor, spreadText, type Cell, type Row } from '../market';
 import { bchText } from '../options';
@@ -29,7 +29,8 @@ export function MarketPage({ hasOptions }: { hasOptions: boolean }) {
         setMarket(await api.getMarket());
         setProblem(null);
       } catch (error) {
-        setProblem(error instanceof Error ? error.message : String(error));
+        // The page says at the top when the server is gone.
+        setProblem(error instanceof ServerAway ? null : String(error instanceof Error ? error.message : error));
       }
     };
     void refresh();

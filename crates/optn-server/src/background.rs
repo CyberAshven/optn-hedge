@@ -205,7 +205,12 @@ mod tests {
         // Below the lower bound of the contract that is funded.
         world.next_price(29_000);
         let status = |id: &str| app.offer(id).unwrap().status;
-        wait_for(&|| !app.store.latest_batches(Some(SERIES), 1).is_empty()).await;
+        wait_for(&|| {
+            !app.store
+                .latest_batches(1, |batch| batch.series_id == SERIES)
+                .is_empty()
+        })
+        .await;
         wait_for(&|| {
             crossing
                 .iter()

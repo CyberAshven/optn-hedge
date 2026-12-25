@@ -8,8 +8,8 @@ export interface UserIdentity {
   address: string;
   publicKey: string;
   label: string;
-  /** How the identity was set: a paired WizardConnect wallet, typed in, or a browser test key. */
-  source: 'wizardconnect' | 'manual' | 'test';
+  /** How the identity was set: a paired WizardConnect wallet, or typed in. */
+  source: 'wizardconnect' | 'manual';
 }
 
 interface NavbarProps {

@@ -345,16 +345,15 @@ impl Store {
         self.state().options.get(id).cloned()
     }
 
-    /// The newest `limit` batches, newest first.
-    pub fn latest_batches(&self, series_id: Option<&str>, limit: usize) -> Vec<Arc<BatchRecord>> {
-        self.state()
-            .batches
-            .iter()
-            .rev()
-            .filter(|batch| series_id.is_none_or(|id| batch.series_id == id))
-            .take(limit)
-            .cloned()
-            .collect()
+    /// The newest `limit` batches that are wanted, newest first.
+    pub fn latest_batches(
+        &self,
+        limit: usize,
+        is_wanted: impl Fn(&BatchRecord) -> bool,
+    ) -> Vec<Arc<BatchRecord>> {
+        let state = self.state();
+        let wanted = state.batches.iter().rev().filter(|batch| is_wanted(batch));
+        wanted.take(limit).cloned().collect()
     }
 
     pub fn series_state(&self, series_id: &str) -> Option<SeriesState> {
@@ -564,7 +563,7 @@ mod tests {
         };
         let refused = save().unwrap_err().to_string();
         assert!(refused.contains("disk full"), "{refused}");
-        assert!(store.orders().is_empty() && store.latest_batches(None, 9).is_empty());
+        assert!(store.orders().is_empty() && store.latest_batches(9, |_| true).is_empty());
         assert_eq!(store.reputation("02aa").fundings_completed, 0);
         assert!(Store::open(dir.path()).unwrap().orders().is_empty());
 
@@ -573,7 +572,7 @@ mod tests {
         let reopened = Store::open(dir.path()).unwrap();
         for store in [&store, &reopened] {
             assert_eq!(*store.order("a").unwrap(), order("a"));
-            assert_eq!(*store.latest_batches(None, 9)[0], batch(1));
+            assert_eq!(*store.latest_batches(9, |_| true)[0], batch(1));
             let reputation = store.reputation("02aa");
             assert_eq!(
                 (reputation.fundings_completed, reputation.funding_defaults),
@@ -593,7 +592,11 @@ mod tests {
         }
         world.next_price(40_000);
         world.app.run_due_batches().await;
-        let batch = world.app.store.latest_batches(Some(SERIES), 1)[0].clone();
+        let batch = world
+            .app
+            .store
+            .latest_batches(1, |batch| batch.series_id == SERIES)[0]
+            .clone();
         let address = &batch.contract_addresses[0];
         for side in [Side::Short, Side::Long] {
             world.commit_coin(address, side, COIN).await.unwrap();
@@ -613,8 +616,8 @@ mod tests {
         assert_eq!(after.orders(), before.orders());
         assert_eq!(after.offers(), before.offers());
         assert_eq!(after.options(), before.options());
-        let batches = after.latest_batches(None, 99);
-        assert_eq!(batches, before.latest_batches(None, 99));
+        let batches = after.latest_batches(99, |_| true);
+        assert_eq!(batches, before.latest_batches(99, |_| true));
         assert_eq!(after.series_states(), before.series_states());
         let reputations = after.state().reputations.clone();
         assert_eq!(reputations, before.state().reputations);
@@ -658,7 +661,7 @@ mod tests {
         let ids = |batches: Vec<Arc<BatchRecord>>| -> Vec<i64> {
             batches.iter().map(|batch| batch.cleared_at_ms).collect()
         };
-        let all = ids(store.latest_batches(None, usize::MAX));
+        let all = ids(store.latest_batches(usize::MAX, |_| true));
         assert_eq!(all, (2..=in_memory + 1).rev().collect::<Vec<_>>());
         store
             .save(Changes {
@@ -666,9 +669,10 @@ mod tests {
                 ..Changes::default()
             })
             .unwrap();
-        let all = ids(store.latest_batches(None, usize::MAX));
+        let all = ids(store.latest_batches(usize::MAX, |_| true));
         assert_eq!(all, (3..=in_memory + 2).rev().collect::<Vec<_>>());
-        let last_two_of_a_day = ids(store.latest_batches(Some("USD-HEDGE-1D"), 2));
+        let last_two_of_a_day =
+            ids(store.latest_batches(2, |batch| batch.series_id == "USD-HEDGE-1D"));
         assert_eq!(last_two_of_a_day, [in_memory + 2, in_memory]);
         let count: i64 = db
             .query_row("SELECT count(*) FROM batches", [], |row| row.get(0))

@@ -1,13 +1,15 @@
 import { ArrowRight, FileCheck2, Lock, Scale, Shield } from 'lucide-react';
-import type { OracleWithTick } from '../api';
+import { useEffect, useState } from 'react';
+import { api, type OracleWithTick } from '../api';
 import { TestGuide } from '../components/TestGuide';
 import { fileOfPage } from '../server';
 import type { PageTab } from '../tabs';
+import type { MatchedContract } from '../types';
 
 interface LandingPageProps {
   oracles: OracleWithTick[];
-  openOffersCount: number;
-  contractsCount: number;
+  /** `null` until the server has sent them. */
+  contracts: MatchedContract[] | null;
   /** The option contract can be tried on this server. */
   hasOptions: boolean;
   /** Everything here is done with test coins. */
@@ -16,16 +18,63 @@ interface LandingPageProps {
   onOpenWallet: () => void;
 }
 
+type OnOffer = Awaited<ReturnType<typeof api.health>>['onOffer'];
+
+const BOOKS: Array<{ book: keyof OnOffer; name: string }> = [
+  { book: 'auction', name: 'auction' },
+  { book: 'onchain', name: 'on the chain' },
+  { book: 'direct', name: 'order book' },
+  { book: 'options', name: 'options' },
+];
+
+/** What happens on this server right now. Nothing is shown as zero before the server has said so. */
+function LiveNumbers({ contracts, price }: { contracts: MatchedContract[] | null; price: number | null }) {
+  const [onOffer, setOnOffer] = useState<OnOffer | null>(null);
+  useEffect(() => {
+    const refresh = () => api.health().then((health) => setOnOffer(health.onOffer), () => setOnOffer(null));
+    void refresh();
+    const timer = setInterval(() => void refresh(), 15_000);
+    return () => clearInterval(timer);
+  }, []);
+  const has = (...statuses: Array<MatchedContract['status']>) =>
+    contracts?.filter(({ status }) => statuses.includes(status)).length ?? null;
+  const offers = onOffer && Object.values(onOffer).reduce((sum, count) => sum + count, 0);
+  const numbers = [
+    { name: 'Offers you can take', value: offers },
+    { name: 'BCH now, in dollars', value: price?.toFixed(2) ?? null },
+    { name: 'Hedge contracts opened', value: has('funded', 'settlement_ready', 'settled') },
+    { name: 'Hedge contracts paid out', value: has('settled') },
+  ];
+  return (
+    <div className="card">
+      <h3 style={{ marginTop: 0 }}>Right now</h3>
+      <div className="stat-grid">
+        {numbers.map(({ name, value }) => (
+          <div key={name} className="stat-box">
+            <div className="k">{name}</div>
+            <div className="v mono">{value ?? '—'}</div>
+          </div>
+        ))}
+      </div>
+      {onOffer && (
+        <p className="muted" style={{ margin: '12px 0 0', fontSize: '0.84rem' }}>
+          On offer: {BOOKS.map(({ book, name }) => `${onOffer[book]} ${name}`).join(' · ')}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function LandingPage({
   oracles,
-  openOffersCount,
-  contractsCount,
+  contracts,
   hasOptions,
   onChipnet,
   onNavigate,
   onOpenWallet,
 }: LandingPageProps) {
   const openFeeds = oracles.filter((oracle) => oracle.openForNewContracts);
+  const price = oracles.find((oracle) => oracle.unitCode === 'USD')?.latestTick?.humanPrice ?? null;
 
   return (
     <div>
@@ -54,9 +103,9 @@ export function LandingPage({
             <button
               type="button"
               className="btn"
-              onClick={() => onNavigate('orderbook')}
+              onClick={() => onNavigate('market')}
             >
-              Browse P2P Orderbook ({openOffersCount})
+              See all prices
             </button>
             <button
               type="button"
@@ -68,29 +117,7 @@ export function LandingPage({
           </div>
         </div>
 
-        <div className="card">
-          <h3 style={{ marginTop: 0 }}>Live Protocol Status</h3>
-          <div className="stat-grid">
-            <div className="stat-box">
-              <div className="k">Smart Contract Engine</div>
-              <div className="v mono">AnyHedge v0.12</div>
-            </div>
-            <div className="stat-box">
-              <div className="k">Counterparty Model</div>
-              <div className="v" style={{ color: 'var(--emerald)' }}>
-                Pure P2P (0 LP Risk)
-              </div>
-            </div>
-            <div className="stat-box">
-              <div className="k">Open P2P Offers</div>
-              <div className="v mono">{openOffersCount}</div>
-            </div>
-            <div className="stat-box">
-              <div className="k">Contracts Compiled</div>
-              <div className="v mono">{contractsCount}</div>
-            </div>
-          </div>
-        </div>
+        <LiveNumbers contracts={contracts} price={price} />
       </section>
 
       {onChipnet && <TestGuide hasOptions={hasOptions} onOpenWallet={onOpenWallet} />}

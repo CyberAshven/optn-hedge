@@ -48,7 +48,13 @@ async fn orders_that_cross_become_a_contract_at_the_next_price() {
         assert_eq!((order.remaining_lots, order.filled_lots), (0, 10));
         assert_eq!(order.contract_addresses, batch.contract_addresses);
     }
-    assert_eq!(*world.app.store.latest_batches(Some(SERIES), 9)[0], batch);
+    assert_eq!(
+        *world
+            .app
+            .store
+            .latest_batches(9, |batch| batch.series_id == SERIES)[0],
+        batch
+    );
     let series = world.app.series_list();
     let series = series.iter().find(|series| series.id == SERIES).unwrap();
     assert_eq!(series.last_clearing_premium_bps, Some(10));
@@ -83,13 +89,13 @@ async fn windows_without_a_cross_leave_no_record() {
         world.next_price(40_000);
         world.app.run_due_batches().await;
     }
-    assert!(world.app.store.latest_batches(None, 9).is_empty());
+    assert!(world.app.store.latest_batches(9, |_| true).is_empty());
     let state = world.app.store.series_state(SERIES).unwrap();
     assert_eq!(state.open_oracle_sequence, 103);
     world.place(Side::Long, 10, 5).await;
     world.next_price(40_000);
     world.app.run_due_batches().await;
-    let batches = world.app.store.latest_batches(None, 9);
+    let batches = world.app.store.latest_batches(9, |_| true);
     assert_eq!(batches[0].id, "USD-HEDGE-7D:104");
 }
 

@@ -1,14 +1,7 @@
 import { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import {
-  CashAddressType,
-  binToHex,
-  cashAddressToLockingBytecode,
-  encodeCashAddress,
-  hash160,
-  secp256k1,
-} from '@bitauth/libauth';
-import { KeyRound, Link2, X } from 'lucide-react';
+import { cashAddressToLockingBytecode } from '@bitauth/libauth';
+import { Link2, X } from 'lucide-react';
 import type { UserIdentity } from './Navbar';
 import type { WalletStatus, WizardConnectWallet } from '../wallet/wizardConnect';
 
@@ -154,7 +147,7 @@ function WizardConnectSection({
 }
 
 export function WalletModal({ identity, wallet, walletStatus, onSave, onClose }: WalletModalProps) {
-  const [showManual, setShowManual] = useState(identity?.source === 'manual' || identity?.source === 'test');
+  const [showManual, setShowManual] = useState(identity?.source === 'manual');
   const [address, setAddress] = useState(identity?.source === 'wizardconnect' ? '' : identity?.address ?? '');
   const [publicKey, setPublicKey] = useState(
     identity?.source === 'wizardconnect' ? '' : identity?.publicKey ?? '',
@@ -185,26 +178,6 @@ export function WalletModal({ identity, wallet, walletStatus, onSave, onClose }:
     setError(null);
     onSave({ address: trimmedAddr, publicKey: trimmedPub, label: label.trim() || 'My wallet', source: 'manual' });
     onClose();
-  };
-
-  const handleGenerateTestIdentity = () => {
-    const priv = new Uint8Array(32);
-    crypto.getRandomValues(priv);
-    const pub = secp256k1.derivePublicKeyCompressed(priv);
-    if (typeof pub === 'string') {
-      setError(pub);
-      return;
-    }
-    const encoded = encodeCashAddress({ prefix: 'bitcoincash', type: CashAddressType.p2pkh, payload: hash160(pub) });
-    if (typeof encoded === 'string') {
-      setError(encoded);
-      return;
-    }
-    setAddress(encoded.address);
-    setPublicKey(binToHex(pub));
-    setLabel('Local Browser Test Key');
-    setError(null);
-    onSave({ address: encoded.address, publicKey: binToHex(pub), label: 'Local Browser Test Key', source: 'test' });
   };
 
   return (
@@ -258,33 +231,22 @@ export function WalletModal({ identity, wallet, walletStatus, onSave, onClose }:
               />
             </div>
             {error && <div className="alert alert-error">{error}</div>}
-            {identity?.source === 'test' && (
-              <div className="alert alert-info">
-                Using a browser test key (public part only). Do not send funds to this address.
-              </div>
-            )}
-            <div style={{ display: 'flex', gap: 10, justifyContent: 'space-between', flexWrap: 'wrap', marginTop: 14 }}>
-              <button type="button" className="btn" onClick={handleGenerateTestIdentity}>
-                <KeyRound size={16} />
-                Generate test key
-              </button>
-              <div style={{ display: 'flex', gap: 8 }}>
-                {identity && identity.source !== 'wizardconnect' && (
-                  <button
-                    type="button"
-                    className="btn btn-danger"
-                    onClick={() => {
-                      onSave(null);
-                      onClose();
-                    }}
-                  >
-                    Forget
-                  </button>
-                )}
-                <button type="button" className="btn btn-primary" onClick={handleSave}>
-                  Save
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 14 }}>
+              {identity?.source === 'manual' && (
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={() => {
+                    onSave(null);
+                    onClose();
+                  }}
+                >
+                  Forget
                 </button>
-              </div>
+              )}
+              <button type="button" className="btn btn-primary" onClick={handleSave}>
+                Save
+              </button>
             </div>
           </div>
         )}
