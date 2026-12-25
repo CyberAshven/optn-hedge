@@ -213,7 +213,7 @@ For a first mainnet run set `MAX_ORDER_LOTS` (1 lot is 10 USD) and raise it afte
 
 ### Chain servers
 
-`OWN_ELECTRUM_SERVERS=host:50001` puts a Fulcrum server of your own in front of the public ones, which then stand in for it. The first server in the list that is well does the work. All of them are asked for their height every 30 seconds, and a server that was left out gets its place back by itself. A transaction goes to three servers at once and counts as sent when one of them takes it. `chainServers` in `/api/v1/health` says how many are listed, how many answer and are up to date, and the height; the log names them. With `ELECTRUM_SERVERS=none` as well, only your own servers are asked.
+`OWN_ELECTRUM_SERVERS=host:50001` puts a Fulcrum server of your own in front of the public ones, which then stand in for it. The first server in the list that is well does the work. All of them are asked for their height every 30 seconds, and a server that was left out gets its place back by itself. One that does not answer a question in time, or answers something that cannot be, is asked after the others for five minutes. A transaction goes to three servers at once and counts as sent when one of them takes it. `chainServers` in `/api/v1/health` says how many are listed, how many answer and are up to date, and the height; the log names them. With `ELECTRUM_SERVERS=none` as well, only your own servers are asked.
 
 ### Start-price check
 

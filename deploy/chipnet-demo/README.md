@@ -68,7 +68,7 @@ A newer server changes the database when its format has changed, and an older on
 - `update.sh` puts the newer version back.
 - `update.sh 1a2b3c4 ~/optn-hedge-backups/<date>-before-<commit>` starts the older one with the copy from before the change. The site then no longer knows what was opened after that copy, and does not pay it out. The script copies the newer database first, so `update.sh main <that copy>` brings it all back.
 
-The script can keep a second site up to date as well, for example one for the local network. How that is set up is written at its top.
+The script can keep a second site up to date as well, for example one for the local network. How that is set up is written at its top. That site does not read the `.env` from above, so name a Fulcrum of your own to both of them with `OWN_FULCRUM_IP=192.168.1.20 deploy/chipnet-demo/update.sh`.
 
 ## Test it
 

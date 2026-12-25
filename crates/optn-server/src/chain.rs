@@ -96,20 +96,11 @@ impl Chain {
     }
 
     pub async fn transaction(&self, txid: &str) -> Result<Transaction> {
-        let transaction = match self {
-            Chain::Electrum(electrum) => {
-                let hex: String = electrum
-                    .request("blockchain.transaction.get", json!([txid]))
-                    .await?;
-                Transaction::decode_hex(&hex)?
-            }
+        match self {
+            Chain::Electrum(electrum) => electrum.transaction(txid).await,
             #[cfg(test)]
-            Chain::Fake(fake) => fake.transaction(txid)?,
-        };
-        if transaction.txid() != txid {
-            bail!("The chain server answered with another transaction than {txid}.");
+            Chain::Fake(fake) => fake.transaction(txid),
         }
-        Ok(transaction)
     }
 
     pub async fn tip(&self) -> Result<Tip> {
