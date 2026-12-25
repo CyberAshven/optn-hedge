@@ -139,6 +139,13 @@ impl Bot {
         Ok(coins.collect::<optn_core::Result<_>>()?)
     }
 
+    /// Free coins that hold `satoshis` together.
+    pub(crate) fn free_coins_worth(&self, satoshis: i128) -> Result<Vec<String>, String> {
+        let coins = choose_coins(&self.coins_for_contracts()?, satoshis);
+        let coins = coins.ok_or_else(|| format!("no free coins of {satoshis} sats"))?;
+        Ok(coins.iter().map(Coin::outpoint).collect())
+    }
+
     /// Keeps the bot's offers in the book and takes those of others that suit it.
     pub fn trade_directly(&mut self, now_ms: i64) -> Result<Vec<String>, String> {
         let value = self.call("GET", "/api/v1/offers", None)?;
@@ -301,20 +308,12 @@ impl Bot {
         match (session.status, own) {
             (SessionStatus::CollectingInputs, None) if other.is_some() => {
                 let agreed = self.agreed_directly(contract, side, now_seconds)?;
-                let most = agreed.cost_limit;
-                let coins = choose_coins(&self.coins_for_contracts()?, most);
-                let coins = coins.ok_or_else(|| format!("no free coins of {most} sats"))?;
-                let outpoints: Vec<String> = coins.iter().map(Coin::outpoint).collect();
-                self.name_coins(contract, side, &outpoints).map(Some)
+                let coins = self.free_coins_worth(agreed.cost_limit)?;
+                self.name_coins(contract, side, &coins).map(Some)
             }
             (SessionStatus::CollectingSignatures, Some(own)) if !own.signed => {
                 let agreed = self.agreed_directly(contract, side, now_seconds)?;
-                // The server says which coins the bot has named. If it says something
-                // else, the bot still pays no more than it agreed to.
-                let inputs = own.inputs.iter();
-                let coins = inputs.map(|input| self.coin(&input.txid, input.vout, input.satoshis));
-                let coins: Vec<Coin> = coins.collect();
-                self.sign_funding(contract, side, &agreed, &coins).map(Some)
+                self.sign_funding(contract, side, &agreed).map(Some)
             }
             _ => Ok(None),
         }
@@ -326,18 +325,23 @@ impl Bot {
         contract: &Contract,
         side: Side,
         agreed: &AgreedContract,
-        coins: &[Coin],
     ) -> Result<String, String> {
         let session = contract.funding_session.as_ref().ok_or("no session")?;
+        // The server says which coins the bot has named, and what they are worth. If it says
+        // something else, the bot still pays no more than it agreed to, or its signature is void.
+        let named = session.side(side).ok_or("the bot named no coins")?;
+        let inputs = named.inputs.iter();
+        let coins = inputs.map(|input| self.coin(&input.txid, input.vout, input.satoshis));
+        let coins: Vec<Coin> = coins.collect();
         let unsigned = session.unsigned_transaction_hex.as_deref();
         let unsigned = unsigned.ok_or("session has no unsigned transaction")?;
         let own = OwnCoins {
-            coins,
+            coins: &coins,
             change_address: &self.address,
         };
         let checked = check_prepared_funding(contract, unsigned, agreed, &own)?;
         let mut transaction = checked.transaction;
-        optn_core::offer::sign_coins(&mut transaction, coins, &self.key)?;
+        optn_core::offer::sign_coins(&mut transaction, &coins, &self.key)?;
         let address = &contract.contract_address;
         let path = format!("/api/v1/contracts/{address}/funding/signature");
         let signed = json!({ "side": side, "signedTransactionHex": transaction.encode_hex() });

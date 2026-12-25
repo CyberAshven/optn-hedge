@@ -410,6 +410,36 @@ async fn coins_behind_an_order_or_a_contract_are_marked() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn several_people_can_take_one_quote() {
+    let config = BotConfig {
+        lots: 6,
+        ..bot_config()
+    };
+    // One coin for each quote, and one for each contract that the first quote has none for.
+    let trading = Trading::new(config, &[COIN; 4]).await;
+    let world = &trading.world;
+    assert_eq!(trading.does(QUOTE).await.len(), 2);
+    for lots in [1, 2, 3] {
+        world.place(Side::Short, lots, 25).await;
+    }
+    world.next_price(40_000);
+    let batch = world.app.run_batch(SERIES).await.unwrap().unwrap();
+    assert_eq!(batch.contract_addresses.len(), 3);
+    for address in &batch.contract_addresses {
+        world.commit_coin(address, Side::Short, COIN).await.unwrap();
+    }
+    for done in ["committed long inputs to ", "signed long funding ("] {
+        let log = trading.does(FUND).await;
+        assert_eq!(log.len(), 3, "{log:?}");
+        assert!(all_begin_with(&log, done), "{log:?}");
+    }
+    for address in &batch.contract_addresses {
+        let funded = world.sign_funding(address, Side::Short).await.unwrap();
+        assert_eq!(funded.status, ContractStatus::Funded);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_contract_ends_early_when_that_is_fair() {
     let config = BotConfig {
         early_close_bps: Some(50),

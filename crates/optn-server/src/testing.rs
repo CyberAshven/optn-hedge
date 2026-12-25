@@ -683,8 +683,18 @@ impl World {
 
     /// A side commits a new coin to the funding of a contract.
     pub async fn commit_coin(&self, address: &str, side: Side, satoshis: i64) -> Result<Contract> {
+        let coin = self.fund(self.trader(side), satoshis);
+        self.name_coins(address, side, vec![coin]).await
+    }
+
+    /// A side names these coins of its own for the funding of a contract.
+    pub async fn name_coins(
+        &self,
+        address: &str,
+        side: Side,
+        outpoints: Vec<String>,
+    ) -> Result<Contract> {
         let trader = self.trader(side);
-        let outpoints = vec![self.fund(trader, satoshis)];
         let change_address = trader.address();
         let digest = funding_inputs_signing_digest(address, side, &outpoints, &change_address);
         let request = FundingInputsRequest {

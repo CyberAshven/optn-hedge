@@ -32,6 +32,27 @@ gh workflow run pages.yml
 
 `VITE_SERVER_URL=https://host.example:8443 npm run build` writes such a page to `apps/web/dist` for any other web server. While the demo is away, the page says so and keeps trying.
 
+### Mainnet
+
+The menu at the top of the page switches between chipnet and mainnet. Each network has a server of its own, so orders, prices and coins never mix. Until there is one for mainnet, the page says that mainnet is not open yet. Once it runs, the page finds it by itself, and nothing has to be published again.
+
+Say once where it will be:
+
+```bash
+gh secret set MAINNET_SERVER_URL     # for example https://host.example:10000
+gh workflow run pages.yml
+```
+
+Then opening mainnet is starting its server, in a checkout of its own with the [settings for real money](../../README.md#server-deployment-docker-compose) in `.env`, and `WEB_BIND=127.0.0.1` and `WEB_PORT=8081` for a tunnel:
+
+```bash
+docker compose run --rm --build server optn-server preflight     # says what is wrong or missing
+docker compose up -d --build
+tailscale funnel --bg --https=10000 http://127.0.0.1:8081
+```
+
+`tailscale funnel --https=10000 off` closes it again. Nobody from outside has audited the contracts yet, and options work on chipnet only.
+
 ## Update it, and go back
 
 ```bash

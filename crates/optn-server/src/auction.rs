@@ -18,7 +18,7 @@ use optn_core::series::{
     list_series_ids, lots_to_nominal_units, parse_series_id, premium_satoshis, shape_of,
     tenor_seconds, SeriesId, LOT_CURRENCY_UNITS,
 };
-use optn_core::types::{Contract, ContractStatus, Mode, Side};
+use optn_core::types::{Contract, ContractStatus, FundingSession, Mode, Side};
 use optn_core::{bail, Error, Result, ANYHEDGE_DUST, SATS_PER_BCH};
 use optn_match::{
     cancel_signing_digest, clear_batch, order_signing_digest, BatchInput, BatchResult, Fill,
@@ -260,10 +260,8 @@ impl App {
                 let order = self.store.order(order);
                 coins.extend(order.iter().flat_map(|o| o.funding_outpoints.clone()));
             }
-            let sessions = contract.funding_session.iter();
-            for side in sessions.flat_map(|s| [&s.short, &s.long]).flatten() {
-                coins.extend(side.inputs.iter().map(|input| input.outpoint()));
-            }
+            let session = contract.funding_session.iter();
+            coins.extend(session.flat_map(FundingSession::coins));
         }
         coins
     }

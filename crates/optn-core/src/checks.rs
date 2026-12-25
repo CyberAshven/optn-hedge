@@ -95,6 +95,10 @@ fn read_prepared(transaction_hex: &str) -> Result<Transaction> {
     })
 }
 
+/// For somebody who wants an offer that another one has taken, at least in part, or its owner has cancelled.
+pub const OFFER_HAS_CHANGED: &str =
+    "Somebody was faster, and this offer has changed. Look at what is left and try again.";
+
 /// The start price and coins of a take, as the taker sees them.
 #[derive(Debug, Clone, Copy)]
 pub struct TakeCheck<'a> {
@@ -126,13 +130,16 @@ pub fn check_prepared_take(check: &TakeCheck) -> Result<CheckedTake> {
     let (terms, lots) = (&check.offer.terms, check.lots);
     check_series(terms, &check.offer.series_id, check.oracle)?;
     let transaction = read_prepared(check.unsigned_transaction_hex)?;
-    let spend = transaction
-        .inputs
-        .get(offer_input_index(terms.side))
-        .map(|input| decode_offer_spend(&input.unlocking_bytecode));
+    let input = transaction.inputs.get(offer_input_index(terms.side));
+    let spend = input.map(|input| decode_offer_spend(&input.unlocking_bytecode));
     let Some(Ok(OfferSpend::Fill { start, .. })) = spend else {
         bail!("The server prepared something other than a fill.");
     };
+    let coin = check.offer.coin();
+    let known = format!("{}:{}", coin.txid, coin.vout);
+    if input.is_none_or(|input| input.outpoint() != known) {
+        bail!("{OFFER_HAS_CHANGED}");
+    }
 
     // Fee outputs are the server's choice; they are whatever is neither the
     // contract nor either side's change.
@@ -156,7 +163,6 @@ pub fn check_prepared_take(check: &TakeCheck) -> Result<CheckedTake> {
         .collect();
     let fee_satoshis = fee_outputs.iter().map(TxOutput::sats).sum();
 
-    let coin = check.offer.coin();
     let taker = FillLeg::Coins {
         party: Party::from_public_key(check.taker_public_key)?,
         coins: check.coins,
@@ -556,6 +562,13 @@ mod tests {
         input[position..position + 64]
             .copy_from_slice(&hex::decode(&forged.signature_hex).unwrap());
         assert!(check(&offer, &unsigned.encode_hex(), &coins, PRICE.into()).is_err());
+        // Somebody took three lots since the taker looked.
+        let mut left = offer.clone();
+        left.txid = hex::encode([8; 32]);
+        left.terms.lots = 7;
+        left.satoshis = left.terms.required_satoshis() as i64;
+        let newer = prepare(&left, &start, &coins, 20_000);
+        assert_eq!(refused(&newer, PRICE.into()).to_string(), OFFER_HAS_CHANGED);
         // One satoshi less change than the terms give.
         let mut skimmed = Transaction::decode_hex(&good).unwrap();
         skimmed.outputs[1].value -= 1;

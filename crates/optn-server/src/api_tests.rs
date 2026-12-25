@@ -215,7 +215,8 @@ async fn every_address_has_its_own_budget() {
     let refused = write("203.0.113.1").await;
     assert_eq!(refused.status, 429);
     assert_eq!(refused.header("retry-after"), Some("30"));
-    let expected = json!({"error": "Too many requests.", "retryAfterSeconds": 30});
+    let error = "Too many requests. Try again in 30 seconds.";
+    let expected = json!({"error": error, "retryAfterSeconds": 30});
     assert_eq!(refused.json(), expected);
     assert_eq!(refused.header("access-control-allow-origin"), Some("*"));
     assert_eq!(write("203.0.113.2").await.status, 400);

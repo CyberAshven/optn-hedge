@@ -76,6 +76,8 @@ main() {
   export MM_ONCHAIN_SERIES=$MM_SERIES MM_ONCHAIN_LOTS=5
   export MM_DIRECT_HOURS=2,24,168 MM_DIRECT_BCH=0.05 MM_DIRECT_PREMIUM_BPS=0 MM_DIRECT_MAX_SATS=30000000
   export MM_EARLY_CLOSE_BPS=50
+  # Several people may take the same quote at once, and each of them gets a contract with a coin of its own.
+  export MM_SPARE_COINS=8
   # Half a coin for each newcomer, and twenty in a day.
   export MM_TEST_COINS_SATS=50000000 MM_TEST_COINS_DAILY_SATS=2000000000
 

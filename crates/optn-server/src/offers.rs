@@ -12,6 +12,7 @@ use crate::store::Changes;
 use crate::watcher::{moved_to_coin, other_coin};
 use optn_core::address::{locking_bytecode_to_address, p2pkh_address};
 use optn_core::anyhedge::{fee_records, NewContract};
+use optn_core::checks::OFFER_HAS_CHANGED;
 use optn_core::fees::{split_fee, total_fee, FeeBasis, FeeOutput};
 use optn_core::funding::check_funding;
 use optn_core::offer::{
@@ -647,7 +648,7 @@ impl App {
         let coin = format!("{}:{}", offer.txid, offer.vout);
         let mut inputs = transaction.inputs.iter();
         let Some(input) = inputs.find(|input| input.outpoint() == coin) else {
-            bail!("The transaction does not spend this offer; it may have been filled meanwhile.");
+            bail!("{OFFER_HAS_CHANGED}");
         };
         if let OfferSpend::Fill { start, .. } = decode_offer_spend(&input.unlocking_bytecode)? {
             self.check_fill_price(&offer.terms, &start)?;

@@ -28,15 +28,20 @@ async function tickOf({ oraclePublicKey }: MatchedContract): Promise<OraclePrice
 async function coinsFor(
   core: Core,
   wallet: WizardConnectWallet,
-  { fundingSession }: MatchedContract,
-  { side, publicKey, agreed, coins }: OwnPart,
+  contract: MatchedContract,
+  { side, publicKey, agreed, coins = [] }: OwnPart,
   price: number,
 ): Promise<OwnedCoin[]> {
-  const named = coins ?? fundingSession?.[side]?.inputs.map(outpointOf);
+  const named = contract.fundingSession?.[side]?.inputs.map(outpointOf);
   if (!named && 'offer' in agreed) {
     return coinsWith(core, wallet, core('directFunds', { terms: agreed.offer, side, price }), publicKey);
   }
-  return ownFirst((await walletCoins(wallet)).filter((coin) => named?.includes(outpointOf(coin))), publicKey);
+  const held = (await walletCoins(wallet)).filter((coin) => (named ?? coins).includes(outpointOf(coin)));
+  if (named || held.length === coins.length) return ownFirst(held, publicKey);
+  // An order that several others fill makes several contracts. The first one spends its coins, and pays the change to the
+  // same key. The core compares the contract with the order before the wallet signs, so what is due may come from here.
+  const due = side === 'short' ? contract.shortRequiredFundingSatoshis : contract.longRequiredFundingSatoshis;
+  return coinsWith(core, wallet, due, publicKey);
 }
 
 /** The contract next to what this browser agreed to, for the core to compare. */

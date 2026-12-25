@@ -42,7 +42,7 @@ optn-mm run        # loop
 | `MM_POLL_SECONDS` | `5` | Funding check interval (must be well under the server's signing window) |
 | `MM_REQUOTE_SECONDS` | `30` | How often quotes and options are looked at |
 
-Coins: each open quote reserves one coin that covers the order (`/api/v1/series/:id/required-funds`), and so does each offer on the chain. The bot splits large coins and merges small ones, so that it has one for each of them that is missing and `MM_SPARE_COINS` more. A partly filled order is cancelled and re-quoted with a fresh coin. Add the bot's IP to `RATE_LIMIT_EXEMPT_IPS` on the server.
+Coins: each open quote reserves one coin that covers the order (`/api/v1/series/:id/required-funds`), and so does each offer on the chain. The bot splits large coins and merges small ones, so that it has one for each of them that is missing and `MM_SPARE_COINS` more. When several people fill one order, each gets a contract: the first one gets the coin of the order, and the others get spare ones. A partly filled order is cancelled and re-quoted with a fresh coin. Add the bot's IP to `RATE_LIMIT_EXEMPT_IPS` on the server.
 
 Its own offers on the chain stand for up to twelve hours and can be filled at prices up to 5% away from the one they were made at. The bot takes one back and makes a new one when it ends within two hours, when more than half of it is filled, or when the price has moved by more than 3%. If you switch the bot off, the server sends each offer home at its end.
 
