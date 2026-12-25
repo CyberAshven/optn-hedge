@@ -10,8 +10,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub const DEFAULT_RELAY_URL: &str = "https://oracles.generalprotocols.com";
-const DEFAULT_CHAINLINK_RPC_URLS: &str =
-    "https://bsc-dataseed.binance.org,https://bsc-rpc.publicnode.com";
+/// Public nodes of BNB Chain, each of another operator.
+const DEFAULT_CHAINLINK_RPC_URLS: &str = "https://bsc-dataseed.binance.org,\
+    https://bsc-rpc.publicnode.com,https://1rpc.io/bnb,https://bsc.nodereal.io,\
+    https://bsc.blockrazor.xyz";
 /// Public servers, each of another operator.
 const DEFAULT_ELECTRUM_MAINNET: &str = "fulcrum.greyh.at:50002,bch.imaginary.cash:50002,\
     bch.loping.net:50002,blackie.c3-soft.com:50002,electron.jochen-hoenicke.de:51002,\
@@ -311,7 +313,7 @@ mod tests {
         let config = config(&[]).unwrap();
         assert_eq!((config.port, config.network), (8080, Network::Mainnet));
         assert_eq!(config.electrum_servers.unwrap().len(), 10);
-        assert_eq!(config.chainlink_rpc_urls.len(), 2);
+        assert_eq!(config.chainlink_rpc_urls.len(), 5);
         assert_eq!(config.backup_dir, Some("./data/backups".into()));
         assert_eq!(config.max_order_lots, 100_000);
         assert!(config.settlement_auto_broadcast);

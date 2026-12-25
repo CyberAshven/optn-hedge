@@ -6,6 +6,7 @@ import {
   commitFundingInputs,
   planClose,
   proposeClose,
+  readClosingPrice,
   signFunding,
   walletSideForContract,
 } from '../../../apps/web/src/wallet/contractActions';
@@ -113,7 +114,10 @@ export class Trader {
   /** Asks the other side to end the contract now. */
   async propose(address: string, kind: MutualCloseKind = 'early_maturation'): Promise<void> {
     const contract = await contractAt(address);
-    await proposeClose(this.page, contract, this.sideOf(contract), kind);
+    const price = kind === 'refund' ? null : await readClosingPrice(contract);
+    if (price?.by === 'nobody') throw new Error('There is no price to end the contract at.');
+    const settlementPrice = price ? String(price.value) : undefined;
+    await proposeClose(this.page, contract, this.sideOf(contract), { kind, settlementPrice });
   }
 
   /** Agrees to end it on the terms of the other side. */

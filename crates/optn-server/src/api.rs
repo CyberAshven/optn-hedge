@@ -545,7 +545,7 @@ async fn utxos(State(app): Server, Body(request): Body<UtxosRequest>) -> Reply {
         true => error.into(),
         false => Refusal(StatusCode::BAD_GATEWAY, error.into()),
     })?;
-    let is_asked_for = |coin: &Utxo| coin.is_plain() || (request.tokens && !coin.has_nft);
+    let is_asked_for = |coin: &Utxo| coin.is_plain() || (request.tokens && coin.nft.is_none());
     let held = addresses.into_iter().zip(wallet);
     let held = held.flat_map(|(address, coins)| {
         let asked_for = coins.into_iter().filter(is_asked_for);

@@ -3,7 +3,7 @@
 
 use crate::app::App;
 use crate::auction::SubmitOrderRequest;
-use crate::chain::{Chain, HistoryItem, Tip, Utxo};
+use crate::chain::{Chain, HistoryItem, Nft, Tip, Utxo};
 use crate::config::Config;
 use crate::electrum::ChainServers;
 use crate::funding::{FundingInputsRequest, FundingSignatureRequest};
@@ -73,6 +73,8 @@ pub struct Ledger {
     pub indexed: Option<usize>,
     /// A transaction that one chain server shows and no other one has.
     pub made_up: Option<String>,
+    /// What a chain server lists as the commitment of every NFT, if not the truth.
+    pub listed_commitment: Option<String>,
     /// Transactions sent by the servers, oldest first.
     pub sent: Vec<Transaction>,
     /// How many they tried to send, with the refused ones.
@@ -81,6 +83,20 @@ pub struct Ledger {
     pub asked: usize,
     /// How often the servers were looked at.
     pub looks: usize,
+}
+
+/// The NFT on an output, whose commitment is shorter than 253 bytes.
+fn nft_on(output: &TxOutput) -> Option<Nft> {
+    output.contents().err()?;
+    let field = &output.locking_field;
+    let mut category = field[1..33].to_vec();
+    category.reverse();
+    let has_commitment = field[33] & 0x40 != 0;
+    let length = usize::from(field[34]) * usize::from(has_commitment);
+    Some(Nft {
+        category: hex::encode(category),
+        commitment_hex: hex::encode(&field[35..35 + length]),
+    })
 }
 
 #[derive(Default)]
@@ -121,7 +137,11 @@ impl FakeChain {
                         satoshis: output.value as i64,
                         height: *height,
                         token: output.contents().ok().and_then(|(held, _)| held.token),
-                        has_nft: output.contents().is_err(),
+                        nft: nft_on(output).map(|nft| Nft {
+                            commitment_hex: (ledger.listed_commitment.clone())
+                                .unwrap_or(nft.commitment_hex),
+                            ..nft
+                        }),
                     });
                 }
             }
@@ -573,13 +593,18 @@ impl World {
         self.price_at(last + 60, price)
     }
 
-    /// Chainlink reports a price of one BCH, and every server reads it.
-    pub async fn chainlink_reports(&self, usd: i64) {
+    /// Chainlink says a price of one BCH, which no server has read yet.
+    pub fn chainlink_says(&self, usd: i64) {
         let round = crate::guard::tests::round(usd * 100_000_000, self.now() / 1_000);
         *self.chainlink.lock().unwrap() = Some(json!({"result": round}).to_string());
+    }
+
+    /// The same, and every server reads it.
+    pub async fn chainlink_reports(&self, usd: i64) {
+        self.chainlink_says(usd);
         let servers = self.servers.lock().unwrap().clone();
         for server in servers {
-            server.guard.refresh().await;
+            server.refresh_reference().await;
         }
     }
 

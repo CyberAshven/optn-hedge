@@ -1,7 +1,7 @@
 //! Fulcrum servers, asked over the Electrum protocol. Each of them has a
 //! connection of its own, so the next one takes over at once when one is lost.
 
-use crate::chain::{all, HistoryItem, Tip, Utxo};
+use crate::chain::{all, HistoryItem, Nft, Tip, Utxo};
 use crate::http::tls_provider;
 use optn_core::address::Network;
 use optn_core::crypto::{hash256, sha256};
@@ -300,7 +300,12 @@ struct Unspent {
 struct TokenData {
     #[serde(flatten)]
     held: TokenAmount,
-    nft: Option<IgnoredAny>,
+    nft: Option<ListedNft>,
+}
+
+#[derive(Deserialize)]
+struct ListedNft {
+    commitment: String,
 }
 
 /// Electrum names a script by its reversed SHA-256.
@@ -607,7 +612,13 @@ impl Electrum {
                     bail!("no coin can have {} satoshis", coin.value);
                 }
                 let (token, nft) = match coin.token_data {
-                    Some(TokenData { held, nft }) => (Some(held), nft),
+                    Some(TokenData { held, nft }) => {
+                        let nft = nft.map(|ListedNft { commitment }| Nft {
+                            category: held.category.clone(),
+                            commitment_hex: commitment,
+                        });
+                        (Some(held), nft)
+                    }
                     None => (None, None),
                 };
                 Ok(Utxo {
@@ -617,7 +628,7 @@ impl Electrum {
                     height: coin.height,
                     // An NFT alone comes with an amount of 0.
                     token: token.filter(|token| token.amount > 0),
-                    has_nft: nft.is_some(),
+                    nft,
                 })
             });
             coins.collect()
@@ -1022,7 +1033,7 @@ fn result_of<T: DeserializeOwned>(answer: &[u8]) -> Result<T> {
 }
 
 /// An error in the words of a server, which can be as many as it likes.
-fn in_short(words: &str) -> Error {
+pub fn in_short(words: &str) -> Error {
     Error::new(words.chars().take(MAX_TEXT).collect::<String>())
 }
 

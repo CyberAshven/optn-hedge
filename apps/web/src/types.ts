@@ -360,14 +360,18 @@ export interface MatchedContract {
   mutualClose?: MutualCloseState;
 }
 
+/** Where Chainlink's price was read. */
+type Way = 'bnb-chain' | 'bitcoin-cash';
+
 /** Independent check of the start price; `unverified` means no fresh reference was available. */
 export interface PriceGuardStatusDto {
   enabled: boolean;
   status: 'agrees' | 'deviates' | 'unverified';
+  /** Chainlink's price, while it is fresh. */
   referencePriceUsd: number | null;
   referenceUpdatedAtMs: number | null;
+  referenceWay: Way | null;
   maxDeviationBps: number;
-  lastError: string | null;
 }
 
 /** An order as stored and returned by the server. */
@@ -548,7 +552,7 @@ export interface MarketSummary {
   network: 'mainnet' | 'chipnet';
   asOfMs: number;
   oracle: PriceAt | null;
-  chainlink: PriceAt | null;
+  chainlink: (PriceAt & { way: Way }) | null;
   hedges: HedgeMarket[];
   options: OptionMarket[];
 }

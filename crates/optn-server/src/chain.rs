@@ -31,7 +31,15 @@ pub struct Utxo {
     /// 0 or below while in no block.
     pub height: i64,
     pub token: Option<TokenAmount>,
-    pub has_nft: bool,
+    pub nft: Option<Nft>,
+}
+
+/// The NFT on a coin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Nft {
+    /// In display order, like a txid.
+    pub category: String,
+    pub commitment_hex: String,
 }
 
 impl Utxo {
@@ -41,7 +49,7 @@ impl Utxo {
 
     /// Nothing on it but satoshis.
     pub fn is_plain(&self) -> bool {
-        self.token.is_none() && !self.has_nft
+        self.token.is_none() && self.nft.is_none()
     }
 }
 
