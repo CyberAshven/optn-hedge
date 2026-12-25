@@ -141,6 +141,17 @@
     "endedAt": "2026-12-25 14:03:49"
   },
   {
+    "name": "direct-two-hours",
+    "what": "Orderbook: a contract for two hours runs to its end and pays out",
+    "saw": "Paid out at its end, without either side signing again",
+    "passed": true,
+    "transactions": [
+      "edf6c57d91d044a4c1b518781e4bc2960e9289a90747622a0616a6366b77334d",
+      "ca8b18d298a83c46753e73f0c1b22ac38ab121b995cef7ecb093d47cb4967356"
+    ],
+    "endedAt": "2026-12-25 16:02:49"
+  },
+  {
     "name": "direct-own",
     "what": "Orderbook: somebody makes an offer, and the bot takes it",
     "saw": "The bot took it within a minute. The contract was funded and ended early",
