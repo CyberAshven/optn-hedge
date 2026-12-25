@@ -69,11 +69,11 @@ impl App {
             return Ok(gift.clone());
         }
         if !coins.has_giver(now) {
-            bail!("Nobody gives test coins away right now.");
+            bail!("Nobody gives test coins away right now. Try again in a few hours.");
         }
         let of_client = coins.gifts.values().filter(|gift| gift.client == client);
         if of_client.count() >= MAX_PER_CLIENT {
-            bail!("There are test coins for {MAX_PER_CLIENT} addresses a day.");
+            bail!("There are test coins for {MAX_PER_CLIENT} addresses a day. Try again tomorrow.");
         }
         if coins.waiting().count() >= MAX_WAITING {
             bail!("Too many are waiting for test coins. Try again in a minute.");

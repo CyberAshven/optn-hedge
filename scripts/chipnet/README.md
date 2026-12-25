@@ -34,9 +34,10 @@ SITE=http://127.0.0.1:8088 npm run chipnet scripts/chipnet/options.mts
 | `OUT` | `/tmp/optn-hedge-chipnet`, for the pictures |
 | `ELECTRUM` | `chipnet.imaginary.cash:50001`, a server that answers without TLS |
 | `CHIPNET_KEYS` | `~/.optn-hedge-chipnet`, for the keys |
+| `RUN` | nothing. A word in the names of the wallets of `scenarios.mts`: two runs at the same time need different wallets |
 
 ## Wallets
 
-The scripts use the wallets `a`, `b` and `c`, and `scenarios.mts` pays its own from the pot. The first start makes them, as `e2e-a.json` and so on in the folder for the keys, which is not a part of this repository. Never put a key with real coins there.
+The scripts use the wallets `a`, `b` and `c`, and `scenarios.mts` pays its own from the pot and puts back what is left. The first start makes them, as `e2e-a.json` and so on in the folder for the keys, which is not a part of this repository. Never put a key with real coins there.
 
 Then they need coins, about 0.3 tBCH each. `coins.mts` shows their addresses, and a faucet for chipnet gives some. If you have more, keep them in a wallet of its own, the pot, with its key in `test-wallet.json` in the same folder: `{ "wif": "c..." }`. `coins.mts a=0.3 b=0.3 c=0.3` pays the others from there.

@@ -10,7 +10,7 @@ import {
   walletSideForContract,
 } from '../../../apps/web/src/wallet/contractActions';
 import { loadCore } from '../../../apps/web/src/core/core';
-import { placeOrder } from '../../../apps/web/src/wallet/orderActions';
+import { cancelOrder, placeOrder } from '../../../apps/web/src/wallet/orderActions';
 import { type OwnRecords, loadRecords, myPart } from '../../../apps/web/src/wallet/records';
 import type { WizardConnectWallet } from '../../../apps/web/src/wallet/wizardConnect';
 import { SITE, sleep } from './common.mts';
@@ -38,13 +38,14 @@ export async function contractAt(address: string): Promise<MatchedContract> {
 
 /** Somebody with a test wallet, who does what the page does when its buttons are pressed. */
 export class Trader {
+  readonly wallet: Wallet;
   readonly page: WizardConnectWallet;
   readonly address: string;
 
   constructor(readonly name: string) {
-    const wallet = Wallet.load(name);
-    this.page = connected(wallet);
-    this.address = wallet.address('receive', 0);
+    this.wallet = Wallet.load(name);
+    this.page = connected(this.wallet);
+    this.address = this.wallet.address('receive', 0);
   }
 
   /** The price to pay for being served at once: that of the best offer on the other side. */
@@ -62,9 +63,19 @@ export class Trader {
   /** The contracts of an order, as soon as there are `count` of them. */
   matched = ({ id }: SeriesOrder, count = 1): Promise<string[]> =>
     until(`contract ${count} of the order`, 240, async () => {
-      const { contractAddresses } = (await api.getOrder(id)).order;
-      return contractAddresses.length >= count && contractAddresses;
+      const { contractAddresses, status, rejectReason } = (await api.getOrder(id)).order;
+      if (contractAddresses.length >= count) return contractAddresses;
+      if (rejectReason) throw new Error(`The order is ${status}: ${rejectReason}.`);
+      return undefined;
     });
+
+  /** Takes the orders out of the book that are still in it. */
+  async leave(): Promise<void> {
+    for (const record of Object.values(this.records().orders)) {
+      const { status } = (await api.getOrder(record.orderId)).order;
+      if (status === 'open') await cancelOrder(this.page, record);
+    }
+  }
 
   /** What this trader remembers. All of them run in one process and share its storage, which people do not. */
   records(): OwnRecords {

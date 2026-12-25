@@ -1,16 +1,72 @@
 [
   {
+    "name": "auction-all",
+    "what": "Auction: an order in each of the 16 series, funded and ended early with the bot",
+    "saw": "16 contracts funded and paid out",
+    "passed": true,
+    "transactions": [
+      "4eaf83783f245e87865688dd66c8f7d246b7a8c1b328dcf3eb2273df66db04c4",
+      "0e84a746a4524abaebdfb141d829c3826dfb7b5326d7a96f7927a42440e8a96c",
+      "8f61271f30161ddaf3f50dc6489f55dff551f7f5793b09bfb6afa3835471b00c",
+      "7bf76bbff6dcbf73fcc3fd3c18c02a04f873b9cf810efb82c9b1cc1da5ce96d2",
+      "d9f69e4f3a7e6bc1ffd4912f109e5f0e7d1728c642e5c9a59c0d2880e6831372",
+      "95aa8f2ed627b1f1aac05bc203e16b23976e3e02a32418c1c106b38ca367beb3",
+      "69c3b64ff1740512fb0decb5738f44566bbde7c52454a94fc3c9afed0850fc6a",
+      "8afe395d992c646625aef73a38f26db2f5b1ba10619e5f0a3860e723af7b2081",
+      "93b29b3ce8b302345a7e84d1714151ba9431a31f0e43a0f6b98a3f71b005f4b2",
+      "e31a55f03221238a4b2f92380b010b175b5b98cffb57c7accc9563549083adcd",
+      "8a63f7dfed1e00ab8d91b696f1d24c69cfff32d9680c4bf6abcee46156b58466",
+      "4aff123d4ce4c301902162685d395cf573590596b1ca64778635dcb2e68aa5c1",
+      "e8b3789d07ff6d5fac0f682b945c09565ff871081d99d071a42ab7607bc1de9b",
+      "a4a375cce324a26f8551a40546ff0d4ef8968c7e36dfabdf55e0851487b73fbe",
+      "dda9eb2b3b8945f01726dc40cdf65ce0e0c62035bba3937214cdb0c29ace517e",
+      "50148e0cf78abad0bfe6ced27db17751513160f46b7185f92c05c7aa1ae37871",
+      "fd791d9fc9a4d732b55bb23f44c8e5034873fa88c6222f9a059bbf391faaa75f",
+      "0832155e1c5ac5112ca8300c8fe95df1a11ddf6355f43e7468c0ae43639fdcaa",
+      "50002d57d2688fd994a76004027eebfb03f5b7ce30fed6025ad8132f1a562516",
+      "fcd71cc91ff7dcf828ce20105b48cbc26d988530df055cfc6359ec65ff9ad082",
+      "20410c2c7570857b34366945f19e29d18b712da74a806993e64af443b06d0130",
+      "fc2b8ed3d154d81d678d99d82aea7f33e46856def9166081df9c88a408f0c41c",
+      "5c02ab53832448a0aec4b94ebb10bb69e8a27c21e3fefed941c383e476a239a6",
+      "f7159c7a6312571724bade3314aa4b683e5cf98c8ae5ff324ea0dd9410e98035",
+      "12795c0bde46661efd46f6dad664263d375b8f3d46ffcd906ad639544c8d964e",
+      "0280cf2f3d8322f4d033c340125bda54c3b17b886f70a9e808340a693fb5e774",
+      "19fcef6d79c0d3628cfb02418b4c47e72a11c4dfa3cd21eb6cf318aba14f55d5",
+      "704875ec81532d3f12af0dfda7b77b3e27f9f8de306fb699fa2f8940384693ba",
+      "8ce8c4f003d0ade99db7af37290ff29ed92d2ce03f39ff8b64fbb0653013e288",
+      "5fda8e83fd2de43ce0e58b90873d23f1af8b2bd38233aba4e62533ed881b1a03",
+      "6730bd994a92ada70579472a3c1fda5f94ec31ba8b9e9516b1c65451bbd56039",
+      "526e92e0e4b0960c71340d6786819d98b4f710ec78714f7b91dcc64c86964479"
+    ],
+    "endedAt": "2026-12-25 14:12:35"
+  },
+  {
+    "name": "auction-together",
+    "what": "Auction: three people order the same series at the same time",
+    "saw": "3 contracts from one round, all funded and paid out",
+    "passed": true,
+    "transactions": [
+      "4d2cbf9119ff65c59ab60c3fba64b4f9e18c0f71b0e8955991dd1f2a054d2792",
+      "f210979058893ac386cf9fbaa25aff2c94ba5f458a4d1bda698958ae256e8c62",
+      "e18fb0a471fd8830a31aaccbc48eb02ce921e607284b59fb96c015b48681e5e7",
+      "c4acdd34e3f1fe483a016f2b59127835a5f52aa68c9add63b3fc42fca09231d2",
+      "10bea40955cda8a4e85af28fce2448c719831ebb64844154377ef184ff878e69",
+      "44254de526ea05a6f54f39d424830554a5fe3b74bcf6f65ebcabc588118a1982"
+    ],
+    "endedAt": "2026-12-25 14:07:26"
+  },
+  {
     "name": "auction-large",
     "what": "Auction: an order larger than any offer is filled in parts",
     "saw": "7 lots in 2 contracts, all funded and paid out",
     "passed": true,
     "transactions": [
-      "8faa3b323484abc7e536cd500bd395f67c014332f17109502af45fe271772517",
-      "befe5d1bd9ceaf4ab67bd03842b77d902a4177b227485080263eee16f3ab534a",
-      "eff5803662c18283f1c92f8722952beba2fc9b8a0d44350d5df0145b5ba73a9a",
-      "7337587f902d3880814baac3bcb073642ae1eb7b85a0cb91cb34a65a320b63d2"
+      "75d3e6fe129305d3b4b1d7888a1a7e5d29cc9d6a85cfa0f00f6cc26dbad29a2a",
+      "faf29876e0838d89166b8017e7676951fa83f46417b267b8c31a4e2f1b8b6f04",
+      "f5ca60617fd6e11275d23d66992ac77483f2d314b5cbb112cac04ea61aa069c5",
+      "ef88c2c5b5f4f17de623e3142cbded5dc6941f1ab39a4fa31a8a9bbbb1f2e817"
     ],
-    "endedAt": "2026-12-25 13:42:14"
+    "endedAt": "2026-12-25 14:12:24"
   },
   {
     "name": "auction-cancel",
@@ -18,7 +74,7 @@
     "saw": "A second order with the same coin was refused while it was open. Afterwards the coin was free again",
     "passed": true,
     "transactions": [],
-    "endedAt": "2026-12-25 13:35:09"
+    "endedAt": "2026-12-25 14:06:56"
   },
   {
     "name": "onchain-bot",
@@ -26,16 +82,16 @@
     "saw": "4 contracts for 2 lots each, all paid out",
     "passed": true,
     "transactions": [
-      "de99a2cfc02d403eba527f4e0da07d1d6ca6d0384728fdfb11d69ea03e163d24",
-      "434ab0ab1cf6fb9843daed07ef0e4d16cfafd3c105ac543605a0d62a4d443cb5",
-      "42c412fa860934c647ef8129b53f3b20bc46ba6f71bdae1c48001eb85fa49ad5",
-      "6f0b8fa225aafafe65761f41daa107e84553a5d9f35c7098c21f442f7ce560d1",
-      "c4f760b81c4fbffb89354bb7bb5bd72eebd41ddffd9c16eaec9fd41dcb5a16f5",
-      "94ff58733e3e703413cbc2ac66e24efc9252dc6c040e615b6b656d12177312df",
-      "420e3cc8d0a96f1db6f6c7cee2020b2e11e9ea81efce80781826258eb40129e5",
-      "cd308e213060885b08e6f6a110b099223b5ef0b345fc395d6f1fcb52dd476d58"
+      "4145ed04ca29b65753ccae298c3fa48f1b6a3f3cdcf806602f5c4fb03f629956",
+      "8238cd3c0f76a76e945c79cc50d53035e603866853b346f50337bcbac63a71e6",
+      "8edadff4f2b3de87da7cc319214d17e6fbd8b533ac5700d256e65915d696c283",
+      "17eb6ae43f9ccf0c7d65e2fddf3d12b3c13ab40426b96e75ee2381a2b1cb7bb8",
+      "76d8ee3235139a6bb3f127a49142bb078cd5cb74708aa15470a2bc684eaf83a3",
+      "943b0af7e9d5c62ffee8e611fccaa995a6062d15e4188b93b7546af6a6001ef7",
+      "33ecc456d6e930d0fc1fc14153a0803b506b6eef4737bc116bb705a33f6c5cfb",
+      "0a8d0fc34c839e1a7f9f0e03177746c4b9e8c7d8de0dca3c5dd23243e6ba0d33"
     ],
-    "endedAt": "2026-12-25 13:36:46"
+    "endedAt": "2026-12-25 14:07:26"
   },
   {
     "name": "onchain-together",
@@ -43,14 +99,27 @@
     "saw": "Each got a contract, and all three were paid out",
     "passed": true,
     "transactions": [
-      "aea9f0bf443d0a46163e8f9676f827266d31efd84847f2b5eb442de9c6aeec39",
-      "0ca31860c57bd9c8c04fda7673cecb449c4bba39936550c04e1cab46480cffaa",
-      "ddd37911d05e311460d40623090a3cd9f9171c0cf4e28bf0e344bb31daeeebb1",
-      "2581945470e4ea3859861a687fac9f4a928f09cb8ba4c3d2797909b1ce334964",
-      "e3e5993af1add82ce50d750616a82989e3466965b94955b3a22d866e0e7dfacf",
-      "2d6c6f564757cf9b9aca7d2da25a97c867edc438088a9958f02b29ef7f48351b"
+      "dad71027e9acc04e70694967fa433c74747e875555b83f7e1e5d7c2e68cd6a26",
+      "13dffc0bb92cdea27994622a24f15a65afc94ed013655ce3cbdbc154c605b1bd",
+      "bfed5fcf6764e4f06d584c25b19f32d4af8b7ac0f42f3140259a40d15f4e6e8e",
+      "b5e4b258d04f65573c8a2672c56e757f7b3a39dc41edfc0de14c35e354d23694",
+      "5de1a924b555e71fa7b703149489c142583208a348528de13fa8c23e08c60438",
+      "09785b105ed37559ccfe7029ce86a255623be9612e278be12b975144ff57d544"
     ],
-    "endedAt": "2026-12-25 13:38:46"
+    "endedAt": "2026-12-25 14:05:24"
+  },
+  {
+    "name": "onchain-own",
+    "what": "On-chain offers: one of two lots is taken, and the other comes back when the time is over",
+    "saw": "One lot was taken, both sides ended that contract together, and the other lot came back to its owner",
+    "passed": true,
+    "transactions": [
+      "8010648fac806ca2154ec14abeb00f2ae89c49dbf8c0d0c93e91b19eaa940dea",
+      "4f8e92dda1f17e8b4a07097fb96e35b4821242f7a4a0c788da0111027d419dc6",
+      "372f3dce1284d5eab80d200ad5f47e2d6cbd57cfcb4005132d867a65d3e043d3",
+      "8a818c9ec3090eb440b0be421d754d4fa0cb310849e8751b6e347a9109c2ad9d"
+    ],
+    "endedAt": "2026-12-25 13:55:16"
   },
   {
     "name": "onchain-cancel",
@@ -58,10 +127,10 @@
     "saw": "The offer is cancelled, and its coins are back",
     "passed": true,
     "transactions": [
-      "5313d47a7eda26d3ab50c7de7a31e228a09da884311deb08e123e5392b7fe7af",
-      "872c46ec0b3c3334079847986cdebd82ff90bb9115f679f8717586fd3e060d16"
+      "3b5a8a08017e49f4747e8bca51666db036b37cdde0683e13d49d043b0514b7f8",
+      "d05856d2b2286e078b16f5737c40ea51ad533fe249118993e581f8788d011f9f"
     ],
-    "endedAt": "2026-12-25 13:34:53"
+    "endedAt": "2026-12-25 14:03:49"
   },
   {
     "name": "direct-own",
@@ -69,10 +138,10 @@
     "saw": "The bot took it within a minute. The contract was funded and ended early",
     "passed": true,
     "transactions": [
-      "54d9b43cc33b79cc9e7e436c96a6d3cebca9b3fcff2a7ea8e8e9389d5a94d493",
-      "3e96ecbdca5e203d176f7c57717ca8bdc46fc17718a578c72b9b303934b07cdb"
+      "3c7de6a13fb3139e5e5b3912f721c79a746dee1f74a4aac347c5906246d12343",
+      "38dd84769bc7bf7ce07161b3017caafbe3ce8e6ac7198f16382a1130027f4812"
     ],
-    "endedAt": "2026-12-25 13:36:16"
+    "endedAt": "2026-12-25 14:06:24"
   },
   {
     "name": "direct-cancel",
@@ -80,7 +149,7 @@
     "saw": "It is gone from the book",
     "passed": true,
     "transactions": [],
-    "endedAt": "2026-12-25 13:37:40"
+    "endedAt": "2026-12-25 14:03:02"
   },
   {
     "name": "options-bot",
@@ -88,12 +157,12 @@
     "saw": "Both kinds bought and used. The other two run to their end",
     "passed": true,
     "transactions": [
-      "e49f835bc0bb271af082048e9c4121aadde8a153b54c8430cf70f7dad612c865",
-      "6ae6948c564cbe266846e47bbe463e0144c37c89dafebec88370a376eda798c0",
-      "253d155b833cdbdb1b1ab778bc0e1d8fc1938d934721efce501ff77c582c1ad2",
-      "4898010316ab4fc782abd23f03dbefdca1acc4aa0ce6ddeb987cf0b11b3a5cbc"
+      "03f399273898d77ff91f63abd9dc65fbd6d5158815f48b8a84c565b07a446b61",
+      "a46e1608cbdc9ead5b4756eb30cef7b4cfcae41b9ee18a51fe844fd5d8c87983",
+      "75eb3d32480a0b6c58203407d80c188588ad3fe4772184fa35e90cb488db9d75",
+      "8d34246a50137795dccba4e14b7ddb1505d7572081245c9365825ffbbdd46d32"
     ],
-    "endedAt": "2026-12-25 13:35:59"
+    "endedAt": "2026-12-25 14:07:09"
   },
   {
     "name": "options-own",
@@ -101,12 +170,12 @@
     "saw": "One was exercised, 2 were cancelled",
     "passed": true,
     "transactions": [
-      "3d571cfb7c21409d77560370016ec95ade8797ef803ebe54a70e473625541a21",
-      "ff8df89895399601e6abf2d05b50fecf2e6fe17af1a63d482d64cc128252d03f",
-      "1d6d1c61be0a1446cf3220f5195744f331c1ad40399c8dec0e2090d50fa7c372",
-      "75b245d50935cb37fce279ea19e5f5436849660b56ed4038bec1f31ca7722316"
+      "975f65ca5b043843a8c5af475dd42da3d43d77cc220c5f5c078bfe20c0acfd9c",
+      "db46967133c487ba02b744c1af6b09d0341caeea3eb15f96e166686cf178696e",
+      "2c69cbffc92fbe8797aec5944a4fbdb707704985d20ec594106069c1dfc11983",
+      "e4fc1cdc30c3452036cfa83339399b9a97147a54cb652daa613fda2d6c0ca01b"
     ],
-    "endedAt": "2026-12-25 13:36:06"
+    "endedAt": "2026-12-25 14:04:46"
   },
   {
     "name": "options-together",
@@ -114,10 +183,10 @@
     "saw": "Each got one of their own",
     "passed": true,
     "transactions": [
-      "e52954baf72e93077f8e64c4c15dd0dbaeea7324fd83908d338b52abcb4546cc",
-      "520ef8033a0204dd5fd18db50cc6f252440107da741ed1774b6081f4f327e9e6"
+      "40dcc37ee0a20df7b9c26ac33b7b0b47ba43eb7b5776dfb7a2e14a2441d43af6",
+      "238119009986921e54f520b07ab2e49ed7e59a2f25b2baa363a7e74ba33f3e87"
     ],
-    "endedAt": "2026-12-25 13:38:19"
+    "endedAt": "2026-12-25 14:04:06"
   },
   {
     "name": "test-coins",
@@ -125,9 +194,9 @@
     "saw": "It got 0.5 BCH in 4 coins, and nothing more the second time",
     "passed": true,
     "transactions": [
-      "04dc6a372320af1c9c842c63f101fca30c3a163d50fb1be91abd6ce9cd60bbbf"
+      "0575616e969ae99d9a42429ba76356338900b95d27021166991d24b38a3f59ec"
     ],
-    "endedAt": "2026-12-25 13:34:58"
+    "endedAt": "2026-12-25 14:06:06"
   },
   {
     "name": "refusals",
@@ -135,6 +204,6 @@
     "saw": "All five were refused, each with its reason",
     "passed": true,
     "transactions": [],
-    "endedAt": "2026-12-25 13:34:53"
+    "endedAt": "2026-12-25 14:03:02"
   }
 ]

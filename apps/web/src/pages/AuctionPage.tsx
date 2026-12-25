@@ -18,6 +18,12 @@ interface AuctionPageProps {
   onOpenContract: (address: string) => void;
 }
 
+/** Why the server took an order out of the book. */
+const REASONS: Record<string, string> = {
+  fundingDefault: 'You did not send your coins in time.',
+  selfTrade: 'It would have traded with another order of yours.',
+};
+
 export function AuctionPage({ wish, oracles, wallet, walletStatus, onOpenWallet, onOpenContract }: AuctionPageProps) {
   const wished = readHedgeWish(wish);
   const [series, setSeries] = useState<SeriesSummaryDto[]>([]);
@@ -295,7 +301,9 @@ export function AuctionPage({ wish, oracles, wallet, walletStatus, onOpenWallet,
                 <span className="tag tag-sky">{order?.status ?? 'unknown'}</span>
               </div>
               {order?.rejectReason && (
-                <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>Reason: {order.rejectReason}</div>
+                <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem' }}>
+                  {REASONS[order.rejectReason] ?? `Reason: ${order.rejectReason}`}
+                </div>
               )}
               {order?.contractAddresses.map((address) => (
                 <div key={address} style={{ marginTop: 6, fontSize: '0.8rem' }}>
