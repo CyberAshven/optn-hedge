@@ -131,6 +131,8 @@ export const api = {
       { method: 'POST', body: JSON.stringify(body) },
     ),
   getContracts: () => jsonFetch<{ contracts: MatchedContract[] }>('/api/v1/contracts'),
+  getContract: (contractAddress: string) =>
+    jsonFetch<{ contract: MatchedContract }>(`/api/v1/contracts/${encodeURIComponent(contractAddress)}`),
   /** Without a `fundingTxId` the server searches the contract's address. */
   registerFunding: (contractAddress: string, body: { fundingTxId: string }) =>
     jsonFetch<{ contract: MatchedContract }>(

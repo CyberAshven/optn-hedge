@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { BatchRecord, ContractSide, SeriesOrder, SeriesSummaryDto } from '../types';
 import { api, type OracleWithTick } from '../api';
 import { useCore } from '../core/useCore';
-import { hedgePriceText, readHedgeWish } from '../market';
+import { bestPremium, hedgePriceText, readHedgeWish, waitingText, wholeNumber } from '../market';
 import { LOT_CURRENCY_UNITS, PRODUCTS, TENORS, formatBch, formatPremium } from '../products';
 import { cancelOrder, placeOrder } from '../wallet/orderActions';
 import { newestOrders, type LocalOrderRecord } from '../wallet/records';
@@ -32,7 +32,8 @@ export function AuctionPage({ wish, oracles, wallet, walletStatus, onOpenWallet,
   const [tenor, setTenor] = useState(wished.tenor);
   const [side, setSide] = useState<ContractSide>(wished.side);
   const [lots, setLots] = useState(wished.lots);
-  const [limitPremiumBps, setLimitPremiumBps] = useState(wished.premiumBps);
+  // As somebody typed it. Nothing until the page knows the best price of the other side.
+  const [premium, setPremium] = useState(wished.premiumBps === null ? null : `${wished.premiumBps}`);
   const [required, setRequired] = useState<bigint | null>(null);
   const [batches, setBatches] = useState<BatchRecord[]>([]);
   const [records, setRecords] = useState<LocalOrderRecord[]>(newestOrders);
@@ -47,7 +48,10 @@ export function AuctionPage({ wish, oracles, wallet, walletStatus, onOpenWallet,
   const { core } = useCore();
   const deal = side === 'short' ? 'sell' : 'buy';
   const tick = oracles.find((oracle) => oracle.unitCode === unitCode)?.latestTick;
-  const price = core && tick && hedgePriceText(core, tick, deal, limitPremiumBps);
+  const limitPremiumBps = wholeNumber(premium ?? '');
+  const price = core && tick && limitPremiumBps !== null && hedgePriceText(core, tick, deal, limitPremiumBps);
+  const theirs = side === 'short' ? current?.longLevels : current?.shortLevels;
+  const waiting = theirs && limitPremiumBps !== null && waitingText(side, lots, limitPremiumBps, theirs);
 
   const refresh = useCallback(async () => {
     try {
@@ -70,6 +74,11 @@ export function AuctionPage({ wish, oracles, wallet, walletStatus, onOpenWallet,
     return () => clearInterval(timer);
   }, [refresh]);
 
+  // Once. After that the price in the form changes only when somebody changes it.
+  useEffect(() => {
+    if (premium === null && theirs) setPremium(`${bestPremium(side, theirs) ?? 0}`);
+  }, [premium, side, theirs]);
+
   useEffect(() => {
     api
       .getTrades(seriesId, 8)
@@ -78,7 +87,7 @@ export function AuctionPage({ wish, oracles, wallet, walletStatus, onOpenWallet,
   }, [seriesId, series]);
 
   useEffect(() => {
-    if (!Number.isInteger(lots) || lots < 1) {
+    if (!Number.isInteger(lots) || lots < 1 || limitPremiumBps === null) {
       setRequired(null);
       return;
     }
@@ -106,6 +115,12 @@ export function AuctionPage({ wish, oracles, wallet, walletStatus, onOpenWallet,
       setRecords(newestOrders());
       void refresh();
     }
+  };
+
+  /** Another book has another best price. */
+  const choose = (change: () => void) => {
+    change();
+    setPremium(null);
   };
 
   const connected = walletStatus.state === 'connected' && wallet !== null;
@@ -136,7 +151,7 @@ export function AuctionPage({ wish, oracles, wallet, walletStatus, onOpenWallet,
                 key={p.id}
                 type="button"
                 className={`btn btn-sm ${product === p.id ? 'btn-primary' : ''}`}
-                onClick={() => setProduct(p.id)}
+                onClick={() => choose(() => setProduct(p.id))}
               >
                 {p.label}
               </button>
@@ -148,7 +163,7 @@ export function AuctionPage({ wish, oracles, wallet, walletStatus, onOpenWallet,
                 key={t}
                 type="button"
                 className={`btn btn-sm ${tenor === t ? 'btn-primary' : ''}`}
-                onClick={() => setTenor(t)}
+                onClick={() => choose(() => setTenor(t))}
               >
                 {t}
               </button>
@@ -206,14 +221,14 @@ export function AuctionPage({ wish, oracles, wallet, walletStatus, onOpenWallet,
               <button
                 type="button"
                 className={`btn btn-sm ${side === 'short' ? 'btn-primary' : ''}`}
-                onClick={() => setSide('short')}
+                onClick={() => choose(() => setSide('short'))}
               >
                 {productInfo.short}
               </button>
               <button
                 type="button"
                 className={`btn btn-sm ${side === 'long' ? 'btn-primary' : ''}`}
-                onClick={() => setSide('long')}
+                onClick={() => choose(() => setSide('long'))}
               >
                 {productInfo.long}
               </button>
@@ -239,8 +254,8 @@ export function AuctionPage({ wish, oracles, wallet, walletStatus, onOpenWallet,
                 id="auction-premium"
                 className="input mono"
                 type="number"
-                value={limitPremiumBps}
-                onChange={(e) => setLimitPremiumBps(Number.parseInt(e.target.value, 10) || 0)}
+                value={premium ?? ''}
+                onChange={(e) => setPremium(e.target.value)}
               />
             </div>
           </div>
@@ -263,6 +278,7 @@ export function AuctionPage({ wish, oracles, wallet, walletStatus, onOpenWallet,
             )}
           </div>
 
+          {waiting && <div className="alert alert-info">{waiting}</div>}
           {message && <div className={`alert alert-${message.kind}`}>{message.text}</div>}
 
           {connected ? (
@@ -270,10 +286,10 @@ export function AuctionPage({ wish, oracles, wallet, walletStatus, onOpenWallet,
               type="button"
               className="btn btn-primary"
               style={{ marginTop: 12 }}
-              disabled={busy || lots < 1}
+              disabled={busy || lots < 1 || limitPremiumBps === null}
               onClick={() =>
                 void run(async () => {
-                  const order = await placeOrder(wallet!, { seriesId, side, lots, limitPremiumBps });
+                  const order = await placeOrder(wallet!, { seriesId, side, lots, limitPremiumBps: limitPremiumBps! });
                   return `Order ${order.id} is in the book. It is matched at the next oracle price.`;
                 })
               }

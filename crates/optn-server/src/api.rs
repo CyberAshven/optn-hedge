@@ -31,7 +31,7 @@ use optn_core::offer_series::{OnchainOfferStatus, PrepareOfferRequest, TakeOffer
 use optn_core::oracle::Oracle;
 use optn_core::series::parse_series_id;
 use optn_core::tx::Transaction;
-use optn_core::types::{ContractStatus, MutualCloseKind, PriceTick, Side};
+use optn_core::types::{Contract, ContractStatus, MutualCloseKind, PriceTick, Side};
 use optn_core::{bail, Error, ANYHEDGE_DUST};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -397,8 +397,21 @@ async fn take_p2p_offer(
 async fn contracts(State(app): Server) -> Reply {
     let mut contracts = app.store.contracts();
     contracts.sort_by_key(|contract| Reverse(contract.created_at));
-    let contracts: Vec<_> = contracts.iter().map(|contract| json!(**contract)).collect();
+    let contracts: Vec<_> = contracts.iter().map(|contract| listed(contract)).collect();
     ok(json!({"contracts": contracts}))
+}
+
+/// A contract in the list, which every page loads. How it was funded and closed
+/// early is most of its size. Once it has ended, only its own address tells that.
+fn listed(contract: &Contract) -> Value {
+    match contract.status {
+        ContractStatus::Settled | ContractStatus::Voided => json!(Contract {
+            funding_session: None,
+            mutual_close: None,
+            ..contract.clone()
+        }),
+        _ => json!(contract),
+    }
 }
 
 async fn contract(State(app): Server, Path(address): Path<String>) -> Reply {

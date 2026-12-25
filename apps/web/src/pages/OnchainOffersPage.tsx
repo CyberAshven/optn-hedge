@@ -3,7 +3,7 @@ import { api, type OracleWithTick } from '../api';
 import type { Network, OfferForm } from '../core/core';
 import { useCore } from '../core/useCore';
 import { TxLink } from '../components/TxLink';
-import { hedgePriceText, readHedgeWish } from '../market';
+import { bestPremium, hedgePriceText, readHedgeWish, waitingText, wholeNumber } from '../market';
 import { LOT_CURRENCY_UNITS, PRODUCTS, TENORS, formatBch, formatPremium } from '../products';
 import type { ContractSide, OnchainOffer, PriceGuardStatusDto } from '../types';
 import { cancelOnchainOffer, postOnchainOffer, takeOnchainOffer } from '../wallet/offerActions';
@@ -69,7 +69,7 @@ export function OnchainOffersPage({
   onOpenWallet,
 }: OnchainOffersPageProps) {
   const wished = readHedgeWish(wish);
-  const [offers, setOffers] = useState<OnchainOffer[]>([]);
+  const [offers, setOffers] = useState<OnchainOffer[] | null>(null);
   const [closed, setClosed] = useState<OnchainOffer[]>([]);
   const [guard, setGuard] = useState<PriceGuardStatusDto | null>(null);
   const [unavailable, setUnavailable] = useState<string | null>(null);
@@ -78,7 +78,8 @@ export function OnchainOffersPage({
   const [side, setSide] = useState<ContractSide>(wished.side);
   const [lots, setLots] = useState(wished.lots);
   const [minFillLots, setMinFillLots] = useState(1);
-  const [limitPremiumBps, setLimitPremiumBps] = useState(wished.premiumBps);
+  // As somebody typed it. Nothing until the page knows the best price of the other side.
+  const [premium, setPremium] = useState(wished.premiumBps === null ? null : `${wished.premiumBps}`);
   const [priceRange, setPriceRange] = useState(3);
   const [hours, setHours] = useState(24);
   const [takeLots, setTakeLots] = useState<Record<string, number>>({});
@@ -121,19 +122,58 @@ export function OnchainOffersPage({
     if (maxHours !== undefined) setHours((current) => Math.min(current, maxHours));
   }, [maxHours]);
 
+  const now = nowSeconds();
+  const book = (offers ?? []).filter((offer) => offer.seriesId === seriesId);
+  const sideOf = (wanted: ContractSide): OnchainOffer[] =>
+    book
+      .filter((offer) => offer.terms.side === wanted)
+      .sort((a, b) =>
+        wanted === 'short'
+          ? b.terms.limitPremiumBps - a.terms.limitPremiumBps || a.seq - b.seq
+          : a.terms.limitPremiumBps - b.terms.limitPremiumBps || a.seq - b.seq,
+      );
+  const keys = useMemo(
+    () => (connected ? wallet.addresses().map(({ publicKeyHex }) => publicKeyHex) : []),
+    [connected, wallet],
+  );
+  const isOwn = ({ terms }: OnchainOffer) => keys.includes(terms.ownerPubkey);
+  const mine = [...(offers ?? []), ...closed].filter(isOwn).sort((a, b) => b.createdAtMs - a.createdAtMs);
+
+  /** What somebody else offers on the other side, at the price of now. */
+  const theirs =
+    offers &&
+    price !== null &&
+    sideOf(side === 'short' ? 'long' : 'short')
+      .filter((offer) => !isOwn(offer))
+      .map(({ terms }) => terms)
+      .filter((terms) => terms.minStartPrice <= price && price <= terms.maxStartPrice && terms.validUntil > now)
+      .map((terms) => ({ premiumBps: terms.limitPremiumBps, lots: terms.lots }));
+  const limitPremiumBps = wholeNumber(premium ?? '');
+  const waiting = theirs && limitPremiumBps !== null && waitingText(side, lots, limitPremiumBps, theirs);
+
+  // Once. After that the price in the form changes only when somebody changes it.
+  useEffect(() => {
+    if (premium === null && theirs) setPremium(`${bestPremium(side, theirs) ?? 0}`);
+  }, [premium, side, theirs]);
+
+  /** Another book has another best price. */
+  const choose = (change: () => void) => {
+    change();
+    setPremium(null);
+  };
+
   const form: OfferForm = {
     seriesId,
     side,
     lots,
     minFillLots,
-    limitPremiumBps,
+    limitPremiumBps: limitPremiumBps ?? 0,
     priceRangeBps: Math.round(priceRange * 100),
     validForSeconds: hours * HOUR,
   };
-  const now = nowSeconds();
   let locked: bigint | null = null;
   let formError = problem;
-  if (core && price !== null) {
+  if (core && price !== null && limitPremiumBps !== null) {
     try {
       locked = BigInt(core('offerFunds', { form, price, now }));
     } catch (err) {
@@ -154,22 +194,6 @@ export function OnchainOffersPage({
     }
   };
 
-  const book = offers.filter((offer) => offer.seriesId === seriesId);
-  const sideOf = (wanted: ContractSide): OnchainOffer[] =>
-    book
-      .filter((offer) => offer.terms.side === wanted)
-      .sort((a, b) =>
-        wanted === 'short'
-          ? b.terms.limitPremiumBps - a.terms.limitPremiumBps || a.seq - b.seq
-          : a.terms.limitPremiumBps - b.terms.limitPremiumBps || a.seq - b.seq,
-      );
-  const keys = useMemo(
-    () => (connected ? wallet.addresses().map(({ publicKeyHex }) => publicKeyHex) : []),
-    [connected, wallet],
-  );
-  const isOwn = ({ terms }: OnchainOffer) => keys.includes(terms.ownerPubkey);
-  const mine = [...offers, ...closed].filter(isOwn).sort((a, b) => b.createdAtMs - a.createdAtMs);
-
   if (unavailable && guard === null) {
     return (
       <div className="card">
@@ -187,7 +211,7 @@ export function OnchainOffersPage({
     const deal = terms.side === 'short' ? 'buy' : 'sell';
     const takerPrice = core && tick && hedgePriceText(core, tick, deal, terms.limitPremiumBps);
     // The one whose price somebody clicked.
-    const isWished = wish.has('premium') && terms.side !== wished.side && terms.limitPremiumBps === wished.premiumBps;
+    const isWished = terms.side !== wished.side && terms.limitPremiumBps === wished.premiumBps;
     return (
       <div key={offer.id} className={`card-subtle ${isWished ? 'is-wished' : ''}`} style={{ marginTop: 8 }}>
         <div className="mono" style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
@@ -265,7 +289,7 @@ export function OnchainOffersPage({
                 key={p.id}
                 type="button"
                 className={`btn btn-sm ${product === p.id ? 'btn-primary' : ''}`}
-                onClick={() => setProduct(p.id)}
+                onClick={() => choose(() => setProduct(p.id))}
               >
                 {p.label}
               </button>
@@ -277,7 +301,7 @@ export function OnchainOffersPage({
                 key={t}
                 type="button"
                 className={`btn btn-sm ${tenor === t ? 'btn-primary' : ''}`}
-                onClick={() => setTenor(t)}
+                onClick={() => choose(() => setTenor(t))}
               >
                 {t}
               </button>
@@ -288,7 +312,9 @@ export function OnchainOffersPage({
             {(['short', 'long'] as const).map((bookSide) => (
               <div key={bookSide}>
                 <h4 style={{ margin: '0 0 6px' }}>{productInfo[bookSide]}</h4>
-                {sideOf(bookSide).length === 0 && <div style={{ color: 'var(--text-muted)' }}>No offers</div>}
+                {sideOf(bookSide).length === 0 && (
+                  <div style={{ color: 'var(--text-muted)' }}>{offers ? 'No offers' : 'Loading.'}</div>
+                )}
                 {sideOf(bookSide).map(row)}
               </div>
             ))}
@@ -305,7 +331,7 @@ export function OnchainOffersPage({
                   key={option}
                   type="button"
                   className={`btn btn-sm ${side === option ? 'btn-primary' : ''}`}
-                  onClick={() => setSide(option)}
+                  onClick={() => choose(() => setSide(option))}
                 >
                   {productInfo[option]}
                 </button>
@@ -344,8 +370,8 @@ export function OnchainOffersPage({
                 id="offer-premium"
                 className="input mono"
                 type="number"
-                value={limitPremiumBps}
-                onChange={(e) => setLimitPremiumBps(Number.parseInt(e.target.value, 10) || 0)}
+                value={premium ?? ''}
+                onChange={(e) => setPremium(e.target.value)}
               />
             </div>
             <div className="field">
@@ -390,6 +416,7 @@ export function OnchainOffersPage({
               </>
             )}
           </div>
+          {waiting && <div className="alert alert-info">{waiting}</div>}
           {formError && <div className="alert alert-error">{formError}</div>}
           {connected ? (
             <button

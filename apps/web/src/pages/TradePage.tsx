@@ -425,7 +425,7 @@ export function TradePage({
               </p>
             ) : (
               <div className="table-wrap">
-                <table>
+                <table className="stacked">
                   <thead>
                     <tr>
                       <th>Mode</th>
@@ -439,19 +439,19 @@ export function TradePage({
                     {matchingCounterOffers.map((o) => (
                       <tr key={o.id}>
                         <td>{o.mode.toUpperCase()}</td>
-                        <td>
+                        <td data-label="Your side">
                           <span className="tag tag-green">
                             {o.takerSide.toUpperCase()}
                           </span>
                         </td>
-                        <td className="mono">
+                        <td className="mono" data-label="Required input">
                           {o.estimatedTakerInputSatoshis === null
                             ? '—'
                             : `${(
                                 Number(o.estimatedTakerInputSatoshis) / 1e8
                               ).toFixed(5)} BCH`}
                         </td>
-                        <td className="mono">
+                        <td className="mono" data-label="Duration">
                           {(o.durationInSeconds / 86_400).toFixed(1)}d
                         </td>
                         <td>

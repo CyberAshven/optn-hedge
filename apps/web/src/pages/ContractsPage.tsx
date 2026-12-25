@@ -1,10 +1,10 @@
-import { useEffect, useState, type JSX } from 'react';
+import { useEffect, useRef, useState, type JSX } from 'react';
 import QRCode from 'qrcode';
 import { api } from '../api';
 import { FeeBreakdown } from '../components/FeeBreakdown';
 import type { UserIdentity } from '../components/Navbar';
 import { TxLink } from '../components/TxLink';
-import { fundingDeadline, fundingStep, sortContracts } from '../contracts';
+import { fundingDeadline, fundingStep, hasEnded, sortContracts } from '../contracts';
 import type { Network } from '../core/core';
 import { useCore } from '../core/useCore';
 import type { MatchedContract } from '../types';
@@ -281,16 +281,40 @@ function saveContractFile(contract: MatchedContract): void {
   URL.revokeObjectURL(url);
 }
 
+/** All of a contract from the list, which is short about the ones that have ended. */
+function useWhole(listed: MatchedContract | null): MatchedContract | null {
+  const [whole, setWhole] = useState<MatchedContract | null>(null);
+  const address = listed && hasEnded(listed) ? listed.contractAddress : null;
+  useEffect(() => {
+    if (address === null) return;
+    let isWanted = true;
+    api.getContract(address).then(
+      ({ contract }) => isWanted && setWhole(contract),
+      // Without an answer the page shows what the list says.
+      () => undefined,
+    );
+    return () => {
+      isWanted = false;
+    };
+  }, [address]);
+  return whole?.contractAddress === address ? whole : listed;
+}
+
+/** So many contracts are in a list until somebody asks for the rest. */
+const NEWEST = 20;
+
 function ContractList({ title, contracts, selected, onSelect }: {
   title: string;
   contracts: MatchedContract[];
   selected: MatchedContract | null;
   onSelect: (address: string) => void;
 }) {
+  const [showsAll, setShowsAll] = useState(false);
+  const shown = showsAll ? contracts : contracts.slice(0, NEWEST);
   return (
     <section className="contract-list">
       <h3>{title}</h3>
-      {contracts.map(({ contractAddress, unitCode, mode, status }) => (
+      {shown.map(({ contractAddress, unitCode, mode, status }) => (
         <button
           key={contractAddress}
           type="button"
@@ -306,6 +330,11 @@ function ContractList({ title, contracts, selected, onSelect }: {
           <span className="mono">{contractAddress}</span>
         </button>
       ))}
+      {shown.length < contracts.length && (
+        <button type="button" onClick={() => setShowsAll(true)}>
+          Show the other {contracts.length - shown.length}
+        </button>
+      )}
     </section>
   );
 }
@@ -329,11 +358,16 @@ export function ContractsPage({
     // A wallet that is not paired has no keys to compare.
     (wallet?.connected === true && walletSideForContract(wallet, contract) !== null);
   const { mine, others } = sortContracts(contracts, isMine);
-  const selected =
-    contracts.find((c) => c.contractAddress === selectedAddress) ??
-    mine[0] ??
-    others[0] ??
-    null;
+  const selected = useWhole(
+    contracts.find((c) => c.contractAddress === selectedAddress) ?? mine[0] ?? others[0] ?? null,
+  );
+
+  const details = useRef<HTMLDivElement>(null);
+  const open = (address: string) => {
+    onSelectAddress(address);
+    // On a narrow screen the details are below the list.
+    if (window.matchMedia('(max-width: 980px)').matches) details.current?.scrollIntoView({ behavior: 'smooth' });
+  };
 
   const isUnfunded = selected?.status === 'awaiting_funding';
   const isLive = selected?.status === 'funded' || selected?.status === 'settlement_ready';
@@ -438,20 +472,20 @@ export function ContractsPage({
         <div className="grid-trade">
           <div className="card">
             {mine.length > 0 && (
-              <ContractList title={`Yours (${mine.length})`} contracts={mine} selected={selected} onSelect={onSelectAddress} />
+              <ContractList title={`Yours (${mine.length})`} contracts={mine} selected={selected} onSelect={open} />
             )}
             {others.length > 0 && (
               <ContractList
                 title={mine.length > 0 ? `Everybody else (${others.length})` : `All contracts (${others.length})`}
                 contracts={others}
                 selected={selected}
-                onSelect={onSelectAddress}
+                onSelect={open}
               />
             )}
           </div>
 
           {selected && (
-            <div className="card">
+            <div className="card" ref={details} style={{ scrollMarginTop: 100 }}>
               <div
                 style={{
                   display: 'flex',

@@ -9,6 +9,9 @@ export function sortContracts(
   return { mine: newestFirst.filter(isMine), others: newestFirst.filter((contract) => !isMine(contract)) };
 }
 
+/** Paid out, or never funded. The list of the server leaves out how such a contract was funded and closed early. */
+export const hasEnded = ({ status }: MatchedContract): boolean => status === 'settled' || status === 'voided';
+
 /** What the funding of a contract waits for, seen from one of its sides. */
 export type FundingStep = 'my coins' | 'their coins' | 'my signature' | 'their signature' | 'nothing' | 'voided';
 
