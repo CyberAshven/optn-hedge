@@ -112,6 +112,34 @@ describe('without a wallet', () => {
     },
   );
 
+  it.each([[20, 0], [21, 1], [124, 104]])('of %i contracts it shows the newest 20 and offers the other %i', (all, left) => {
+    const contracts = Array.from({ length: all }, (_, index) => ({
+      ...contractIn('settled'),
+      contractAddress: `bchtest:number-${index + 1}.`,
+      createdAt: index + 1,
+    }));
+    const page = renderToStaticMarkup(
+      createElement(ContractsPage, {
+        network: 'chipnet',
+        contracts,
+        selectedAddress: null,
+        onSelectAddress: nothing,
+        onContractUpdated: nothing,
+        identity: null,
+        wallet: null,
+        walletStatus: away,
+        onOpenWallet: nothing,
+      }),
+    );
+    expect(page).toContain(`All contracts (${all})`);
+    expect(page.match(/aria-pressed/g)).toHaveLength(20);
+    expect(page).toContain(`number-${all}.`);
+    expect(page).toContain(`number-${all - 19}.`);
+    expect(page.includes(`number-${all - 20}.`)).toBe(false);
+    if (left > 0) expect(page).toContain(`Show the other ${left}`);
+    else expect(page).not.toContain('Show the other');
+  });
+
   it('the forms and lists are drawn with and without a price', () => {
     const tick = { priceValue: 18_880, humanPrice: 188.8, attestationScaling: 100 } as OracleWithTick['latestTick'];
     for (const wallet of wallets) {

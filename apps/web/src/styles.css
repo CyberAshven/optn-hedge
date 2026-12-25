@@ -284,16 +284,17 @@ a:hover {
 
 .grid-trade {
   display: grid;
-  grid-template-columns: 430px 1fr;
+  grid-template-columns: 430px minmax(0, 1fr);
   gap: 22px;
   align-items: start;
 }
 
 @media (max-width: 980px) {
+  /* With 1fr alone a wide table would make the page wider than the screen. */
   .grid-2,
   .grid-3,
   .grid-trade {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -760,37 +761,37 @@ line.now {
   color: var(--text);
 }
 
-/* On a phone every date is a block: the two prices beside each other, and the rest below. */
+/* On a phone every row is a block: what it is about on top, and the rest below in two columns, each with its name. */
 @media (max-width: 700px) {
-  .market-table,
-  .market-table tbody {
+  .stacked,
+  .stacked tbody {
     display: block;
   }
 
-  .market-table thead {
+  .stacked thead {
     display: none;
   }
 
-  .market-table tr {
+  .stacked tr {
     display: grid;
     grid-template-columns: 1fr 1fr;
     padding: 12px 0;
     border-bottom: 1px solid var(--border);
   }
 
-  .market-table td,
-  .market-table tbody th {
+  .stacked td,
+  .stacked tbody th {
     padding: 6px 4px;
     border: none;
   }
 
-  .market-table td:first-child,
-  .market-table td[colspan],
-  .market-table tbody th {
+  .stacked td:first-child,
+  .stacked td[colspan],
+  .stacked tbody th {
     grid-column: 1 / -1;
   }
 
-  .market-table td:first-child {
+  .stacked td:first-child {
     font-weight: 700;
   }
 
@@ -798,11 +799,11 @@ line.now {
     text-align: left;
   }
 
-  .market-table .is-empty {
+  .stacked .is-empty {
     display: none;
   }
 
-  .market-table td[data-label]::before {
+  .stacked td[data-label]::before {
     content: attr(data-label);
     display: block;
     margin-bottom: 4px;

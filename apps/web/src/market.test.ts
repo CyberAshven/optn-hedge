@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { startCore, type OptionCoin } from './core/core';
 import {
   agoText,
+  bestPremium,
   hedgePriceText,
   hedgeRows,
   optionPriceText,
@@ -11,6 +12,8 @@ import {
   readHedgeWish,
   scaleFor,
   spreadText,
+  waitingText,
+  wholeNumber,
 } from './market';
 import { readLink } from './tabs';
 import type { HedgeMarket, MarketSummary, OptionMarket, OraclePriceTick } from './types';
@@ -89,14 +92,47 @@ describe('a form', () => {
   it('starts as usual without a link', () => {
     const empty = new URLSearchParams();
     expect(readBuyWish(empty)).toEqual({ kind: 'put', amount: '0.05', days: '7', strike: null });
-    expect(readHedgeWish(empty)).toEqual({ tenor: '7D', side: 'short', lots: 10, premiumBps: 0 });
+    expect(readHedgeWish(empty)).toEqual({ tenor: '7D', side: 'short', lots: 1, premiumBps: null });
   });
 
   it('starts as usual where a link says nothing useful', () => {
     const odd = new URLSearchParams('kind=both&strike=x&tenor=8D&side=up&lots=1.5&premium=lots');
     expect(readBuyWish(odd)).toMatchObject({ kind: 'put', strike: null });
-    expect(readHedgeWish(odd)).toEqual({ tenor: '7D', side: 'short', lots: 10, premiumBps: 0 });
+    expect(readHedgeWish(odd)).toEqual({ tenor: '7D', side: 'short', lots: 1, premiumBps: null });
     expect(readHedgeWish(new URLSearchParams('lots=-3&premium=-25'))).toMatchObject({ lots: 1, premiumBps: -25 });
+    expect(readHedgeWish(new URLSearchParams('premium=0')).premiumBps).toBe(0);
+  });
+
+  it('takes whole numbers only, and lets somebody begin with the minus sign', () => {
+    expect(['0', '25', '-25', '025'].map(wholeNumber)).toEqual([0, 25, -25, 25]);
+    expect(['', '-', '2.5', '1e3', ' 1', 'x', '1234567890'].map(wholeNumber)).toEqual(Array(7).fill(null));
+  });
+});
+
+describe('the price of an order', () => {
+  const levels = (...pairs: Array<[number, number]>) => pairs.map(([premiumBps, lots]) => ({ premiumBps, lots }));
+
+  it('starts with the best one of the other side', () => {
+    // The short side pays the premium, so it wants the lowest one. The long side receives it.
+    expect(bestPremium('short', levels([30, 4], [25, 5]))).toBe(25);
+    expect(bestPremium('long', levels([-25, 5], [-40, 1]))).toBe(-25);
+    expect(bestPremium('short', levels([0, 1]))).toBe(0);
+    expect(bestPremium('long', [])).toBeNull();
+  });
+
+  it('says when nobody offers it, and when there is less than somebody wants', () => {
+    const [asks, bids] = [levels([25, 5], [30, 4]), levels([-25, 5], [-30, 4])];
+    const short = (premium: number, lots: number) => waitingText('short', lots, premium, asks);
+    const long = (premium: number, lots: number) => waitingText('long', lots, premium, bids);
+    for (const [ask, beyond] of [[short, 1], [long, -1]] as const) {
+      expect(ask(24 * beyond, 1)).toContain('Nobody offers this price');
+      expect(ask(25 * beyond, 5)).toBeNull();
+      expect(ask(25 * beyond, 6)).toContain('Only 5 of 6 lots');
+      expect(ask(29 * beyond, 6)).toContain('Only 5 of 6 lots');
+      expect(ask(30 * beyond, 9)).toBeNull();
+      expect(ask(30 * beyond, 10)).toContain('Only 9 of 10 lots');
+    }
+    expect(waitingText('short', 1, 500, [])).toContain('Nobody offers this price');
   });
 });
 

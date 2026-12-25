@@ -77,6 +77,14 @@
     "endedAt": "2026-12-25 14:06:56"
   },
   {
+    "name": "auction-no-show",
+    "what": "Auction: somebody is matched and never sends coins",
+    "saw": "Called off after 30 minutes (Funding deadline passed without short side.). Nobody lost a coin",
+    "passed": true,
+    "transactions": [],
+    "endedAt": "2026-12-25 14:35:05"
+  },
+  {
     "name": "onchain-bot",
     "what": "On-chain offers: four of the bot are taken in part and ended early",
     "saw": "4 contracts for 2 lots each, all paid out",
@@ -114,12 +122,12 @@
     "saw": "One lot was taken, both sides ended that contract together, and the other lot came back to its owner",
     "passed": true,
     "transactions": [
-      "8010648fac806ca2154ec14abeb00f2ae89c49dbf8c0d0c93e91b19eaa940dea",
-      "4f8e92dda1f17e8b4a07097fb96e35b4821242f7a4a0c788da0111027d419dc6",
-      "372f3dce1284d5eab80d200ad5f47e2d6cbd57cfcb4005132d867a65d3e043d3",
-      "8a818c9ec3090eb440b0be421d754d4fa0cb310849e8751b6e347a9109c2ad9d"
+      "a365edf601f5a29b7c7786a0fbf17bab5fc4445cea0ba59ea5c361893597bea2",
+      "e24f0dc4bca35ffa5e6b85673b8af4ac0502d9670609c01c52fb0cdefa7df80f",
+      "18b7eb2460f3c97e7bfcb5094a3e5a0d053f23c89782e38128df4501f2105fb5",
+      "4c00e3d22deb5424d9761935cbf9cbd4e70ed7cec14bf68bd0fe6d3888dab777"
     ],
-    "endedAt": "2026-12-25 13:55:16"
+    "endedAt": "2026-12-25 14:21:54"
   },
   {
     "name": "onchain-cancel",

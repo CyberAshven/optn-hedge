@@ -95,6 +95,8 @@ On-chain offers have their own routes under `/api/v1/onchain-offers`, listed in 
 | POST | `/api/v1/orders` | Submit a signed order (`SubmitOrderRequest`) |
 | GET / DELETE | `/api/v1/orders/:id` | Order status / signed cancel (`{ "signature" }`) |
 | GET | `/api/v1/batches?seriesId=&limit=&traded=` | Batch transcripts (input, result, hashes) for independent re-runs. `traded=true` leaves out the ones that only refused orders |
+| GET | `/api/v1/contracts` | All contracts, the newest first. For one that has ended the list leaves out `fundingSession` and `mutualClose` |
+| GET | `/api/v1/contracts/:address` | One contract with everything |
 | POST | `/api/v1/contracts/:address/funding/inputs` | A side commits its coins and change address (signed) |
 | POST | `/api/v1/contracts/:address/funding/signature` | A side returns its wallet-signed funding tx |
 | POST | `/api/v1/contracts/:address/settle` | Broadcast a ready settlement |

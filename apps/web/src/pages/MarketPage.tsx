@@ -86,7 +86,7 @@ export function MarketPage({ hasOptions }: { hasOptions: boolean }) {
             </div>
           )}
           <div className="card table-wrap" style={{ marginTop: 20 }}>
-            <table className="market-table">
+            <table className="market-table stacked">
               <thead>
                 <tr>
                   <th>Ends</th>

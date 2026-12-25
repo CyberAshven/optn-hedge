@@ -2,7 +2,7 @@ import type { Core, Deal, DollarToken, OptionCoin } from './core/core';
 import { BCH_DECIMALS, USUAL_DAYS, formatAmount } from './options';
 import { LOT_CURRENCY_UNITS, TENORS, formatPremium } from './products';
 import { linkTo } from './tabs';
-import type { ContractSide, HedgeQuote, MarketSummary, OptionQuote, OraclePriceTick } from './types';
+import type { ContractSide, HedgeQuote, MarketSummary, OptionQuote, OraclePriceTick, SeriesBookLevel } from './types';
 
 /**
  * The prices of the order book as the market page shows them. The server works them out of the offers (`docs/market.md`).
@@ -115,26 +115,47 @@ export function readBuyWish(wish: URLSearchParams): {
   };
 }
 
+/** What somebody typed as a whole number. Nothing while it is none, as with the minus sign alone. */
+export const wholeNumber = (text: string): number | null => (/^-?\d{1,9}$/.test(text) ? Number(text) : null);
+
 /** What the forms for a hedge contract start with. */
 export interface HedgeWish {
   tenor: string;
   side: ContractSide;
   lots: number;
-  premiumBps: number;
+  /** Nothing if the link names no price. The form starts with the best one of the other side then. */
+  premiumBps: number | null;
 }
 
 export function readHedgeWish(wish: URLSearchParams): HedgeWish {
-  const whole = (name: string, usual: number): number => {
-    const value = Number(wish.get(name) ?? usual);
-    return Number.isSafeInteger(value) ? value : usual;
-  };
   const tenor = wish.get('tenor') ?? '';
   return {
     tenor: TENORS.includes(tenor) ? tenor : '7D',
     side: wish.get('side') === 'long' ? 'long' : 'short',
-    lots: Math.max(1, whole('lots', USUAL_LOTS)),
-    premiumBps: whole('premium', 0),
+    lots: Math.max(1, wholeNumber(wish.get('lots') ?? '') ?? 1),
+    premiumBps: wholeNumber(wish.get('premium') ?? ''),
   };
+}
+
+/** The best premium of the other side: a short side pays it and wants a low one, a long side receives it. */
+export function bestPremium(side: ContractSide, theirs: SeriesBookLevel[]): number | null {
+  if (theirs.length === 0) return null;
+  const premiums = theirs.map(({ premiumBps }) => premiumBps);
+  return side === 'short' ? Math.min(...premiums) : Math.max(...premiums);
+}
+
+/** What happens to an order for which the other side does not offer enough right now. */
+export function waitingText(
+  side: ContractSide,
+  lots: number,
+  premiumBps: number,
+  theirs: SeriesBookLevel[],
+): string | null {
+  const isEnough = (offered: number) => (side === 'short' ? offered <= premiumBps : offered >= premiumBps);
+  const offered = theirs.reduce((sum, level) => (isEnough(level.premiumBps) ? sum + level.lots : sum), 0);
+  if (offered >= lots) return null;
+  if (offered === 0) return 'Nobody offers this price right now, so you would have to wait.';
+  return `Only ${offered} of ${lots} lots are on offer at this price right now. You would have to wait for the rest.`;
 }
 
 /** `182.09`. Nothing where the core knows no price, or refuses what somebody typed. */

@@ -69,12 +69,24 @@ export class ServerAway extends Error {
 /** What a proxy says when the server behind it is gone. */
 const GONE = [502, 503, 504];
 
+/** How long to wait before a question is asked again. */
+export const ASK_AGAIN_MS = 500;
+
+/** Connections break now and then. A question can be asked a second time then, but an order must not go out twice. */
+async function reach(url: string, init: RequestInit): Promise<Response> {
+  for (let left = init.method === undefined ? 2 : 1; ; ) {
+    const answer = await fetch(url, init).catch(() => null);
+    if (answer) return answer;
+    left -= 1;
+    if (left === 0) throw new ServerAway();
+    await new Promise((again) => setTimeout(again, ASK_AGAIN_MS));
+  }
+}
+
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   // Without a body there is nothing to name the type of, and a browser would ask a server on another host first.
   const type: HeadersInit = init?.body ? { 'Content-Type': 'application/json' } : {};
-  const res = await fetch(`${SERVER}${url}`, { ...init, headers: { ...type, ...init?.headers } }).catch(() => {
-    throw new ServerAway();
-  });
+  const res = await reach(`${SERVER}${url}`, { ...init, headers: { ...type, ...init?.headers } });
   const data = (await res.json().catch(() => null)) as (T & { error?: string }) | null;
   if (res.ok && data !== null) return data;
   if (data?.error === undefined && GONE.includes(res.status)) throw new ServerAway();
@@ -119,6 +131,8 @@ export const api = {
       { method: 'POST', body: JSON.stringify(body) },
     ),
   getContracts: () => jsonFetch<{ contracts: MatchedContract[] }>('/api/v1/contracts'),
+  getContract: (contractAddress: string) =>
+    jsonFetch<{ contract: MatchedContract }>(`/api/v1/contracts/${encodeURIComponent(contractAddress)}`),
   /** Without a `fundingTxId` the server searches the contract's address. */
   registerFunding: (contractAddress: string, body: { fundingTxId: string }) =>
     jsonFetch<{ contract: MatchedContract }>(

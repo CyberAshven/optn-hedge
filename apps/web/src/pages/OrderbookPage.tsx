@@ -139,7 +139,7 @@ export function OrderbookPage({
           </p>
         ) : (
           <div className="table-wrap">
-            <table>
+            <table className="stacked">
               <thead>
                 <tr>
                   <th>Offer</th>
@@ -158,36 +158,36 @@ export function OrderbookPage({
                 {visibleOffers.map((o) => (
                   <tr key={o.id}>
                     <td className="mono">{o.id}</td>
-                    <td>
+                    <td data-label="Pair">
                       <strong>{o.unitCode} / BCH</strong>
                     </td>
-                    <td>{o.mode.toUpperCase()}</td>
-                    <td>
+                    <td data-label="Mode">{o.mode.toUpperCase()}</td>
+                    <td data-label="Taker side">
                       <span
                         className={`tag ${o.takerSide === 'long' ? 'tag-green' : 'tag-red'}`}
                       >
                         {o.takerSide.toUpperCase()}
                       </span>
                     </td>
-                    <td className="mono">
+                    <td className="mono" data-label="Est. taker collateral">
                       {o.estimatedTakerInputSatoshis === null
                         ? '—'
                         : `${(Number(o.estimatedTakerInputSatoshis) / 1e8).toFixed(5)} BCH`}
                     </td>
-                    <td className="mono">
+                    <td className="mono" data-label="Liq bounds">
                       {o.lowLiquidationPriceMultiplier}x –{' '}
                       {o.highLiquidationPriceMultiplier}x
                     </td>
-                    <td className="mono">
+                    <td className="mono" data-label="Duration">
                       {lasts(o.durationInSeconds)}
                     </td>
-                    <td className="mono">
+                    <td className="mono" data-label="Premium">
                       {o.makerPremiumBps >= 0
                         ? `+${o.makerPremiumBps}`
                         : o.makerPremiumBps}{' '}
                       bps
                     </td>
-                    <td className="mono">
+                    <td className="mono" data-label="Settlement fee">
                       {o.estimatedTotalDevFeeSatoshis === null
                         ? '—'
                         : `${Number(o.estimatedTotalDevFeeSatoshis).toLocaleString()} sats`}

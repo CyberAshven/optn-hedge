@@ -283,6 +283,43 @@ async fn an_error_about_new_options_says_when_nothing_is_certain() {
     assert_eq!(world.chain.ledger().sent.len(), 1);
 }
 
+/// How a contract was funded and closed early is large, and every page loads the
+/// list. A wallet needs it until the contract has ended.
+#[tokio::test]
+async fn the_list_is_short_about_contracts_that_have_ended() {
+    let (world, api) = world(&[]).await;
+    let mut contract = json!(world.new_contract(WEEK).await);
+    contract["fundingSession"] = json!({"status": "broadcast", "inputsDeadlineMs": 1});
+    contract["mutualClose"] = json!({
+        "status": "broadcast", "kind": "refund", "unsignedTransactionHex": "02",
+        "shortPayoutSatoshis": "1", "longPayoutSatoshis": "2", "shortSigned": true, "longSigned": true,
+        "walletConnectRequests": {"short": "{}", "long": "{}"},
+        "proposedBy": "short", "proposedAtMs": 1, "expiresAtMs": 2,
+    });
+    let address = contract["contractAddress"].as_str().unwrap().to_string();
+    for (status, has_ended) in [
+        ("awaiting_funding", false),
+        ("funded", false),
+        ("settlement_ready", false),
+        ("settled", true),
+        ("voided", true),
+    ] {
+        contract["status"] = json!(status);
+        let stored = serde_json::from_value(contract.clone()).unwrap();
+        world.app.store.save_contract(stored).unwrap();
+        let answer = api.get(&format!("/api/v1/contracts/{address}")).await;
+        let mut expected = answer.json()["contract"].clone();
+        for name in ["fundingSession", "mutualClose"] {
+            assert!(expected[name].is_object(), "{status}: {name}");
+            if has_ended {
+                expected.as_object_mut().unwrap().remove(name);
+            }
+        }
+        let all = api.get("/api/v1/contracts").await.json();
+        assert_eq!(all["contracts"], json!([expected]), "{status}");
+    }
+}
+
 /// From the offer to the payout, with the requests a page makes. No answer
 /// may show where the settlement fee goes.
 #[tokio::test]
