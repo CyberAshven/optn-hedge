@@ -16,17 +16,19 @@
     "build:core": "node scripts/build-core.mjs",
     "build:cases": "cargo run --locked --quiet -p optn-core --example offer_cases > apps/web/src/core/offer-cases.json",
     "prebuild": "node scripts/check-no-upstream.mjs",
-    "typecheck": "npm --workspace @optn-hedge/web run typecheck",
+    "typecheck": "npm --workspace @optn-hedge/web run typecheck && tsc -p scripts/chipnet",
     "test": "vitest run",
     "pretest": "node scripts/check-no-upstream.mjs && npm run build:core && npm run build:cases",
     "start": "cargo run --locked --release -p optn-server",
     "start:oracle": "cargo run --locked --release -p optn-server -- oracle",
-    "check:vendor": "node scripts/check-no-upstream.mjs"
+    "check:vendor": "node scripts/check-no-upstream.mjs",
+    "chipnet": "vite-node"
   },
   "devDependencies": {
     "@types/node": "22.20.7",
     "libauth-vm": "npm:@bitauth/libauth@3.1.0-next.8",
     "typescript": "5.9.3",
+    "vite-node": "3.2.4",
     "vitest": "3.2.7"
   }
 }

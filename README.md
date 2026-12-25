@@ -45,6 +45,7 @@ optn-hedge/
 ├── crates/optn-match/        # Matching engine (library + `optn-match` CLI) with JSON test vectors (Rust)
 ├── crates/optn-mm/           # Reference market maker bot (Rust)
 ├── deploy/chipnet-demo/      # Public chipnet deployment
+├── scripts/chipnet/          # Live tests of both contracts on a running chipnet site, with test wallets
 ├── vendor/                   # Vendored AnyHedge v0.12 contracts, SDKs, PriceOracle library, client & specs
 ├── docs/contracts.md         # The two contracts compared: with an oracle, and without one
 ├── docs/onchain-offers.md    # On-chain offer format, rules and API for wallets, bots and matchers
