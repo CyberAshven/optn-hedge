@@ -9,7 +9,8 @@
 # It copies each database before it changes anything, and prints where to.
 #
 # Settings: SECOND_SITE (path of that checkout), WEB_PORT (8088) and BOT_WALLET_FILE (key of its bot),
-# OWN_FULCRUM_IP (a chipnet server of your own, which both sites ask first on port 50001), and those in ../update-lib.sh.
+# OWN_FULCRUM_IP and OWN_NODE_IP (a chipnet server and a chipnet node of your own, which both sites ask first on ports
+# 50001 and 48333), and those in ../update-lib.sh.
 set -euo pipefail
 # shellcheck source=deploy/update-lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../update-lib.sh"
@@ -36,6 +37,7 @@ main() {
   git checkout -q --detach "$commit"
   export WEB_PORT=${WEB_PORT:-8088} BCH_NETWORK=chipnet ELECTRUM_SERVERS=
   export OWN_ELECTRUM_SERVERS=${OWN_FULCRUM_IP:+$OWN_FULCRUM_IP:50001}
+  export OWN_NODES=${OWN_NODE_IP:+$OWN_NODE_IP:48333} PUBLIC_NODES=
   export BOT_WALLET_FILE=${BOT_WALLET_FILE:-$HOME/.optn-hedge-chipnet/keeper.json}
   # The relay is open on this computer only. The public one has the older prices.
   export PRIMARY_ORACLE_RELAY_URL=http://oracle:7080 ORACLE_EXTERNAL_PORT=127.0.0.1:7080 ORACLE_KEEP_PRICES=1500

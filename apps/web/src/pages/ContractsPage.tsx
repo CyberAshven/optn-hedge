@@ -514,11 +514,9 @@ export function ContractsPage({
     try {
       const res = await api.settle(selected.contractAddress);
       onContractUpdated(res.contract);
-      if (res.contract.status === 'settled') {
-        setMsg(`Settlement broadcast: ${res.contract.settlementTxId}`);
-      } else {
-        setError(res.contract.settlementError ?? 'Settlement was not broadcast.');
-      }
+      const { settlementTxId, settlementError } = res.contract;
+      if (settlementTxId && !settlementError) setMsg(`Settlement broadcast: ${settlementTxId}`);
+      else setError(settlementError ?? 'Settlement was not broadcast.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Settlement failed');
     } finally {
@@ -693,6 +691,12 @@ export function ContractsPage({
                   <p style={{ fontSize: '0.84rem' }}>
                     Funded in <TxLink txid={selected.fundingTxId} network={network} />
                   </p>
+                )}
+                {selected.status === 'settlement_ready' && selected.settlementTxId && (
+                  <div className="alert alert-info">
+                    Paid out in <TxLink txid={selected.settlementTxId} network={network} />. No chain server took it, so
+                    nodes of the network got it directly. The contract counts as settled when a chain server shows it.
+                  </div>
                 )}
                 {selected.status === 'settled' && selected.settlementTxId && (
                   <div className="alert alert-success">

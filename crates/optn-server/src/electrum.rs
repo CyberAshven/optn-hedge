@@ -107,15 +107,15 @@ const MAX_SATOSHIS: i64 = 21_000_000 * SATS_PER_BCH as i64;
 
 /// A block after every split of the chain so far, with its height. The first
 /// block does not do: other coins and another test network have the same.
-fn checkpoint(network: Network) -> (u32, &'static str) {
+pub fn checkpoint(network: Network) -> (u32, &'static str) {
     match network {
         Network::Mainnet => (
             932_228,
             "0000000000000000005a48a20e13f038be389952014373478b6a6a90d40e4680",
         ),
         Network::Chipnet => (
-            284_827,
-            "000000007af65a6e8853f858b3f2a8e7edabe41e6264410276705b324267d7d8",
+            390_000,
+            "0000000000bbbc7baf40311bba2f9bb72cff7845681264956ae65dfcd7a34f81",
         ),
     }
 }
@@ -191,6 +191,14 @@ pub struct ChainServers {
     pub answering: usize,
     /// Of the first of these.
     pub height: Option<i64>,
+}
+
+/// Why a transaction did not go out.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NotSent {
+    pub reason: Error,
+    /// Two servers refuse it. One alone could refuse everything.
+    pub is_refused: bool,
 }
 
 /// The whole line that a server answers with.
@@ -527,7 +535,15 @@ impl Electrum {
 
     /// Gives a transaction to three servers at once, and to another one for each of these that
     /// cannot take it. It is sent when one of them has it.
-    pub async fn broadcast(&self, txid: &str, transaction_hex: &str) -> Result<()> {
+    pub async fn broadcast(
+        &self,
+        txid: &str,
+        transaction_hex: &str,
+    ) -> std::result::Result<(), NotSent> {
+        let nobody = || NotSent {
+            reason: self.nobody_answers(),
+            is_refused: false,
+        };
         let sending = async {
             self.compared().await;
             let parameters = json!([transaction_hex]);
@@ -545,11 +561,11 @@ impl Electrum {
                     self.look_again().await;
                 }
             }
-            Err(self.nobody_answers())
+            Err(nobody())
         };
         // Time for a server that says nothing at all and for a look at the others after it.
         let sent = timeout(3 * self.patience, sending).await;
-        sent.unwrap_or_else(|_| Err(self.nobody_answers()))
+        sent.unwrap_or_else(|_| Err(nobody()))
     }
 
     pub async fn transaction(&self, txid: &str) -> Result<Transaction> {
@@ -684,7 +700,11 @@ fn common_height(mut heights: Vec<i64>) -> Option<i64> {
 
 /// Gives a transaction to the first three and says what came of it, or `None` when nobody could
 /// take it. Of several refusals the one of the first server counts.
-async fn give_to(servers: Vec<Arc<Server>>, txid: &str, parameters: &Value) -> Option<Result<()>> {
+async fn give_to(
+    servers: Vec<Arc<Server>>,
+    txid: &str,
+    parameters: &Value,
+) -> Option<std::result::Result<(), NotSent>> {
     let mut servers = servers.into_iter().enumerate();
     let mut sending = JoinSet::new();
     let mut send_to_next = |sending: &mut JoinSet<_>| {
@@ -708,8 +728,9 @@ async fn give_to(servers: Vec<Arc<Server>>, txid: &str, parameters: &Value) -> O
             _ => send_to_next(&mut sending),
         }
     }
-    let first = refusals.into_iter().min_by_key(|(place, _)| *place);
-    first.map(|(_, refusal)| Err(refusal))
+    let is_refused = refusals.len() > 1;
+    let (_, reason) = refusals.into_iter().min_by_key(|(place, _)| *place)?;
+    Some(Err(NotSent { reason, is_refused }))
 }
 
 impl Server {
@@ -1108,14 +1129,14 @@ fn median_header_time(headers_hex: &str, count: usize) -> Result<i64> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::chain::Chain;
     use crate::testing::payment;
     use tokio::net::TcpListener;
 
     /// The header of the checkpoint on chipnet.
-    const CHECKPOINT: &str = "00000020e563f1a6532f50b98a145f5032f8dd969744967bc8bb7a496cfdcf24000000000a1ecc24fe8533ededc1e8d0b4e53588c1818f13dc8ed081edd24f41fd27357c969a4669ffff001d06377029";
+    pub const CHECKPOINT: &str = "00000020ee37932c365869a608a1dffbb0f6e4d3f7a01a6a5700aa079a13000000000000dfb14abe76eb9a293a28f9ce60b0bcc5e78a53c381fb1849d2ae2e56579bac61e4242e6bffff001db81b9213";
     /// The first block of chipnet, which testnet 4 has as well.
     const GENESIS: &str = "0100000000000000000000000000000000000000000000000000000000000000000000003ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4af1a93c5fffff001d01d3cd06";
     const HEADER: &str = "blockchain.block.header";
@@ -1177,7 +1198,7 @@ mod tests {
                             asked.lock().unwrap().push(method.to_string());
                             let reply = replies.lock().unwrap().get(method).cloned();
                             let usual = match (method, request["params"][0].as_u64()) {
-                                (HEADER, Some(284_827)) => json!(CHECKPOINT),
+                                (HEADER, Some(390_000)) => json!(CHECKPOINT),
                                 (HEADER, _) => json!(GENESIS),
                                 _ => json!([port, method]),
                             };
@@ -1270,6 +1291,12 @@ mod tests {
         let addresses = servers.iter().map(|server| server.address.clone());
         let [patience, slow] = [1_000, 700].map(Duration::from_millis);
         Electrum::with_patience(addresses.collect(), Network::Chipnet, patience, slow)
+    }
+
+    /// Sends a transaction, and says why it did not go out.
+    async fn give(electrum: &Electrum) -> Result<()> {
+        let sent = electrum.broadcast("id", "00").await;
+        sent.map_err(|not_sent| not_sent.reason)
     }
 
     async fn until(is_so: impl Fn() -> bool) {
@@ -2061,7 +2088,7 @@ mod tests {
         let gone = Err(Error::new("No chain server answers."));
         assert_eq!(ask(&electrum, "a").await, gone);
         assert_eq!(
-            electrum.broadcast("id", "00").await,
+            give(&electrum).await,
             Err(Error::new("No chain server answers."))
         );
         // A request looks for itself, but not right after the last look.
@@ -2082,7 +2109,7 @@ mod tests {
             // As at the start, with every server well.
             let electrum = electrum(&servers);
             electrum.look().await;
-            electrum.broadcast("id", "00").await
+            give(&electrum).await
         };
         servers.iter().for_each(takes);
         assert_eq!(send().await, Ok(()));
@@ -2122,7 +2149,7 @@ mod tests {
         // This one has to connect first, and by then the other one has answered.
         servers_connection(&electrum, 1).close();
         servers[0].on(SEND, Reply::Result(json!("id")));
-        assert_eq!(electrum.broadcast("id", "00").await, Ok(()));
+        assert_eq!(give(&electrum).await, Ok(()));
         assert_eq!(servers[1].asked(SEND), 0);
         let arrived = timeout(LONG, async {
             while servers[1].asked(SEND) == 0 {
@@ -2142,14 +2169,33 @@ mod tests {
         servers[2].on(SEND, Reply::Result(json!("id")));
         servers[0].on(SEND, Reply::Error(-32603, "my node is away"));
         servers[1].on(SEND, Reply::Error(1, "spent"));
-        assert_eq!(
-            electrum.broadcast("id", "00").await,
-            Err(Error::new("spent"))
-        );
+        assert_eq!(give(&electrum).await, Err(Error::new("spent")));
         assert_eq!(servers[2].asked(SEND), 0);
         servers[1].on(SEND, Reply::Error(-32603, "my node is away"));
-        assert_eq!(electrum.broadcast("id", "00").await, Ok(()));
+        assert_eq!(give(&electrum).await, Ok(()));
         assert_eq!(servers[2].asked(SEND), 1);
+    }
+
+    #[tokio::test]
+    async fn a_transaction_is_refused_when_two_servers_refuse_it() {
+        let servers = start::<2>().await;
+        let electrum = electrum(&servers);
+        electrum.look().await;
+        let not_sent = |reason, is_refused| {
+            let reason = Error::new(reason);
+            Err(NotSent { reason, is_refused })
+        };
+        let away = || Reply::Error(-32603, "my node is away");
+        servers[0].on(SEND, away());
+        servers[1].on(SEND, away());
+        let nobody = not_sent("No chain server answers.", false);
+        assert_eq!(electrum.broadcast("id", "00").await, nobody);
+        servers[1].on(SEND, Reply::Error(1, "spent"));
+        let one = not_sent("spent", false);
+        assert_eq!(electrum.broadcast("id", "00").await, one);
+        servers[0].on(SEND, Reply::Error(1, "gone"));
+        let both = not_sent("gone", true);
+        assert_eq!(electrum.broadcast("id", "00").await, both);
     }
 
     #[tokio::test]
@@ -2161,7 +2207,7 @@ mod tests {
             .iter()
             .for_each(|server| server.on(SEND, Reply::Silence));
         let started = Instant::now();
-        assert!(electrum.broadcast("id", "00").await.is_err());
+        assert!(give(&electrum).await.is_err());
         assert!(
             started.elapsed() < 4 * electrum.patience,
             "{:?}",
@@ -2181,7 +2227,7 @@ mod tests {
             .iter()
             .for_each(|server| server.on(SEND, Reply::Result(json!("id"))));
         for _ in 0..2 {
-            assert_eq!(electrum.broadcast("id", "00").await, Ok(()));
+            assert_eq!(give(&electrum).await, Ok(()));
         }
         assert_eq!(
             servers.each_ref().map(|s| s.asked(SEND)),
@@ -2198,14 +2244,14 @@ mod tests {
         electrum.look().await;
         servers[..3].iter().for_each(|server| server.is_away(true));
         // The last one is behind. Nothing is read from it, but it can pass a transaction on.
-        assert_eq!(electrum.broadcast("id", "00").await, Ok(()));
+        assert_eq!(give(&electrum).await, Ok(()));
         let behind = "No chain server that is up to date answers.";
         assert_eq!(ask(&electrum, "a").await, Err(Error::new(behind)));
         servers[3].is_away(true);
-        assert!(electrum.broadcast("id", "00").await.is_err());
+        assert!(give(&electrum).await.is_err());
         servers[3].is_away(false);
         *electrum.looked.lock().await = None;
-        assert_eq!(electrum.broadcast("id", "00").await, Ok(()));
+        assert_eq!(give(&electrum).await, Ok(()));
     }
 
     fn servers_connection(electrum: &Electrum, server: usize) -> Arc<Connection> {

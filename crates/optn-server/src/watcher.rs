@@ -3,13 +3,14 @@
 //! both payouts, so anybody may send it and no key is involved.
 
 use crate::app::App;
-use crate::chain::{Chain, Utxo};
+use crate::chain::{Chain, Sent, Utxo};
 use optn_core::address::address_to_locking_bytecode;
 use optn_core::anyhedge::{
     build_settlement, evaluate_settlement, scan_for_settlement, ContractCoin, Scan,
 };
 use optn_core::funding::check_funding;
 use optn_core::oracle::{parse_price_message, SignedPrice};
+use optn_core::tx::Transaction;
 use optn_core::types::{
     Contract, ContractSettlement, ContractStatus, SettlementReason, SettlementType,
 };
@@ -123,6 +124,31 @@ pub async fn spender_of(
 async fn settled_by(chain: &Chain, contract: &Contract) -> Result<Option<String>> {
     let locking = address_to_locking_bytecode(&contract.contract_address)?;
     spender_of(chain, &locking, &coin_of(contract)?, usize::MAX).await
+}
+
+/// The payout that follows from the record, and its kind.
+fn payout_of(contract: &Contract) -> Result<(Transaction, SettlementType)> {
+    let Some(evaluation) = &contract.settlement_evaluation else {
+        bail!("Contract has no settlement evaluation.");
+    };
+    let settlement_type = match evaluation.reason {
+        SettlementReason::Liquidation => SettlementType::Liquidation,
+        SettlementReason::Maturation => SettlementType::Maturation,
+        SettlementReason::Pending => bail!("Contract has no ready settlement evaluation."),
+    };
+    Ok((build_settlement(contract, evaluation)?, settlement_type))
+}
+
+/// The kind of the transaction that spent the contract's coin.
+fn kind_of(contract: &Contract, txid: &str) -> SettlementType {
+    let close = contract.mutual_close.as_ref();
+    if close.is_some_and(|close| close.tx_id.as_deref() == Some(txid)) {
+        return SettlementType::Mutual;
+    }
+    match payout_of(contract) {
+        Ok((payout, settlement_type)) if payout.txid() == txid => settlement_type,
+        _ => SettlementType::External,
+    }
 }
 
 fn coin_of(contract: &Contract) -> Result<String> {
@@ -259,7 +285,7 @@ impl App {
         }
         if is_open {
             if let Some(txid) = settled_by(chain, &contract).await? {
-                return self.settled_by_others(contract, txid);
+                return self.settle_with(contract, txid);
             }
         }
         // It was paid out, or it is gone without a trace: as long as no block has the funding,
@@ -277,7 +303,12 @@ impl App {
         let mut contract = self.contract(address)?;
         if let Some(chain) = &self.chain {
             contract = self.look_for_funding(contract, None).await?;
-            contract = self.follow_coin_of(chain, contract).await?;
+            contract = match self.follow_coin_of(chain, contract.clone()).await {
+                // The price that settles it is not on the chain, and the payout needs no chain
+                // server. If the coin is gone, nobody takes the payout.
+                Err(_) if is_open(&contract) => contract,
+                followed => followed?,
+            };
         }
         if !is_open(&contract) {
             return Ok(contract);
@@ -350,14 +381,8 @@ impl App {
         self.pay_out(contract).await
     }
 
-    fn settled_by_others(&self, contract: Contract, txid: String) -> Result<Contract> {
-        let close = contract.mutual_close.as_ref();
-        let mutual = close.is_some_and(|close| close.tx_id.as_ref() == Some(&txid));
-        let settlement_type = if mutual {
-            SettlementType::Mutual
-        } else {
-            SettlementType::External
-        };
+    fn settle_with(&self, contract: Contract, txid: String) -> Result<Contract> {
+        let settlement_type = kind_of(&contract, &txid);
         self.update_contract(settled(contract, txid, settlement_type, self.now_ms()))
     }
 
@@ -365,10 +390,13 @@ impl App {
     /// record and tried again at the next check.
     async fn pay_out(&self, contract: Contract) -> Result<Contract> {
         match self.send_payout(&contract).await {
-            Ok((txid, None)) => self.settled_by_others(contract, txid),
-            Ok((txid, Some(settlement_type))) => {
-                self.update_contract(settled(contract, txid, settlement_type, self.now_ms()))
-            }
+            Ok((txid, Sent::ByServers)) => self.settle_with(contract, txid),
+            // The contract counts as settled when a chain server shows it.
+            Ok((txid, Sent::ByNodes)) => self.update_contract(Contract {
+                settlement_tx_id: Some(txid),
+                settlement_error: None,
+                ..contract
+            }),
             Err(error) => self.update_contract(Contract {
                 settlement_error: Some(error.to_string()),
                 ..contract
@@ -376,23 +404,15 @@ impl App {
         }
     }
 
-    /// The payout's id and kind; no kind when somebody else already spent the coin.
-    async fn send_payout(&self, contract: &Contract) -> Result<(String, Option<SettlementType>)> {
+    /// The id of the payout, or of the transaction in which somebody else already spent the coin.
+    async fn send_payout(&self, contract: &Contract) -> Result<(String, Sent)> {
         let chain = self.chain()?;
-        let Some(evaluation) = &contract.settlement_evaluation else {
-            bail!("Contract has no settlement evaluation.");
-        };
-        let settlement_type = match evaluation.reason {
-            SettlementReason::Liquidation => SettlementType::Liquidation,
-            SettlementReason::Maturation => SettlementType::Maturation,
-            SettlementReason::Pending => bail!("Contract has no ready settlement evaluation."),
-        };
-        if let Some(txid) = settled_by(chain, contract).await? {
-            return Ok((txid, None));
+        if let Ok(Some(txid)) = settled_by(chain, contract).await {
+            return Ok((txid, Sent::ByServers));
         }
-        let payout = build_settlement(contract, evaluation)?;
-        let txid = chain.broadcast(&payout).await?;
-        Ok((txid, Some(settlement_type)))
+        let (payout, _) = payout_of(contract)?;
+        let sent = chain.pay_out(&payout).await?;
+        Ok((payout.txid(), sent))
     }
 
     fn is_watched(&self, contract: &Contract) -> bool {
@@ -425,6 +445,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::nodes::tests::{until, world_with, Manners};
     use crate::testing::{funding_of, payment, script_of, spending, World, DAY, START, WEEK};
 
     const FUNDING_WATCH_MS: i64 = 86_400_000;
@@ -767,14 +788,118 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn without_the_chain_nothing_changes() {
+    async fn without_the_chain_only_the_price_is_looked_for() {
         let world = World::new(&[]);
         let contract = world.funded_contract(WEEK).await;
+        let unpaid = world.new_contract(DAY).await;
         world.next_price(30_000);
         world.chain.ledger().offline = true;
-        let address = &contract.contract_address;
+        let address = &unpaid.contract_address;
         assert!(world.app.check_contract(address).await.is_err());
-        assert_eq!(world.contract(address), contract);
+        assert_eq!(world.contract(address), unpaid);
+        let waiting = check(&world, &contract).await;
+        assert_eq!(waiting.status, ContractStatus::SettlementReady);
+        let error = waiting.settlement_error.as_deref();
+        assert_eq!(error, Some("chain server offline"));
+        world.chain.ledger().offline = false;
+        let settled = check(&world, &contract).await;
+        assert_eq!(settled.status, ContractStatus::Settled);
+        assert_eq!(paid(&world), payouts(&settled));
+    }
+
+    #[tokio::test]
+    async fn a_payout_goes_out_through_nodes_while_no_chain_server_answers() {
+        let (world, net) = world_with(&[Manners::Honest; 4], &[]).await;
+        let contract = world.funded_contract(WEEK).await;
+        world.chain.ledger().offline = true;
+        world.next_price(30_001);
+        let open = check(&world, &contract).await;
+        assert_eq!(open.status, ContractStatus::Funded);
+        assert_eq!(net.visits(), 0);
+
+        world.next_price(30_000);
+        let waiting = check(&world, &contract).await;
+        let payout = world.chain.ledger().sent[0].txid();
+        assert_eq!(waiting.status, ContractStatus::SettlementReady);
+        assert_eq!(waiting.settlement_tx_id, Some(payout.clone()));
+        assert_eq!(waiting.settlement_error, None);
+        // It is enough to give it to them once.
+        until(|| net.visits() == 4).await;
+        assert_eq!(check(&world, &contract).await, waiting);
+        assert_eq!(net.visits(), 4);
+
+        // Settled is what a chain server shows.
+        world.chain.ledger().offline = false;
+        let settled = check(&world, &contract).await;
+        assert_eq!(settled.status, ContractStatus::Settled);
+        assert_eq!(settled.settlement_type, Some(SettlementType::Liquidation));
+        assert_eq!(settled.settlement_tx_id, Some(payout));
+        assert_eq!(paid(&world), payouts(&settled));
+        assert_eq!(world.chain.ledger().sent.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_payout_that_got_lost_on_its_way_is_sent_by_a_chain_server() {
+        let (world, _) = world_with(&[Manners::Honest; 4], &[]).await;
+        let contract = world.funded_contract(WEEK).await;
+        world.price_at(contract.maturity_timestamp, 41_000);
+        world.chain.ledger().offline = true;
+        let waiting = check(&world, &contract).await;
+        let payout = waiting.settlement_tx_id.unwrap();
+        world.chain.forget(&payout);
+        world.chain.ledger().offline = false;
+        let settled = check(&world, &contract).await;
+        assert_eq!(settled.settlement_type, Some(SettlementType::Maturation));
+        assert_eq!(settled.settlement_tx_id, Some(payout));
+        assert_eq!(world.chain.ledger().attempts, 1);
+        assert_eq!(paid(&world), payouts(&settled));
+    }
+
+    /// A chain server answers questions, but the node behind it is away.
+    #[tokio::test]
+    async fn nodes_get_a_payout_that_the_chain_servers_cannot_send() {
+        let settings = [("SETTLEMENT_AUTO_BROADCAST", "false")];
+        let (world, _) = world_with(&[Manners::Honest; 4], &settings).await;
+        let contract = world.funded_contract(WEEK).await;
+        world.next_price(30_000);
+        world.chain.ledger().cannot_send = true;
+        let ready = check(&world, &contract).await;
+        assert_eq!(ready.settlement_tx_id, None);
+        let sent = world.app.settle(&contract.contract_address).await.unwrap();
+        assert_eq!(sent.status, ContractStatus::SettlementReady);
+        let settled = check(&world, &contract).await;
+        assert_eq!(settled.settlement_type, Some(SettlementType::Liquidation));
+        assert_eq!(settled.settlement_tx_id, sent.settlement_tx_id);
+    }
+
+    #[tokio::test]
+    async fn nodes_do_not_get_what_the_chain_servers_refuse() {
+        let (world, net) = world_with(&[Manners::Honest; 4], &[]).await;
+        let contract = world.funded_contract(WEEK).await;
+        world.next_price(30_000);
+        world.chain.ledger().refusal = Some("bad-txns".into());
+        let waiting = check(&world, &contract).await;
+        assert_eq!(waiting.settlement_error.as_deref(), Some("bad-txns"));
+        assert_eq!(net.visits(), 0);
+    }
+
+    #[tokio::test]
+    async fn somebody_else_can_be_faster_while_no_chain_server_answers() {
+        let (world, _) = world_with(&[Manners::Honest; 4], &[]).await;
+        let contract = world.funded_contract(WEEK).await;
+        let funding = contract.funding_tx_id.as_deref().unwrap();
+        let other = world.chain.add(spending(funding, 0));
+        world.next_price(30_000);
+        world.chain.ledger().offline = true;
+        let waiting = check(&world, &contract).await;
+        assert_eq!(waiting.settlement_tx_id, None);
+        let error = waiting.settlement_error.unwrap();
+        assert!(error.contains("nodes refuse it"), "{error}");
+        world.chain.ledger().offline = false;
+        let settled = check(&world, &contract).await;
+        assert_eq!(settled.settlement_type, Some(SettlementType::External));
+        assert_eq!(settled.settlement_tx_id, Some(other));
+        assert_eq!(settled.settlement_error, None);
     }
 
     #[tokio::test]

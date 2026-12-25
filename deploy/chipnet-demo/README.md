@@ -1,6 +1,6 @@
 # Chipnet demo
 
-A public test deployment on BCH chipnet (test coins, no real value): the server, a relay for the oracle prices, the web app and the reference market maker (`crates/optn-mm`), each in a locked-down container (read-only filesystem, no Linux capabilities, non-root where the image allows, memory, CPU and process limits). Their network leads nowhere. Only the container `gate` is also in a normal one: it lets visitors in on `127.0.0.1`, and it lets the server reach the chain, the public oracle relay and two price feeds, which [gate.conf](gate.conf) lists. So even somebody who breaks into the server finds neither the computer it runs on nor the other devices there, except for the port of your own Fulcrum if you name one.
+A public test deployment on BCH chipnet (test coins, no real value): the server, a relay for the oracle prices, the web app and the reference market maker (`crates/optn-mm`), each in a locked-down container (read-only filesystem, no Linux capabilities, non-root where the image allows, memory, CPU and process limits). Their network leads nowhere. Only the container `gate` is also in a normal one: it lets visitors in on `127.0.0.1`, and it lets the server reach the chain, the public oracle relay and two price feeds, which [gate.conf](gate.conf) lists. So even somebody who breaks into the server finds neither the computer it runs on nor the other devices there, except for one port of your own Fulcrum and of your own node if you name them.
 
 1. Create `deploy/chipnet-demo/.env` (never commit it):
 
@@ -9,6 +9,7 @@ A public test deployment on BCH chipnet (test coins, no real value): the server,
    DEMO_DATA_DIR=/abs/path/demo-data   # owned by uid 1000, which the server runs as
    MM_WALLET_FILE=/abs/path/mm-wallet.json   # bot key: bare WIF or JSON with "wif"; mode 600
    OWN_FULCRUM_IP=192.168.1.20         # optional: a chipnet Fulcrum of your own, port 50001; the public ones stand in for it
+   OWN_NODE_IP=192.168.1.20            # optional: a chipnet node of your own, port 48333; it gets payouts that no Fulcrum takes
    ```
 
 2. Send the bot's address (`optn-mm address`) some chipnet coins, in one payment or in many: it splits and merges them itself. With the settings of `compose.yml` it needs about 1.5 tBCH for its quotes and its offers on the chain, 1 tBCH for the options (`MM_OPTION_MAX_SATS`), 0.3 tBCH a day for those of others that have ended (`MM_SETTLE_DAILY_SATS`), and 0.5 tBCH for each visitor who asks for test coins (`MM_TEST_COINS_SATS`, up to 20 tBCH a day). `update.sh` sets more: five lots in each of the sixteen series, in the auction and on the chain, which takes about 20 tBCH. It fetches test dollars itself. An empty `MM_OPTION_DAYS=`, `MM_ONCHAIN_SERIES=` or `MM_DIRECT_HOURS=` in `.env` switches that part off, and the bot takes back what it has on offer there.
@@ -58,7 +59,7 @@ A newer server changes the database when its format has changed, and an older on
 - `update.sh` puts the newer version back.
 - `update.sh 1a2b3c4 ~/optn-hedge-backups/<date>-before-<commit>` starts the older one with the copy from before the change. The site then no longer knows what was opened after that copy, and does not pay it out. The script copies the newer database first, so `update.sh main <that copy>` brings it all back.
 
-The script can keep a second site up to date as well, for example one for the local network. How that is set up is written at its top. That site does not read the `.env` from above, so name a Fulcrum of your own to both of them with `OWN_FULCRUM_IP=192.168.1.20 deploy/chipnet-demo/update.sh`.
+The script can keep a second site up to date as well, for example one for the local network. How that is set up is written at its top. That site does not read the `.env` from above, so name a Fulcrum and a node of your own to both of them with `OWN_FULCRUM_IP=192.168.1.20 OWN_NODE_IP=192.168.1.20 deploy/chipnet-demo/update.sh`.
 
 ## Test it
 

@@ -18,6 +18,7 @@ mod guard;
 mod http;
 mod limits;
 mod market;
+mod nodes;
 mod offers;
 mod options;
 mod oracle;

@@ -195,6 +195,23 @@ async fn check_chain(app: &App, chains: &[(String, Chain)], report: &mut Report)
         let detail = format!("servers report heights {heights:?}");
         report.add("chain agreement", Level::Fail, detail);
     }
+    let Some(nodes) = app.chain.as_ref().and_then(|chain| chain.nodes.as_ref()) else {
+        let detail = "none is listed, so no payout goes out while every Electrum server is away";
+        return report.add("nodes", Level::Warn, detail);
+    };
+    nodes.look().await;
+    let seen = nodes.seen();
+    let height = seen.height.unwrap_or_default();
+    let detail = format!(
+        "{} of {} own ones answer and {} of {} public ones, height {height}",
+        seen.own_answering, seen.own_listed, seen.public_answering, seen.public_asked
+    );
+    report.check(
+        "nodes",
+        seen.is_well() && (agrees(height) || !enough),
+        Level::Warn,
+        detail,
+    );
 }
 
 async fn check_prices(app: &App, report: &mut Report) {
@@ -280,7 +297,8 @@ fn is_inside(dir: &Path, parent: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::delphi::tests::coin;
-    use crate::testing::{payment_of, FakeChain, TempDir, World, DAY, START};
+    use crate::nodes::tests::{world_with, Manners};
+    use crate::testing::{payment_of, FakeChain, TempDir, DAY, START};
     use optn_core::address::p2pkh_address;
     use std::sync::Arc;
 
@@ -294,6 +312,7 @@ mod tests {
         delphi_age: Option<i64>,
         price_age: i64,
         tips: Vec<Option<Tip>>,
+        nodes: [Manners; 2],
     }
 
     impl Deployment {
@@ -320,6 +339,7 @@ mod tests {
                 delphi_age: Some(60),
                 price_age: 120,
                 tips: vec![Some(tip); 2],
+                nodes: [Manners::Honest; 2],
             }
         }
 
@@ -340,7 +360,7 @@ mod tests {
                 .iter()
                 .map(|(name, value)| (*name, value.as_str()))
                 .collect();
-            let world = World::new(&settings);
+            let (world, _) = world_with(&self.nodes, &settings).await;
             world.set_clock((START + self.price_age) * 1_000);
             if let Some(minutes) = self.delphi_age {
                 let said_at = START + self.price_age - minutes * 60;
@@ -386,6 +406,7 @@ mod tests {
             "settlement oracle",
             "chain server-0",
             "chain server-1",
+            "nodes",
             "oracle USD end date",
             "oracle USD price",
             "Chainlink on BNB Chain",
@@ -420,6 +441,8 @@ mod tests {
         old_delphi.delphi_age = Some(61);
         let mut no_delphi = new();
         no_delphi.delphi_age = None;
+        let mut other_nodes = new();
+        other_nodes.nodes = [Manners::Ahead; 2];
         let inside = new();
         let data_dir = inside.dir.path().join("data/backups");
         let inside = inside.set("BACKUP_DIR", data_dir.to_str().unwrap());
@@ -438,6 +461,9 @@ mod tests {
             (old_price, "oracle USD price", Fail),
             (old_delphi, "Chainlink on the Bitcoin Cash chain", Warn),
             (no_delphi, "Chainlink on the Bitcoin Cash chain", Warn),
+            (new().set("PUBLIC_NODES", "none"), "nodes", Warn),
+            (new().set("OWN_NODES", "127.0.0.1:1"), "nodes", Warn),
+            (other_nodes, "nodes", Warn),
             (new().set("BACKUP_DIR", "off"), "backups", Fail),
             (inside, "backups", Warn),
             (no_database, "database", Fail),

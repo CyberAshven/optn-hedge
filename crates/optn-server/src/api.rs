@@ -277,6 +277,7 @@ fn on_offer(app: &App) -> Value {
 
 async fn health(State(app): Server) -> Reply {
     let has_chain = app.chain.is_some();
+    let nodes = app.chain.as_ref().and_then(|chain| chain.nodes.as_ref());
     ok(json!({
         "ok": true,
         "service": "optn-hedge",
@@ -290,6 +291,7 @@ async fn health(State(app): Server) -> Reply {
         "network": app.config.network.as_str(),
         "chainVerification": has_chain,
         "chainServers": app.chain.as_ref().map(|chain| chain.servers()),
+        "nodes": nodes.map(|nodes| nodes.seen()),
         "batchAuction": has_chain,
         "onchainOffers": app.has_onchain_offers(),
         "options": app.has_options(),
