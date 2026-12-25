@@ -682,6 +682,7 @@ fn bot_config() -> BotConfig {
         shelf: None,
         board: None,
         desk: None,
+        early_close_bps: None,
         spare_coins: 0,
         gifts: None,
         network: Network::Chipnet,

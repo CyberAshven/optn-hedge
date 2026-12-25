@@ -1,4 +1,5 @@
 import type { Agreement, DirectTerms } from '../core/core';
+import { kept } from '../network';
 import type { ContractSide, MatchedContract } from '../types';
 
 /**
@@ -37,14 +38,14 @@ const OFFERS_KEY = 'optn_hedge_direct_offers_v1';
 
 function load<T>(key: string): Record<string, T> {
   try {
-    return JSON.parse(localStorage.getItem(key) ?? '{}') as Record<string, T>;
+    return JSON.parse(localStorage.getItem(kept(key)) ?? '{}') as Record<string, T>;
   } catch {
     return {};
   }
 }
 
 const save = <T>(key: string, id: string, record: T): void =>
-  localStorage.setItem(key, JSON.stringify({ ...load<T>(key), [id]: record }));
+  localStorage.setItem(kept(key), JSON.stringify({ ...load<T>(key), [id]: record }));
 
 export const loadRecords = (): OwnRecords => ({ orders: load(ORDERS_KEY), offers: load(OFFERS_KEY) });
 

@@ -143,10 +143,38 @@ a:hover {
   white-space: nowrap;
 }
 
+/* Which network this is has to be seen at a glance: test coins in yellow, real ones in green. */
+.network-menu {
+  width: auto;
+  padding: 6px 8px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #ffd166;
+  border-color: rgba(255, 209, 102, 0.45);
+}
+
+.network-menu.mainnet {
+  color: var(--emerald);
+  border-color: rgba(38, 222, 129, 0.45);
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.other-network {
+  max-width: 620px;
+  margin: 40px auto;
+}
+
 /* On a phone the tabs take several rows, which must not cover the page while it scrolls. */
 @media (max-width: 700px) {
   .navbar {
     position: static;
+  }
+
+  .nav-right {
+    flex-wrap: wrap;
   }
 }
 
@@ -792,6 +820,112 @@ line.now {
   flex-wrap: wrap;
   gap: 10px;
   margin: 0 0 18px;
+}
+
+/* Docs: two contracts to compare, a few warnings, and the rest folded away */
+.docs {
+  display: grid;
+  gap: 18px;
+}
+
+.docs h2,
+.docs h3,
+.docs p {
+  margin: 0;
+}
+
+.docs-top,
+.docs-links,
+.docs-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.docs-top,
+.docs-head {
+  justify-content: space-between;
+}
+
+.docs-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 18px;
+}
+
+.facts {
+  margin: 14px 0;
+}
+
+.facts > div {
+  display: grid;
+  grid-template-columns: minmax(110px, 150px) 1fr;
+  gap: 12px;
+  padding: 9px 0;
+  border-top: 1px solid var(--border);
+}
+
+.facts dt {
+  color: var(--text-muted);
+  font-size: 0.88rem;
+}
+
+.facts dd {
+  margin: 0;
+}
+
+.risk {
+  display: flex;
+  gap: 12px;
+}
+
+.risk svg {
+  flex: none;
+  margin-top: 2px;
+  color: #ffd166;
+}
+
+.risk p {
+  margin-top: 4px;
+  font-size: 0.88rem;
+}
+
+.fold {
+  padding: 0;
+}
+
+.fold summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 20px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.fold summary::-webkit-details-marker {
+  display: none;
+}
+
+.fold summary::after {
+  content: '+';
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: 1.3rem;
+  line-height: 1;
+}
+
+.fold[open] summary::after {
+  content: '−';
+}
+
+.fold-body {
+  padding: 0 20px 16px;
+}
+
+.fold .facts {
+  margin: 0;
 }
 
 /* What a tester can do, step by step */

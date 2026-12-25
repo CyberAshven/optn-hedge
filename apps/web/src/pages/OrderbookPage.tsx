@@ -3,6 +3,9 @@ import type { EnrichedP2POffer, MatchedContract } from '../types';
 import { api, type OracleWithTick } from '../api';
 import { takeOffer, type Trader } from '../wallet/directActions';
 
+const lasts = (seconds: number): string =>
+  seconds < 2 * 86_400 ? `${+(seconds / 3_600).toFixed(1)} hours` : `${+(seconds / 86_400).toFixed(1)} days`;
+
 interface OrderbookPageProps {
   oracles: OracleWithTick[];
   offers: EnrichedP2POffer[];
@@ -87,10 +90,10 @@ export function OrderbookPage({
         }}
       >
         <div>
-          <h2 style={{ margin: 0 }}>Live P2P Orderbook</h2>
+          <h2 style={{ margin: 0 }}>Orderbook: offers with free terms</h2>
           <p style={{ color: 'var(--text-muted)', margin: '4px 0 0' }}>
-            Every match compiles an AnyHedge v0.12 P2SH32 smart contract directly
-            between Maker &amp; Taker.
+            Whoever made an offer chose all of its terms. Take one, and the two of you fund a contract with each other.
+            Offers with fixed terms are in the <a href="#auction">auction</a> and <a href="#offers">on the chain</a>.
           </p>
         </div>
 
@@ -131,8 +134,8 @@ export function OrderbookPage({
       <div className="card">
         {visibleOffers.length === 0 ? (
           <p style={{ color: 'var(--text-muted)', margin: 0 }}>
-            No open P2P offers match the current filter. Create one from the
-            Trade tab!
+            {offers.length > 0 ? 'No offer fits this selection.' : 'There are no offers right now.'} You can make one on
+            the <a href="#trade">Trade</a> page.
           </p>
         ) : (
           <div className="table-wrap">
@@ -176,7 +179,7 @@ export function OrderbookPage({
                       {o.highLiquidationPriceMultiplier}x
                     </td>
                     <td className="mono">
-                      {(o.durationInSeconds / 86_400).toFixed(2)}d
+                      {lasts(o.durationInSeconds)}
                     </td>
                     <td className="mono">
                       {o.makerPremiumBps >= 0

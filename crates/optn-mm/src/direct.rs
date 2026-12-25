@@ -10,6 +10,7 @@ use crate::{read, Bot};
 use optn_core::checks::{check_prepared_funding, AgreedContract, OwnCoins};
 use optn_core::direct::{cancel_offer_digest, check_direct_contract, DirectTerms};
 use optn_core::offer::Coin;
+use optn_core::oracle::Oracle;
 use optn_core::types::{other_side, Contract, ContractStatus, Mode, SessionStatus, Side};
 use serde::Deserialize;
 use serde_json::json;
@@ -24,6 +25,9 @@ const MAX_WAITING: usize = 5;
 /// How long the bot leaves an offer alone that it could not take.
 const REST_SECONDS: i64 = 600;
 const LONGEST_SECONDS: i64 = 90 * 86_400;
+/// The bot puts up no more than so many times what the other side does. Otherwise
+/// somebody could lock all of its coins with hardly any of their own.
+const MOST_TIMES_THEIRS: i128 = 5;
 /// Coins for one contract at most. The server takes no more.
 const MAX_COINS: usize = 20;
 const UNIT: &str = "USD";
@@ -71,6 +75,14 @@ impl Desk {
         terms.unit_code == UNIT
             && -terms.maker_premium_bps >= self.premium_bps
             && terms.duration_in_seconds <= LONGEST_SECONDS
+    }
+
+    /// What the bot pays at most when it takes such an offer. `None` when that is too much.
+    fn cost_of(&self, terms: &DirectTerms, oracle: &Oracle, price: i64) -> Option<i128> {
+        let theirs = terms.cost_limit(terms.maker_side, oracle, price);
+        let own = terms.cost_limit(other_side(terms.maker_side), oracle, price);
+        let is_fair = own <= MOST_TIMES_THEIRS * theirs;
+        (is_fair && own <= self.most_satoshis.into()).then_some(own)
     }
 }
 
@@ -226,9 +238,8 @@ impl Bot {
         let waiting = contracts.iter().filter_map(|c| direct_side(c, &me));
         let places = MAX_WAITING.saturating_sub(waiting.count());
         let affordable = |offer: &DirectOffer| {
-            let side = other_side(offer.terms.maker_side);
-            let most = offer.terms.cost_limit(side, oracle, price);
-            most <= desk.most_satoshis.into() && choose_coins(free, most).is_some()
+            let most = desk.cost_of(&offer.terms, oracle, price);
+            most.is_some_and(|most| choose_coins(free, most).is_some())
         };
         let chosen: Vec<_> = offers.into_iter().filter(affordable).take(places).collect();
         for offer in chosen {
@@ -369,6 +380,32 @@ mod tests {
         ));
         assert!(!with(&|terms| terms.unit_code = "EUR".into()));
         assert!(!desk(25).takes(&own[0]) && desk(0).takes(&desk(0).offers()[0]));
+    }
+
+    #[test]
+    fn it_puts_up_no_more_than_a_few_times_what_the_other_side_does() {
+        let oracles = optn_core::oracle::public_oracles();
+        let oracle = oracles.iter().find(|oracle| oracle.unit_code == UNIT);
+        let oracle = oracle.unwrap();
+        // Somebody who expects a rise puts up less, the nearer the price at which they are out.
+        let rise = |low_liquidation_price_multiplier| DirectTerms {
+            maker_side: Side::Long,
+            mode: Mode::Long,
+            low_liquidation_price_multiplier,
+            ..desk(0).offers()[0].clone()
+        };
+        let cost = |low: f64, most_satoshis: i64| {
+            let desk = Desk {
+                most_satoshis,
+                ..desk(0)
+            };
+            desk.cost_of(&rise(low), oracle, 40_000)
+        };
+        const MOST: i64 = 1_000_000_000;
+        let own = cost(0.8, MOST).unwrap();
+        assert!(cost(0.9, MOST).is_none());
+        assert_eq!(cost(0.8, own as i64), Some(own));
+        assert_eq!(cost(0.8, own as i64 - 1), None);
     }
 
     #[test]

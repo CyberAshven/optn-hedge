@@ -2,11 +2,13 @@
 //! those who take it up, and what it gives to newcomers.
 
 use super::*;
+use crate::close::MutualCloseRequest;
 use crate::orderbook::OfferFilter;
 use crate::testing::{taken_by, DAY};
 use optn_core::draft::Draft;
+use optn_core::mutual_close::plan_mutual_close;
 use optn_core::offer_series::OnchainOffer;
-use optn_core::types::{other_side, Contract};
+use optn_core::types::{other_side, Contract, MutualCloseKind};
 use optn_mm::coins::Gifts;
 use optn_mm::direct::Desk;
 use optn_mm::onchain::Board;
@@ -14,6 +16,7 @@ use optn_mm::onchain::Board;
 type Work = fn(&mut Bot, i64) -> Result<Vec<String>, String>;
 
 const FUND: Work = |bot, now_ms| bot.handle_funding(now_ms / 1_000);
+const CLOSE: Work = |bot, now_ms| bot.close_early(now_ms / 1_000);
 const DEAL: Work = |bot, now_ms| bot.trade_directly(now_ms);
 const POST: Work = |bot, now_ms| bot.post_offers(now_ms / 1_000);
 const QUOTE: Work = |bot, now_ms| bot.refresh_quotes(now_ms);
@@ -404,4 +407,52 @@ async fn coins_behind_an_order_or_a_contract_are_marked() {
     let session = world.commit_coin(address, Side::Long, COIN).await.unwrap();
     let named = session.funding_session.unwrap().long.unwrap().inputs[0].outpoint();
     assert_eq!(in_use(&world.long).await.get(&named), Some(&true));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_contract_ends_early_when_that_is_fair() {
+    let config = BotConfig {
+        early_close_bps: Some(50),
+        ..with_desk(desk())
+    };
+    let trading = Trading::new(config, &[COIN / 2; 2]).await;
+    let world = &trading.world;
+    trading.does(DEAL).await;
+    let offers = trading.free_terms_for(Side::Short);
+    let taker = taken_by(&world.short);
+    let contract = world.app.take_p2p_offer(&offers[0], taker).await.unwrap();
+    trading.fund(&contract, Side::Short).await;
+    let address = &contract.contract_address;
+    let contract = world.contract(address);
+    trading.is_done(CLOSE).await;
+
+    let propose = async |price: i64| {
+        let kind = MutualCloseKind::EarlyMaturation;
+        let plan = plan_mutual_close(&contract, kind, Some(price)).unwrap();
+        let request = MutualCloseRequest {
+            side: Side::Short,
+            kind: Some(kind),
+            settlement_price: Some(price),
+            signature_hex: Some(hex::encode(plan.sign(&world.short.key).unwrap())),
+            signed_transaction_hex: None,
+        };
+        world.app.submit_close(address, request).await.unwrap();
+        plan.payouts
+    };
+    // The bot is on the side that gains when BCH rises, and this would take some of that away.
+    let offered = propose(39_000).await.long;
+    let refused = trading.does(CLOSE).await;
+    let reason = format!("did not close {address} early: it pays {offered} sats, and ");
+    assert!(refused[0].starts_with(&reason), "{refused:?}");
+    // It says so once and leaves the proposal alone for a minute.
+    trading.is_done(CLOSE).await;
+    world.advance(1_000);
+    let agreed = propose(40_000).await;
+    trading.change(|config| config.early_close_bps = None);
+    trading.is_done(CLOSE).await;
+    trading.change(|config| config.early_close_bps = Some(0));
+    let done = format!("closed {address} early for {} sats", agreed.long);
+    assert_eq!(trading.does(CLOSE).await, [done]);
+    assert_eq!(world.contract(address).status, ContractStatus::Settled);
+    trading.is_done(CLOSE).await;
 }

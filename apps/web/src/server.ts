@@ -1,7 +1,13 @@
 /// <reference types="vite/client" />
+import type { Network } from './core/core';
+import { WANTED } from './network';
 
-/** Where the server is, if not on the host of the page. `VITE_SERVER_URL` names it when the page is built. */
-export const SERVER = import.meta.env.VITE_SERVER_URL ?? '';
+/** The server for the chosen network, out of the usual one and the one for mainnet. Empty is the host of the page. */
+export const serverFor = (wanted: Network | null, usual = '', ofMainnet = ''): string =>
+  (wanted === 'mainnet' && ofMainnet) || usual;
+
+/** Both can be named when the page is built. The one for mainnet does not have to run yet. */
+export const SERVER = serverFor(WANTED, import.meta.env.VITE_SERVER_URL, import.meta.env.VITE_MAINNET_SERVER_URL);
 
 /** The address of a file that comes with the page, which does not have to be at the top of its host. */
 export const fileOfPage = (name: string): string => `${import.meta.env.BASE_URL}${name}`;

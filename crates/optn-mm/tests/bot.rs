@@ -39,6 +39,7 @@ fn a_quote_stays_only_while_the_settings_ask_for_it() {
         shelf: None,
         board: None,
         desk: None,
+        early_close_bps: None,
         spare_coins: 0,
         gifts: None,
         network: Network::Chipnet,

@@ -12,6 +12,7 @@ import { DocsPage } from './DocsPage';
 import { LandingPage } from './LandingPage';
 import { OnchainOffersPage } from './OnchainOffersPage';
 import { OrderbookPage } from './OrderbookPage';
+import { OtherNetworkPage } from './OtherNetworkPage';
 import { TradePage } from './TradePage';
 
 /** Draws the pages for somebody who has not paired a wallet. A page that throws here is blank for every visitor. */
@@ -69,6 +70,15 @@ const contractIn = (status: MatchedContract['status']): MatchedContract =>
     createdAt: 1,
     status,
   }) as unknown as MatchedContract;
+
+it('a network without a server shows nothing but the way to the other one', () => {
+  const place = { pathname: '/optn-hedge/', hash: '#auction' };
+  const page = (wanted: 'chipnet' | 'mainnet') =>
+    renderToStaticMarkup(createElement(OtherNetworkPage, { wanted, place }));
+  expect(page('mainnet')).toContain('Mainnet is not open yet');
+  expect(page('mainnet')).toContain('href="/optn-hedge/?network=chipnet#auction"');
+  expect(page('chipnet')).toContain('href="/optn-hedge/?network=mainnet#auction"');
+});
 
 describe('without a wallet', () => {
   afterEach(() => vi.unstubAllGlobals());

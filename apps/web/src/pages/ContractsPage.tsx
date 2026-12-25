@@ -218,7 +218,10 @@ function MutualClose({
           {new Date(open.expiresAtMs).toLocaleTimeString()}.
         </div>
         {signedByMe ? (
-          <div className="alert alert-info">You signed. Waiting for the other side.</div>
+          <div className="alert alert-info">
+            You signed. Waiting for the other side.
+            {network === 'chipnet' && ' Our bot answers within seconds, unless the price has moved against it.'}
+          </div>
         ) : (
           <button
             type="button"

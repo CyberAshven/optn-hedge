@@ -31,6 +31,7 @@
 //! - `MM_DIRECT_BCH`       what the bot puts up in each of its offers with free terms, in BCH (default 0.1)
 //! - `MM_DIRECT_PREMIUM_BPS` what the other side pays the bot for a contract with free terms, in bps of what the maker puts up (default `MM_HALF_SPREAD_BPS`)
 //! - `MM_DIRECT_MAX_SATS`  most satoshis for one contract with free terms (default 100000000)
+//! - `MM_EARLY_CLOSE_BPS`  end a contract early when the other side proposes that and the bot loses no more than this, in bps of what it is worth, or `none` (default none)
 //! - `MM_SPARE_COINS`      coins of the size of a quote to have ready: the bot splits large coins and merges small ones for it, 0 = never (default 3)
 //! - `MM_TEST_COINS_SATS`  test coins for each address that asks the server for some, not on mainnet, 0 = none (default 0)
 //! - `MM_TEST_COINS_DAILY_SATS` most test coins to give away in 24 hours, in sats (default 2000000000)
@@ -90,7 +91,8 @@ fn desk(half_spread_bps: i32) -> Result<Option<Desk>, String> {
         return Ok(None);
     }
     // The server refuses what is outside of this.
-    if !(-500..=500).contains(&desk.premium_bps) || !(desk.collateral_bch > 0.0005) {
+    let is_enough = desk.collateral_bch > 0.0005;
+    if !is_enough || !(-500..=500).contains(&desk.premium_bps) {
         return Err(
             "MM_DIRECT_PREMIUM_BPS is at most 500, and MM_DIRECT_BCH more than 0.0005".into(),
         );
@@ -177,6 +179,7 @@ fn print_log(lines: Result<Vec<String>, String>) {
 /// What others are waiting for right now.
 fn check_in(bot: &mut Bot) {
     print_log(bot.handle_funding(now_ms() / 1_000));
+    print_log(bot.close_early(now_ms() / 1_000));
     print_log(bot.give_test_coins(now_ms() / 1_000));
 }
 
@@ -219,6 +222,10 @@ fn run() -> Result<(), String> {
         shelf: shelf(network)?,
         board: board(lots)?,
         desk: desk(half_spread_bps)?,
+        early_close_bps: match env_or("MM_EARLY_CLOSE_BPS", "none").as_str() {
+            "none" => None,
+            _ => Some(env_num("MM_EARLY_CLOSE_BPS", 0u32)?),
+        },
         spare_coins: env_num("MM_SPARE_COINS", 3)?,
         gifts: gifts(network)?,
         network,

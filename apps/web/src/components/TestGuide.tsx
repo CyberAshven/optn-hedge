@@ -70,7 +70,8 @@ export function TestGuide({
           }
         >
           Hold 10 USD of BCH at its dollar value for a day. The form is filled in: sign the order and wait for the next
-          price, a minute at most. Then the page asks you to fund the contract. It pays out by itself a day later.
+          price, a minute at most. Then the page asks you to fund the contract. It pays out by itself a day later, or
+          earlier if you propose that on the Contracts page: the bot agrees to the price of now.
         </Step>
         <Step
           title="Take an offer from the order book"

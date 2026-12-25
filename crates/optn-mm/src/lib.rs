@@ -5,9 +5,10 @@
 //! own coins. When an order is matched it commits that coin to the contract's
 //! funding and signs its inputs, so its fills fund without a human. It also
 //! takes on-chain offers that are at least as good as its own quotes and puts up
-//! some itself (see [`onchain`]), deals on free terms (see [`direct`]), pays out
-//! options that have ended (see [`keeper`]) and keeps new ones on offer (see
-//! [`writer`]). On the test network it gives coins to newcomers (see [`coins`]).
+//! some itself (see [`onchain`]), deals on free terms (see [`direct`]), agrees to
+//! end a contract early (see [`closing`]), pays out options that have ended (see
+//! [`keeper`]) and keeps new ones on offer (see [`writer`]). On the test network it
+//! gives coins to newcomers (see [`coins`]).
 //! It holds no one else's funds: it is just another trader with a key.
 //!
 //! The server only prepares transactions. The bot signs one when the checks of
@@ -19,6 +20,7 @@
 //! short at `mid - h` and the long at `mid + h` therefore earns `h` from any
 //! taker who crosses either quote.
 
+pub mod closing;
 pub mod coins;
 pub mod direct;
 pub mod http;
@@ -194,6 +196,8 @@ pub struct Config {
     pub board: Option<onchain::Board>,
     /// The offers with free terms to make and to take.
     pub desk: Option<direct::Desk>,
+    /// What the bot gives away at most to end a contract early, as a part of what it is worth. `None` ends none.
+    pub early_close_bps: Option<u32>,
     /// Coins of the size of a quote to have besides those in use. 0 leaves all coins as they are.
     pub spare_coins: usize,
     /// Test coins to give away.
@@ -224,8 +228,7 @@ pub struct Bot {
     given: Vec<(i64, i64)>,
 }
 
-/// Options that the bot could not settle or take back, and until when it leaves
-/// them alone.
+/// What the bot could not do, or did not want to, and until when it leaves that alone.
 #[derive(Default)]
 struct Resting(HashMap<String, i64>);
 

@@ -107,7 +107,9 @@ The signing digests are `order_signing_digest` and `cancel_signing_digest` in `c
 - a base64 signed message of the digest's hex (`bch_signMessage`);
 - `proof:<tx hex>` for wallets that only sign transactions (WizardConnect): a transaction spending the order's coins (the first on the trader key) to an `OP_RETURN` of `OPTN-HEDGE-PROOF` + digest, change back to the trader key, locktime 2100-01-01 and non-final sequences, so it can never be mined. See `crates/optn-core/src/proof.rs`; the server checks the signature of every input and requires `SIGHASH_ALL`. A proof may spend coins on several keys of one wallet.
 
-Supporting endpoints: `GET /api/v1/series/:id/required-funds` and `POST /api/v1/chain/utxos` (unspent plain-BCH coins for up to 60 addresses; with `"tokens": true` also coins that carry fungible tokens).
+Supporting endpoints: `GET /api/v1/series/:id/required-funds`, `POST /api/v1/chain/utxos` (unspent plain-BCH coins for up to 60 addresses; with `"tokens": true` also coins that carry fungible tokens; `inUse` marks those that an open order or a contract waits for) and `POST /api/v1/chain/transactions` (sends a signed transaction, `{ "signedTransactionHex" }`).
+
+On chipnet a bot can give test coins to newcomers. The server only keeps the queue: `POST /api/v1/test-coins` with `{ "address" }` asks for some, once a day for each address, and the same request says later what came of it. `GET /api/v1/test-coins` lists who is waiting, and `POST /api/v1/test-coins/pay` sends the transaction that pays them.
 
 ### Open order book: build your own frontend, bot or checker
 
@@ -188,7 +190,7 @@ MM_SERIES=USD-HEDGE-1D,USD-HEDGE-7D,USD-HEDGE-30D,USD-HEDGE-90D   # contracts wi
 MM_OPTION_DAYS=1,7,30                                             # options without one, on chipnet only so far
 ```
 
-What it asks and pays, and what limits that, is described in [crates/optn-mm](crates/optn-mm/README.md).
+`MM_ONCHAIN_SERIES` and `MM_DIRECT_HOURS` fill the other two order books, and `MM_TEST_COINS_SATS` gives test coins to newcomers on chipnet. What the bot asks and pays, and what limits that, is described in [crates/optn-mm](crates/optn-mm/README.md).
 
 ### 4. Public HTTPS
 
@@ -212,7 +214,7 @@ For a first mainnet run set `MAX_ORDER_LOTS` (1 lot is 10 USD) and raise it afte
 
 ### Abuse limits
 
-Each client IP gets a token bucket per class of request: reads 600/min, writes 60/min, and 30/min for the endpoints that query the chain or run simulations (`/api/v1/chain/utxos`, `/api/v1/simulate`, and posting to `/api/v1/onchain-offers` or `/api/v1/options`). Over the limit the API answers `429` with `Retry-After`. WebSocket connections are capped at 20 per IP and 1,000 in total. All limits are set in `.env` (`RATE_LIMIT_*`, `WS_MAX_PER_IP`, `WS_MAX_TOTAL`; `0` turns one off), and `RATE_LIMIT_EXEMPT_IPS` lifts them for trusted bots such as a market maker running next to the server. The client IP comes from `X-Forwarded-For` only through proxies matched by `TRUST_PROXY` (default: loopback and private networks, which covers the bundled nginx and Caddy).
+Each client IP gets a token bucket per class of request: reads 600/min, writes 60/min, and 30/min for the endpoints that query the chain or run simulations (`/api/v1/chain/*`, `/api/v1/simulate`, and posting to `/api/v1/onchain-offers` or `/api/v1/options`). Over the limit the API answers `429` with `Retry-After`. WebSocket connections are capped at 20 per IP and 1,000 in total. All limits are set in `.env` (`RATE_LIMIT_*`, `WS_MAX_PER_IP`, `WS_MAX_TOTAL`; `0` turns one off), and `RATE_LIMIT_EXEMPT_IPS` lifts them for trusted bots such as a market maker running next to the server. The client IP comes from `X-Forwarded-For` only through proxies matched by `TRUST_PROXY` (default: loopback and private networks, which covers the bundled nginx and Caddy).
 
 ### Data and backups
 

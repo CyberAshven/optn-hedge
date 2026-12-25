@@ -133,6 +133,17 @@ services:
       MM_OPTION_VOLATILITY: "${MM_OPTION_VOLATILITY:-}"
       MM_OPTION_MARGIN_BPS: "${MM_OPTION_MARGIN_BPS:-}"
       MM_OPTION_MAX_SATS: "${MM_OPTION_MAX_SATS:-}"
+      # Offers on the chain and with free terms, and test coins for newcomers. There are none without these.
+      MM_ONCHAIN_SERIES: "${MM_ONCHAIN_SERIES:-}"
+      MM_ONCHAIN_LOTS: "${MM_ONCHAIN_LOTS:-}"
+      MM_DIRECT_HOURS: "${MM_DIRECT_HOURS:-}"
+      MM_DIRECT_BCH: "${MM_DIRECT_BCH:-}"
+      MM_DIRECT_PREMIUM_BPS: "${MM_DIRECT_PREMIUM_BPS:-}"
+      MM_DIRECT_MAX_SATS: "${MM_DIRECT_MAX_SATS:-}"
+      MM_EARLY_CLOSE_BPS: "${MM_EARLY_CLOSE_BPS:-}"
+      MM_SPARE_COINS: "${MM_SPARE_COINS:-}"
+      MM_TEST_COINS_SATS: "${MM_TEST_COINS_SATS:-}"
+      MM_TEST_COINS_DAILY_SATS: "${MM_TEST_COINS_DAILY_SATS:-}"
     secrets:
       - bot_wallet
 

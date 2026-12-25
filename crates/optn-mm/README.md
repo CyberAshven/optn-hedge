@@ -1,6 +1,6 @@
 # optn-mm
 
-Reference market maker for OPTN Hedge. It keeps one short and one long order open in each configured series, priced `mid ± half_spread` basis points, each backed by one of its own coins. When an order is matched it commits that coin to the contract's funding and signs its inputs, so its fills fund without a person. It also takes on-chain offers whose premium is at least as good as its own quote, and pays out options that have ended, so that a holder has nothing to do. If you name some days, it keeps options of its own on offer as well. It is an ordinary trader with its own key: it never holds anyone else's funds.
+Reference market maker for OPTN Hedge. It keeps one short and one long order open in each configured series, priced `mid ± half_spread` basis points, each backed by one of its own coins. When an order is matched it commits that coin to the contract's funding and signs its inputs, so its fills fund without a person. It also takes on-chain offers whose premium is at least as good as its own quote, and pays out options that have ended, so that a holder has nothing to do. If you ask for it, it keeps options, offers on the chain and offers with free terms in the order books as well, agrees to end a contract early, and gives test coins to newcomers. It is an ordinary trader with its own key: it never holds anyone else's funds.
 
 ```bash
 cargo build --release --locked -p optn-mm
@@ -29,12 +29,30 @@ optn-mm run        # loop
 | `MM_OPTION_VOLATILITY` | `70` | How far BCH moves in a year, in percent. The more it moves, the more an option is worth |
 | `MM_OPTION_MARGIN_BPS` | `100` | What the bot asks above that worth, as a part of the BCH: 50 at least, and 2,000 sats for each option at least |
 | `MM_OPTION_MAX_SATS` | `100000000` | Most BCH that its rights to sell are about, and the same again for its rights to buy. At most 1,000 options of each kind |
+| `MM_ONCHAIN_SERIES` | none | Series in which the bot keeps an on-chain offer on each side. With none, it takes back those it has |
+| `MM_ONCHAIN_LOTS` | `MM_LOTS` | Lots of each of these offers |
+| `MM_DIRECT_HOURS` | none | Contracts with free terms: for how many hours they run, for example `2,24,168`. For each number the bot offers one to those who protect a balance and one to those who expect a rise. It then takes the offers of others too |
+| `MM_DIRECT_BCH` | `0.1` | What the bot puts up in each of its offers with free terms, in BCH |
+| `MM_DIRECT_PREMIUM_BPS` | `MM_HALF_SPREAD_BPS` | What the other side pays the bot for such a contract, as a part of what the maker puts up. It takes offers that give it as much |
+| `MM_DIRECT_MAX_SATS` | `100000000` | Most sats that the bot puts into one contract with free terms |
+| `MM_EARLY_CLOSE_BPS` | `none` | Ends a contract early when the other side proposes that and the bot gets what the contract is worth to it now, less this much; `none` ends none |
+| `MM_SPARE_COINS` | `3` | Coins of the size of a quote to have ready besides those in use; `0` leaves all coins as they are |
+| `MM_TEST_COINS_SATS` | `0` | Test coins for each address that asks the server for some, in sats. Not on mainnet |
+| `MM_TEST_COINS_DAILY_SATS` | `2000000000` | Most test coins to give away in 24 hours, in sats |
 | `MM_POLL_SECONDS` | `5` | Funding check interval (must be well under the server's signing window) |
 | `MM_REQUOTE_SECONDS` | `30` | How often quotes and options are looked at |
 
-Coins: each open quote reserves one coin that covers the order (`/api/v1/series/:id/required-funds`), so fund the bot with several coins rather than one large one. A partly filled order is cancelled and re-quoted with a fresh coin. Add the bot's IP to `RATE_LIMIT_EXEMPT_IPS` on the server.
+Coins: each open quote reserves one coin that covers the order (`/api/v1/series/:id/required-funds`), and so does each offer on the chain. The bot splits large coins and merges small ones, so that it has one for each of them that is missing and `MM_SPARE_COINS` more. A partly filled order is cancelled and re-quoted with a fresh coin. Add the bot's IP to `RATE_LIMIT_EXEMPT_IPS` on the server.
 
-On-chain offers: the server prepares the transaction, and the bot builds the same transaction itself (`optn-core`, `src/checks.rs`). It signs only when the two are identical, the offer really has the terms of its series (oracle key, lot size, liquidation prices, duration), the start price was signed in the last 5 minutes and is within 1% of the current one, and the cost is within `MM_MAX_FEE_BPS`. The covenant itself refuses a price the oracle did not sign.
+Its own offers on the chain stand for up to twelve hours and can be filled at prices up to 5% away from the one they were made at. The bot takes one back and makes a new one when it ends within two hours, when more than half of it is filled, or when the price has moved by more than 3%. If you switch the bot off, the server sends each offer home at its end.
+
+Free terms: neither making nor taking such an offer costs anything or needs a signature. So the bot names its coins only after the other side has named theirs, has at most five such contracts waiting, and puts up at most five times what the other side does. It keeps an offer in the book only while it has the coins for it. The contract comes from the server, and the bot rebuilds it from the terms before it signs.
+
+Ending early: the bot compares what the proposal pays it with what the contract would pay it at the last signed price. That price is up to a minute old, and whoever proposes knows the newest one, so with real money leave this off or accept that the bot loses a little each time.
+
+Test coins: the server keeps a queue of addresses, and the bot pays all of them in one transaction, each with four coins, because each order needs a coin of its own. When the coins for a day are gone it stops asking, and the page tells people that there are none.
+
+Taking on-chain offers: the server prepares the transaction, and the bot builds the same transaction itself (`optn-core`, `src/checks.rs`). It signs only when the two are identical, the offer really has the terms of its series (oracle key, lot size, liquidation prices, duration), the start price was signed in the last 5 minutes and is within 1% of the current one, and the cost is within `MM_MAX_FEE_BPS`. The covenant itself refuses a price the oracle did not sign.
 
 Ended options: when an option is over, anybody may do the swap for its holder and keep what is above the holder's share. That share starts at everything and falls to nothing within twelve hours ([`contracts/option.cash`](../../contracts/option.cash)). The bot settles as soon as it can afford the share, and pays the holder the whole gain at the current price, less its margin (`MM_SETTLE_MARGIN_BPS` of the strike) and its costs (2,000 sats, or more if it has to pay with many small coins). An option that is worth nothing at the end is left alone. Those worth most come first, five in a round, and one that fails is tried again after ten minutes. Anybody can run a second bot like it, and the faster and cheaper of the two settles.
 

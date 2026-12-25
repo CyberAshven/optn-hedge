@@ -21,12 +21,14 @@ import { MarketPage } from './pages/MarketPage';
 import { OnchainOffersPage } from './pages/OnchainOffersPage';
 import { OptionsPage } from './pages/OptionsPage';
 import { OrderbookPage } from './pages/OrderbookPage';
+import { OtherNetworkPage } from './pages/OtherNetworkPage';
 import { TradePage } from './pages/TradePage';
+import { WANTED, kept } from './network';
 import { SERVER, fileOfPage, followServer } from './server';
 import { readLink, type PageTab } from './tabs';
 
-const STORAGE_IDENTITY_KEY = 'optn_hedge_identity_v1';
-const STORAGE_CANCEL_TOKENS_KEY = 'optn_hedge_cancel_tokens_v1';
+const STORAGE_IDENTITY_KEY = kept('optn_hedge_identity_v1');
+const STORAGE_CANCEL_TOKENS_KEY = kept('optn_hedge_cancel_tokens_v1');
 
 /** Opens a page by changing the address, so that a link, a reload and the back button all lead to it. */
 const openTab = (tab: PageTab) => {
@@ -52,7 +54,10 @@ export function App() {
     string | null
   >(null);
   const [serverAway, setServerAway] = useState(false);
-  const [network, setNetwork] = useState<Network>('mainnet');
+  const [serverNetwork, setServerNetwork] = useState<Network | null>(null);
+  const network = serverNetwork ?? WANTED ?? 'mainnet';
+  // Nobody has started a server for mainnet, or this one is for the other network.
+  const isClosed = serverNetwork ? WANTED !== null && WANTED !== serverNetwork : WANTED === 'mainnet' && serverAway;
   const [hasOptions, setHasOptions] = useState(false);
   // Only a server that has options can show their page.
   const activeTab = linkedTab === 'options' && !hasOptions ? 'home' : linkedTab;
@@ -186,7 +191,9 @@ export function App() {
     const stop = followServer(api.health, {
       here: (health) => {
         setServerAway(false);
-        setNetwork(health.network);
+        setServerNetwork(health.network);
+        // Nothing from the other network gets onto the page.
+        if (WANTED && WANTED !== health.network) return;
         setHasOptions(health.options === true);
         void refreshAll();
         // One WizardConnect wallet per page load, and none before the server has named its network.
@@ -238,6 +245,8 @@ export function App() {
   return (
     <div>
       <Navbar
+        network={WANTED ?? serverNetwork}
+        isClosed={isClosed}
         activeTab={activeTab}
         hasOptions={hasOptions}
         onNavigate={openTab}
@@ -248,7 +257,8 @@ export function App() {
       />
 
       <main className="container main">
-        {serverAway && (
+        {isClosed && <OtherNetworkPage wanted={WANTED ?? 'mainnet'} place={window.location} />}
+        {serverAway && !isClosed && (
           <div className="alert alert-error" role="status">
             The server of this site does not answer right now. Contracts on the chain stay as they are. This page keeps
             trying.
@@ -262,7 +272,7 @@ export function App() {
           </div>
         )}
         {activeTab !== 'contracts' && <WaitingContract contracts={contracts ?? []} onOpenContract={openContract} />}
-        <ErrorBoundary key={activeTab}>
+        {!isClosed && <ErrorBoundary key={activeTab}>
           {activeTab === 'home' && (
             <LandingPage
               oracles={oracles}
@@ -346,7 +356,7 @@ export function App() {
           {activeTab === 'docs' && (
             <DocsPage oracles={oracles} oracleStatus={oracleStatus} />
           )}
-        </ErrorBoundary>
+        </ErrorBoundary>}
       </main>
 
       <footer className="footer">

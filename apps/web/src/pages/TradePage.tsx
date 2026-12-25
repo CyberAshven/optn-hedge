@@ -46,7 +46,7 @@ export function TradePage({
   const [chosenOracle, setOraclePublicKey] = useState<string | null>(null);
   const oraclePublicKey = chosenOracle ?? oracles.find(({ unitCode }) => unitCode === 'USD')?.publicKey;
   const [mode, setMode] = useState<ContractMode>('hedge');
-  const [collateralBch, setCollateralBch] = useState('1');
+  const [collateralBch, setCollateralBch] = useState('0.1');
   const [protectionPct, setProtectionPct] = useState(25);
   const [leverage, setLeverage] = useState(3);
   const [durationSeconds, setDurationSeconds] = useState(604_800);

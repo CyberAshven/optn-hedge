@@ -108,7 +108,7 @@ The list of dollar tokens is part of the code of the page and the server ([crate
 | POST | `/api/v1/options` | List offers: `{ "transactionHex" }` to broadcast, or `{ "txid" }` of a transaction that is already on the network. Listed offers that the same transaction takes back are over with it. An error with status 502 means that nobody knows whether the network has the transaction: send the same one again, not a new one |
 | POST | `/api/v1/options/submit` | Broadcast a signed transaction that buys, uses, settles or takes back listed options: `{ "signedTransactionHex" }`. Returns all of them |
 | GET | `/api/v1/chain/tip` | `height` and `medianTimePast`, the clock that the contract goes by. The time of a settlement has to be earlier than that |
-| POST | `/api/v1/chain/utxos` | Coins of `{ "addresses", "tokens": true }`, with those that carry fungible tokens |
+| POST | `/api/v1/chain/utxos` | Coins of `{ "addresses", "tokens": true }`, with those that carry fungible tokens. `inUse` marks those that an open order or a contract waits for |
 | POST | `/api/v1/test-dollars` | Broadcast a claim of test dollars, on chipnet only: `{ "signedTransactionHex" }` |
 
 A list has at most 2,000 options. When there are more, those stay that one of the `publicKeys` has bought or signed as the writer, the newest first, and after them the largest, with room for both kinds. So filling the book never hides an option from whoever bought it or wrote it, and pushing out an offer takes a thousand others that each lock more. An offer that nobody bought leaves the list for good a week after its end.
