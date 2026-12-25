@@ -20,3 +20,13 @@ A public test deployment on BCH chipnet (test coins, no real value): the server,
    ```
 
 Testers need a chipnet wallet that supports WizardConnect (Paytaca or Selene in chipnet mode) and some chipnet coins.
+
+## Update it
+
+`deploy/chipnet-demo/update.sh before-my-change` pulls `main`, builds it and starts it. The images that ran before stay under the tag you name, and `~/optn-hedge-backups/before-my-change/` gets a copy of the database. The site is away for a few seconds. To go back, give the old images the tag `latest` again (`docker tag optn-chipnet-demo-server:before-my-change optn-chipnet-demo-server`, the same for `oracle`, `web` and `mm`), put the copy of the database into `DEMO_DATA_DIR`, and run `docker compose -f deploy/chipnet-demo/compose.yml up -d`.
+
+The script can keep a second site up to date as well, for example one for the local network. How that is set up is written at its top.
+
+## Test it
+
+[scripts/chipnet](../../scripts/chipnet/README.md) has scripts that trade both contracts on a running site with test wallets, and one that checks a payout on the chain.
