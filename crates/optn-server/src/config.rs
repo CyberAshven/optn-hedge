@@ -13,7 +13,7 @@ pub const DEFAULT_RELAY_URL: &str = "https://oracles.generalprotocols.com";
 /// Public nodes of BNB Chain, each of another operator.
 const DEFAULT_CHAINLINK_RPC_URLS: &str = "https://bsc-dataseed.binance.org,\
     https://bsc-rpc.publicnode.com,https://1rpc.io/bnb,https://bsc.nodereal.io,\
-    https://bsc.blockrazor.xyz";
+    https://public-bsc.nownodes.io";
 /// Public servers, each of another operator.
 const DEFAULT_ELECTRUM_MAINNET: &str = "fulcrum.greyh.at:50002,bch.imaginary.cash:50002,\
     bch.loping.net:50002,blackie.c3-soft.com:50002,electron.jochen-hoenicke.de:51002,\
@@ -319,6 +319,42 @@ mod tests {
         assert!(config.settlement_auto_broadcast);
         assert!(config.web_dist_dir.is_none());
         assert!(config.fees.recipients.is_empty());
+    }
+
+    /// The sites run in closed networks. What their gate does not name cannot be reached, and nothing
+    /// but an error in the health route would say so.
+    #[test]
+    fn the_gates_let_every_default_server_through() {
+        let of_site = |network, gate: &str, compose: &str| {
+            let config = config(&[("BCH_NETWORK", network)]).unwrap();
+            let servers = config.electrum_servers.unwrap().into_iter();
+            let mut wanted: Vec<_> = servers.map(|server| (server.host, server.port)).collect();
+            let relay = config.fallback_relay_url.unwrap();
+            for url in config.chainlink_rpc_urls.iter().chain([&relay]) {
+                wanted.push((crate::http::host(url).to_string(), 443));
+            }
+            for (host, port) in wanted {
+                let is_named = |line: &str| {
+                    let mut words = line.split_whitespace();
+                    words.next() == Some(&format!("{host}:{port}"))
+                        && words.next() == Some(&format!("{host}:{port};"))
+                };
+                assert!(gate.lines().any(is_named), "{network} gate: {host}:{port}");
+                let alias = format!("- {host}");
+                let is_there = compose.lines().any(|line| line.trim() == alias);
+                assert!(is_there, "{network} aliases: {host}");
+            }
+        };
+        of_site(
+            "mainnet",
+            include_str!("../../../deploy/mainnet/gate.conf"),
+            include_str!("../../../deploy/mainnet/compose.yml"),
+        );
+        of_site(
+            "chipnet",
+            include_str!("../../../deploy/chipnet-demo/gate.conf"),
+            include_str!("../../../deploy/chipnet-demo/compose.yml"),
+        );
     }
 
     #[test]
