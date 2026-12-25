@@ -38,13 +38,14 @@ export async function contractAt(address: string): Promise<MatchedContract> {
 
 /** Somebody with a test wallet, who does what the page does when its buttons are pressed. */
 export class Trader {
+  readonly wallet: Wallet;
   readonly page: WizardConnectWallet;
   readonly address: string;
 
   constructor(readonly name: string) {
-    const wallet = Wallet.load(name);
-    this.page = connected(wallet);
-    this.address = wallet.address('receive', 0);
+    this.wallet = Wallet.load(name);
+    this.page = connected(this.wallet);
+    this.address = this.wallet.address('receive', 0);
   }
 
   /** The price to pay for being served at once: that of the best offer on the other side. */

@@ -10,8 +10,15 @@ const { fetch } = globalThis;
 globalThis.fetch = async (url, init) => {
   const address = new URL(String(url), SITE);
   if (address.protocol === 'file:') return new Response(fs.readFileSync(address));
-  for (;;) {
-    const answer = await fetch(address, init);
+  const canWait = (init?.method ?? 'GET') === 'GET';
+  for (let tries = 1; ; tries += 1) {
+    const answer = await fetch(address, init).catch((error: Error) => error);
+    // The server is away for a moment when it is updated. A question can wait for that.
+    if (canWait && tries < 40 && (answer instanceof Error || [502, 503, 504].includes(answer.status))) {
+      await sleep(3_000);
+      continue;
+    }
+    if (answer instanceof Error) throw answer;
     if (answer.status !== 429) return answer;
     // The server limits how much one address asks in a minute, and all of these wallets have the same one.
     const { retryAfterSeconds = 10 } = (await answer.json().catch(() => ({}))) as { retryAfterSeconds?: number };

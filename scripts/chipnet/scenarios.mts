@@ -19,7 +19,7 @@ import {
 import { cancelOrder } from '../../apps/web/src/wallet/orderActions';
 import { walletCoins } from '../../apps/web/src/wallet/sign';
 import { OUT, localTime, log, sleep } from './lib/common.mts';
-import { payFromPot } from './lib/pot.mts';
+import { backToPot, payFromPot } from './lib/pot.mts';
 import { Trader, contractAt, until } from './lib/trader.mts';
 
 interface Scenario {
@@ -434,6 +434,7 @@ const SCENARIOS: Scenario[] = [
       });
       const again = (await api.askForTestCoins(newcomer.address)).gift;
       if (again.txid !== gift.txid) throw new Error('It got coins twice.');
+      await backToPot([newcomer.wallet]);
       return `It got ${Number(gift.satoshis) / 1e8} BCH in ${coins.length} coins, and nothing more the second time`;
     },
   },
@@ -472,7 +473,12 @@ function note(result: Result): void {
   fs.writeFileSync(file, JSON.stringify(results, null, 2));
 }
 
-const casts = chosen.map(({ name, coins }) => coins.map((_, index) => new Trader(`${name}-${index + 1}`)));
+/** Two runs at the same time need different wallets. */
+const prefix = process.env.RUN ? `${process.env.RUN}-` : '';
+const casts = chosen.map(({ name, coins }) => coins.map((_, index) => new Trader(`${prefix}${name}-${index + 1}`)));
+const wallets = casts.flat().map(({ wallet }) => wallet);
+// Each of them starts with the coins of its scenario and no others.
+await backToPot(wallets);
 await payFromPot(
   chosen.flatMap(({ coins }, scenario) =>
     coins.flatMap((amounts, index) => amounts.map((bch) => ({ to: casts[scenario][index].address, bch }))),
@@ -496,5 +502,6 @@ await Promise.all(
     );
   }),
 );
+await backToPot(wallets);
 log(`Results: ${file}`);
 process.exit();
