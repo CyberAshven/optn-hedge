@@ -924,6 +924,31 @@ line.now {
   content: '−';
 }
 
+.live-tests {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.live-tests li {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+}
+
+.live-tests p {
+  margin: 4px 0 0;
+  font-size: 0.88rem;
+}
+
+.live-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
 .fold-body {
   padding: 0 20px 16px;
 }

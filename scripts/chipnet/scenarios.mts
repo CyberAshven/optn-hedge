@@ -77,24 +77,21 @@ async function takeWhenPriced(taker: Trader, offer: OnchainOffer, lots: number) 
   }
 }
 
-/** Several people go for the same thing, and all but one are too late. They try again. Says what the page told them. */
-async function atOnce<T>(attempts: Array<() => Promise<T>>): Promise<{ done: T[]; told: string }> {
-  const told = new Set<string>();
-  const done = await Promise.all(
+/** Several people go for the same thing, and all but one are too late. They try again. */
+const atOnce = <T,>(attempts: Array<() => Promise<T>>): Promise<T[]> =>
+  Promise.all(
     attempts.map(async (attempt) => {
       for (let tries = 1; ; tries += 1) {
         try {
           return await attempt();
         } catch (error) {
-          told.add((error as Error).message);
+          log('Too late:', (error as Error).message);
           if (tries === 8) throw error;
           await sleep(2_000 + Math.random() * 4_000);
         }
       }
     }),
   );
-  return { done, told: [...told].join(' | ') };
-}
 
 /** All of the auction are on the same side of a series, so that they trade with the bot and not with each other. */
 const SCENARIOS: Scenario[] = [
@@ -166,11 +163,11 @@ const SCENARIOS: Scenario[] = [
     run: async ([trader]) => {
       const price = await Trader.bestPrice('USD-HEDGE-30D', 'short');
       const order = await trader.order('USD-HEDGE-30D', 'short', 1, price - 400);
-      const again = await refusal(trader.order('USD-HEDGE-30D', 'short', 1, price - 400));
+      log('Refused:', await refusal(trader.order('USD-HEDGE-30D', 'short', 1, price - 400)));
       const { status } = await cancelOrder(trader.page, trader.records().orders[order.id]);
       if (status !== 'cancelled') throw new Error(`The order is ${status}.`);
-      const [coin] = await walletCoins(trader.page);
-      return `While it was open, a second order with the same coin was refused ("${again}"). Afterwards the coin of ${Number(coin.satoshis) / 1e8} BCH was free again`;
+      if ((await walletCoins(trader.page)).length !== 1) throw new Error('Its coin is not free.');
+      return 'A second order with the same coin was refused while it was open. Afterwards the coin was free again';
     },
   },
   {
@@ -220,16 +217,16 @@ const SCENARIOS: Scenario[] = [
       const { offers } = await api.getOnchainOffers();
       const offer = offers.find(({ seriesId, terms }) => /HEDGE-30D/.test(seriesId) && terms.side === 'long' && terms.lots >= 3);
       if (!offer) throw new Error('The bot has no such offer.');
-      const { done, told } = await atOnce(
+      const taken = await atOnce(
         traders.map((trader) => async () => takeWhenPriced(trader, await offerNow(offer.id), 1)),
       );
-      const contracts = done.map(({ contractAddress }) => contractAddress);
+      const contracts = taken.map(({ contractAddress }) => contractAddress);
       for (const address of contracts) {
         keep(await until('the contract', 60, async () => (await contractAt(address)).fundingTxId));
       }
       const ended = await Promise.all(traders.map((trader, index) => trader.endEarly(contracts[index])));
       keep(...ended.map(({ settlementTxId }) => settlementTxId));
-      return `3 contracts, all paid out. Whoever was too late was told: ${told || 'nothing, as nobody was'}`;
+      return 'Each got a contract, and all three were paid out';
     },
   },
   {
@@ -407,7 +404,7 @@ const SCENARIOS: Scenario[] = [
     coins: [[0.05], [0.05]],
     run: async (traders, keep) => {
       const token = await dollars();
-      const { done, told } = await atOnce(
+      const bought = await atOnce(
         traders.map((trader) => async () => {
           const { options } = await api.getOptions();
           const [plan] = plansFor(options, { kind: 'call', satoshis: 1_000_000n }, Date.now() / 1000 + 8 * 86_400, token);
@@ -415,9 +412,9 @@ const SCENARIOS: Scenario[] = [
           return (await buyOptions(trader.page, plan.offers, buyPrompt(plan, token)))[0];
         }),
       );
-      keep(...done.map(({ boughtTxid }) => boughtTxid));
-      if (done[0].id === done[1].id) throw new Error('Both got the same one.');
-      return `Each got one of their own. Whoever was too late was told: ${told || 'nothing, as nobody was'}`;
+      keep(...bought.map(({ boughtTxid }) => boughtTxid));
+      if (bought[0].id === bought[1].id) throw new Error('Both got the same one.');
+      return 'Each got one of their own';
     },
   },
   {
@@ -442,18 +439,20 @@ const SCENARIOS: Scenario[] = [
   },
   {
     name: 'refusals',
-    what: 'Refused in plain words: too little money, no lots, too many lots, an unknown series, a mainnet address',
+    what: 'Mistakes: too little money, no lots, too many lots, an unknown series, a mainnet address',
     coins: [[0.02]],
     run: async ([trader]) => {
       const price = await Trader.bestPrice('USD-HEDGE-1D', 'short');
-      const said = [
+      for (const said of [
         await refusal(trader.order('USD-HEDGE-1D', 'short', 1, price)),
         await refusal(trader.order('USD-HEDGE-1D', 'short', 0, price)),
         await refusal(trader.order('USD-HEDGE-1D', 'short', 10_000_000, price)),
         await refusal(trader.order('USD-HEDGE-2D', 'short', 1, price)),
         await refusal(api.askForTestCoins('bitcoincash:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq')),
-      ];
-      return said.join(' | ');
+      ]) {
+        log('Refused:', said);
+      }
+      return 'All five were refused, each with its reason';
     },
   },
 ];

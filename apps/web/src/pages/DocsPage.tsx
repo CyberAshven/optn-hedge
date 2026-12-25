@@ -2,6 +2,7 @@ import { AlertTriangle, FileText, Github, Scale, ShieldAlert } from 'lucide-reac
 import type { ReactNode } from 'react';
 import type { OracleRelayStatusDto } from '../types';
 import type { OracleWithTick } from '../api';
+import { LIVE_TESTS, LiveTests } from '../components/LiveTests';
 import { fileOfPage } from '../server';
 
 interface DocsPageProps {
@@ -163,6 +164,10 @@ export function DocsPage({ oracles, oracleStatus }: DocsPageProps) {
             ['The price moves', 'An on-chain offer can be filled at any signed price in its range, so keep range and time short.'],
           ]}
         />
+      </Fold>
+
+      <Fold name="Tested live" hint={`${LIVE_TESTS.length} kinds of trades on chipnet, with their transactions`}>
+        <LiveTests />
       </Fold>
 
       <Fold name="Price oracles" hint={oracleStatus ? `${oracles.length}, read from ${relay}` : `${oracles.length}`}>
