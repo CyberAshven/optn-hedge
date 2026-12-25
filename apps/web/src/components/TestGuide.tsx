@@ -4,7 +4,7 @@ import { linkTo } from '../tabs';
 /** The smallest hedge for the shortest time, at a premium for which our bot takes the other side. */
 const FIRST_HEDGE = linkTo('auction', { tenor: '1D', side: 'short', lots: '1', premium: '30' });
 const FAUCET = 'https://tbch.googol.cash/';
-const PROBLEMS = 'https://github.com/CyberAshven/optn-hedge/issues/new';
+export const PROBLEMS = 'https://github.com/CyberAshven/optn-hedge/issues/new';
 
 function Step({ title, action, children }: { title: string; action: ReactNode; children: ReactNode }) {
   return (

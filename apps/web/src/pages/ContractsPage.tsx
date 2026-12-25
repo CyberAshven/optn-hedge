@@ -3,7 +3,9 @@ import QRCode from 'qrcode';
 import { api } from '../api';
 import { FeeBreakdown } from '../components/FeeBreakdown';
 import type { UserIdentity } from '../components/Navbar';
+import { TxLink } from '../components/TxLink';
 import { sortContracts } from '../contracts';
+import type { Network } from '../core/core';
 import { useCore } from '../core/useCore';
 import type { MatchedContract } from '../types';
 import {
@@ -19,7 +21,9 @@ import {
 import type { WalletStatus, WizardConnectWallet } from '../wallet/wizardConnect';
 
 interface ContractsPageProps {
-  contracts: MatchedContract[];
+  network: Network;
+  /** `null` until the server has sent them. */
+  contracts: MatchedContract[] | null;
   selectedAddress: string | null;
   onSelectAddress: (address: string) => void;
   onContractUpdated: (contract: MatchedContract) => void;
@@ -69,7 +73,7 @@ function WalletFunding({
   } else if (contract.status !== 'awaiting_funding' || session?.status === 'broadcast') {
     step = (
       <div className="alert alert-success">
-        Funded in transaction <span className="mono">{contract.fundingTxId ?? session?.fundingTxId}</span>.
+        The contract is funded. It pays out by itself at the end, so there is nothing more to do.
       </div>
     );
   } else if (!connected) {
@@ -134,12 +138,14 @@ function WalletFunding({
 const satsToBch = (sats: string): string => `${(Number(sats) / 1e8).toFixed(8)} BCH`;
 
 function MutualClose({
+  network,
   contract,
   wallet,
   walletStatus,
   onOpenWallet,
   onContractUpdated,
 }: {
+  network: Network;
   contract: MatchedContract;
   wallet: WizardConnectWallet | null;
   walletStatus: WalletStatus;
@@ -186,7 +192,7 @@ function MutualClose({
   if (close?.status === 'broadcast') {
     body = (
       <div className="alert alert-success">
-        Closed early in transaction <span className="mono">{close.txId}</span>.
+        Closed early{close.txId && <> in transaction <TxLink txid={close.txId} network={network} /></>}.
       </div>
     );
   } else if (!connected) {
@@ -301,7 +307,8 @@ function ContractList({ title, contracts, selected, onSelect }: {
 }
 
 export function ContractsPage({
-  contracts,
+  network,
+  contracts: loaded,
   selectedAddress,
   onSelectAddress,
   onContractUpdated,
@@ -310,17 +317,22 @@ export function ContractsPage({
   walletStatus,
   onOpenWallet,
 }: ContractsPageProps) {
+  const contracts = loaded ?? [];
   const records = loadOrderRecords();
   const isMine = (contract: MatchedContract) =>
     [contract.shortMutualRedeemPublicKey, contract.longMutualRedeemPublicKey].includes(identity?.publicKey ?? '') ||
     myOrder(contract, records) !== undefined ||
-    (wallet !== null && walletSideForContract(wallet, contract) !== null);
+    // A wallet that is not paired has no keys to compare.
+    (wallet?.connected === true && walletSideForContract(wallet, contract) !== null);
   const { mine, others } = sortContracts(contracts, isMine);
   const selected =
     contracts.find((c) => c.contractAddress === selectedAddress) ??
     mine[0] ??
     others[0] ??
     null;
+
+  const isUnfunded = selected?.status === 'awaiting_funding';
+  const isLive = selected?.status === 'funded' || selected?.status === 'settlement_ready';
 
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [txIdInput, setTxIdInput] = useState('');
@@ -350,7 +362,7 @@ export function ContractsPage({
     try {
       const res = await api.registerFunding(selected.contractAddress, { fundingTxId: txIdInput.trim() });
       onContractUpdated(res.contract);
-      setMsg('Funding confirmed on-chain. The settlement watcher is now tracking this contract.');
+      setMsg('The contract is funded. The server watches it from now on.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Funding registration failed');
     } finally {
@@ -375,9 +387,9 @@ export function ContractsPage({
           `Ready to settle (${ev.reason}): short ${ev.shortPayoutSatoshis} sats, long ${ev.longPayoutSatoshis} sats.`,
         );
       } else if (c.status === 'awaiting_funding') {
-        setMsg('Funding transaction not found on-chain yet.');
+        setMsg('The funding transaction is not on the chain yet.');
       } else {
-        setMsg('No settlement price yet: the contract is still open.');
+        setMsg('Not yet. The contract has not ended, and the price has not reached a limit.');
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Settlement check failed');
@@ -413,8 +425,9 @@ export function ContractsPage({
       {contracts.length === 0 ? (
         <div className="card">
           <p style={{ color: 'var(--text-muted)', margin: 0 }}>
-            No contracts have been matched yet. Post or take an offer from the
-            Orderbook to compile a live AnyHedge v0.12 P2SH32 address.
+            {loaded === null
+              ? 'Loading.'
+              : 'There are no contracts yet. Take an offer in the auction or in one of the order books to make the first.'}
           </p>
         </div>
       ) : (
@@ -529,6 +542,7 @@ export function ContractsPage({
               />
 
               <MutualClose
+                network={network}
                 contract={selected}
                 wallet={wallet}
                 walletStatus={walletStatus}
@@ -537,68 +551,55 @@ export function ContractsPage({
               />
 
               <div className="card-subtle" style={{ marginTop: 16 }}>
-                <h4 style={{ margin: '0 0 8px' }}>
-                  Collaborative Funding &amp; Watcher Registration
-                </h4>
-                <p
-                  style={{
-                    color: 'var(--text-muted)',
-                    fontSize: '0.84rem',
-                    marginTop: 0,
-                  }}
-                >
-                  Once both peers fund{' '}
-                  <span className="mono">{selected.contractAddress}</span>,
-                  the watcher finds the funding transaction on-chain, checks
-                  the exact amounts, and settles the contract automatically at
-                  liquidation or maturity.
+                <h4 style={{ margin: '0 0 8px' }}>On the chain</h4>
+                <p className="muted" style={{ fontSize: '0.84rem', marginTop: 0 }}>
+                  The server finds the funding transaction, checks its amounts, and pays the contract out by itself: at
+                  the end, or as soon as the price reaches a limit.
                 </p>
 
-                <div className="field" style={{ marginTop: 0 }}>
-                  <label htmlFor="funding-txid">Funding TXID (optional)</label>
-                  <input
-                    id="funding-txid"
-                    className="input mono"
-                    value={txIdInput}
-                    onChange={(e) => setTxIdInput(e.target.value)}
-                    placeholder="Leave empty to search the contract address"
-                  />
-                </div>
+                {isUnfunded && (
+                  <div className="field" style={{ marginTop: 0 }}>
+                    <label htmlFor="funding-txid">Funding transaction, if the server does not find it</label>
+                    <input
+                      id="funding-txid"
+                      className="input mono"
+                      value={txIdInput}
+                      onChange={(e) => setTxIdInput(e.target.value)}
+                      placeholder="Leave empty to search the contract address"
+                    />
+                  </div>
+                )}
 
-                {selected.fundingIssue && selected.status === 'awaiting_funding' && (
+                {selected.fundingIssue && isUnfunded && (
                   <div className="alert alert-error">{selected.fundingIssue}</div>
                 )}
                 {selected.settlementError && selected.status !== 'settled' && (
                   <div className="alert alert-error">{selected.settlementError}</div>
                 )}
+                {selected.fundingTxId && (
+                  <p style={{ fontSize: '0.84rem' }}>
+                    Funded in <TxLink txid={selected.fundingTxId} network={network} />
+                  </p>
+                )}
                 {selected.status === 'settled' && selected.settlementTxId && (
                   <div className="alert alert-success">
-                    Settled ({selected.settlementType}):{' '}
-                    <span className="mono" style={{ wordBreak: 'break-all' }}>
-                      {selected.settlementTxId}
-                    </span>
+                    Settled ({selected.settlementType}): <TxLink txid={selected.settlementTxId} network={network} />
                   </div>
                 )}
                 {error && <div className="alert alert-error">{error}</div>}
-                {msg && <div className="alert alert-success">{msg}</div>}
+                {msg && <div className="alert alert-info">{msg}</div>}
 
                 <div style={{ display: 'flex', gap: 10, marginTop: 12, flexWrap: 'wrap' }}>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    disabled={busy}
-                    onClick={handleRegisterFunding}
-                  >
-                    Verify Funding
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    disabled={busy}
-                    onClick={handleCheckSettlement}
-                  >
-                    Check Settlement
-                  </button>
+                  {isUnfunded && (
+                    <button type="button" className="btn btn-sm" disabled={busy} onClick={handleRegisterFunding}>
+                      Look for the funding
+                    </button>
+                  )}
+                  {isLive && (
+                    <button type="button" className="btn btn-sm" disabled={busy} onClick={handleCheckSettlement}>
+                      Can it pay out now?
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn btn-sm"

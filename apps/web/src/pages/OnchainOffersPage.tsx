@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, type OracleWithTick } from '../api';
-import type { OfferForm } from '../core/core';
+import type { Network, OfferForm } from '../core/core';
 import { useCore } from '../core/useCore';
+import { TxLink } from '../components/TxLink';
 import { hedgePriceText, readHedgeWish } from '../market';
 import { LOT_CURRENCY_UNITS, PRODUCTS, TENORS, formatBch, formatPremium } from '../products';
 import type { ContractSide, OnchainOffer, PriceGuardStatusDto } from '../types';
@@ -13,6 +14,7 @@ interface OnchainOffersPageProps {
   /** What a link wants filled in. */
   wish: URLSearchParams;
   oracles: OracleWithTick[];
+  network: Network;
   wallet: WizardConnectWallet | null;
   walletStatus: WalletStatus;
   onOpenWallet: () => void;
@@ -58,7 +60,14 @@ function GuardLine({ guard }: { guard: PriceGuardStatusDto | null }) {
   );
 }
 
-export function OnchainOffersPage({ wish, oracles, wallet, walletStatus, onOpenWallet }: OnchainOffersPageProps) {
+export function OnchainOffersPage({
+  wish,
+  oracles,
+  network,
+  wallet,
+  walletStatus,
+  onOpenWallet,
+}: OnchainOffersPageProps) {
   const wished = readHedgeWish(wish);
   const [offers, setOffers] = useState<OnchainOffer[]>([]);
   const [closed, setClosed] = useState<OnchainOffer[]>([]);
@@ -161,7 +170,7 @@ export function OnchainOffersPage({ wish, oracles, wallet, walletStatus, onOpenW
   const isOwn = ({ terms }: OnchainOffer) => keys.includes(terms.ownerPubkey);
   const mine = [...offers, ...closed].filter(isOwn).sort((a, b) => b.createdAtMs - a.createdAtMs);
 
-  if (unavailable) {
+  if (unavailable && guard === null) {
     return (
       <div className="card">
         <h2 style={{ marginTop: 0 }}>On-chain offers</h2>
@@ -241,6 +250,7 @@ export function OnchainOffersPage({ wish, oracles, wallet, walletStatus, onOpenW
         limit ends, the coins go back to your address.
       </p>
       <GuardLine guard={guard} />
+      {unavailable && <div className="alert alert-error">{unavailable}</div>}
       {message && (
         <div className={`alert alert-${message.kind}`} style={{ marginBottom: 14 }}>
           {message.text}
@@ -417,9 +427,12 @@ export function OnchainOffersPage({ wish, oracles, wallet, walletStatus, onOpenW
                 </span>
                 <span className="tag tag-sky">{offer.status}</span>
               </div>
-              {offer.fills.length > 0 && (
-                <div style={{ fontSize: '0.8rem' }}>{offer.fills.length} contract(s); see the Contracts tab.</div>
-              )}
+              <div style={{ fontSize: '0.8rem' }}>
+                {offer.fills.length > 0 && `${offer.fills.length} contract(s); see the Contracts tab. `}
+                <TxLink txid={offer.closedTxid ?? offer.txid} network={network}>
+                  See it on the chain
+                </TxLink>
+              </div>
               {offer.status === 'open' && (
                 <button
                   type="button"

@@ -450,11 +450,40 @@ async fn an_auction_order_from_the_book_to_a_batch() {
 
     world.next_price(40_000);
     world.app.run_due_batches().await;
+    // Nobody trades with themselves, so the next round only refuses an order.
+    for side in [Side::Short, Side::Long] {
+        let order = world.order(&world.short, side, 10, 20);
+        world.app.submit_order(order).await.unwrap();
+    }
+    world.next_price(40_000);
+    world.app.run_due_batches().await;
     let batches = format!("/api/v1/batches?seriesId={SERIES}");
-    let batches = api.get(&batches).await.json();
-    assert_eq!(batches["batches"][0]["result"]["matchedLots"], 10);
+    for (wanted, lots) in [("", vec![0, 10]), ("&traded=true", vec![10])] {
+        let answer = api.get(&format!("{batches}{wanted}")).await.json();
+        let listed = answer["batches"].as_array().unwrap().iter();
+        let matched = listed.map(|batch| batch["result"]["matchedLots"].as_i64().unwrap());
+        assert_eq!(matched.collect::<Vec<_>>(), lots, "{answer}");
+    }
     let filled = api.get("/api/v1/orders?status=filled").await.json();
     assert_eq!(filled["orders"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn the_server_counts_what_is_on_offer() {
+    let (world, api) = world(&[]).await;
+    let counts = async || api.get("/api/v1/health").await.json()["onOffer"].clone();
+    let nothing = json!({"auction": 0, "onchain": 0, "direct": 0, "options": 0});
+    assert_eq!(counts().await, nothing);
+    world.place(Side::Short, 10, 20).await;
+    let request = world.offer_request(&world.short, Side::Short, 10, 20);
+    world.post_offer(&world.short, request).await;
+    assert_eq!(
+        api.post("/api/v1/offers", offer_body(&world)).await.status,
+        201
+    );
+    world.offer_options(OptionKind::Put, 2).await;
+    let everything = json!({"auction": 1, "onchain": 1, "direct": 1, "options": 2});
+    assert_eq!(counts().await, everything);
 }
 
 #[tokio::test]

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, type OptionRecord, type OracleWithTick } from '../api';
 import type { Core, DollarToken, Network, OwnedCoin } from '../core/core';
 import { useCore } from '../core/useCore';
+import { TxLink } from '../components/TxLink';
 import { optionPriceText, readBuyWish } from '../market';
 import {
   BCH_DECIMALS,
@@ -58,6 +59,7 @@ interface OptionsPageProps {
 /** What every part of the page works with. */
 interface Shared {
   core: Core;
+  network: Network;
   token: DollarToken;
   /** Dollars for one BCH on the market. It only informs: the contract never sees it. */
   price: number | null;
@@ -270,7 +272,7 @@ function GainNow({ swap, token, price }: { swap: Swap; token: DollarToken; price
   );
 }
 
-function GroupRow({ group, token, price, now, busy, run }: Shared & { group: Group }) {
+function GroupRow({ group, network, token, price, now, busy, run }: Shared & { group: Group }) {
   const { options, isHolder, swap } = group;
   const [{ status }] = options;
   const most = Math.min(options.length, MAX_AT_ONCE);
@@ -302,7 +304,10 @@ function GroupRow({ group, token, price, now, busy, run }: Shared & { group: Gro
       </div>
       <div style={{ fontSize: '0.88rem', marginTop: 4 }}>
         {options.length > 1 && `${options.length} options. `}
-        {groupText(group, token, now)}
+        {groupText(group, token, now)}{' '}
+        <TxLink txid={options[0].closedTxid ?? options[0].coin.txid} network={network}>
+          See it on the chain
+        </TxLink>
       </div>
       {canUse && price !== null && <GainNow swap={timesOf(swap, options.length)} token={token} price={price} />}
       {(canUse || canTakeBack) && (
@@ -526,7 +531,7 @@ export function OptionsPage({ wish, oracles, network, wallet, walletStatus, onOp
   }
 
   const now = Math.floor(Date.now() / 1000);
-  const shared: Shared = { core, token, price, now, busy, run };
+  const shared: Shared = { core, network, token, price, now, busy, run };
   const isForSale = ({ terms }: OptionRecord) => terms.offerEnd > now && !keys.includes(terms.writerPubkey);
   const groups = groupsOf(mine, keys, token);
   const [live, over] = [true, false].map((wanted) => groups.filter(({ options }) => isLive(options[0]) === wanted));

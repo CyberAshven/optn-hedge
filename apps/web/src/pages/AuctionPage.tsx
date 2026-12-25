@@ -68,7 +68,7 @@ export function AuctionPage({ wish, oracles, wallet, walletStatus, onOpenWallet,
 
   useEffect(() => {
     api
-      .getBatches(seriesId, 8)
+      .getTrades(seriesId, 8)
       .then((r) => setBatches(r.batches))
       .catch(() => setBatches([]));
   }, [seriesId, series]);
@@ -112,7 +112,7 @@ export function AuctionPage({ wish, oracles, wallet, walletStatus, onOpenWallet,
 
   const connected = walletStatus.state === 'connected' && wallet !== null;
 
-  if (unavailable) {
+  if (unavailable && series.length === 0) {
     return (
       <div className="card">
         <h2 style={{ marginTop: 0 }}>Auction</h2>
@@ -128,6 +128,7 @@ export function AuctionPage({ wish, oracles, wallet, walletStatus, onOpenWallet,
         Orders are matched once per oracle price update. Everyone matched in a round gets the same premium,
         and every match becomes its own contract started at the next oracle price.
       </p>
+      {unavailable && <div className="alert alert-error">{unavailable}</div>}
 
       <div className="grid-trade">
         <div className="card">
@@ -185,13 +186,15 @@ export function AuctionPage({ wish, oracles, wallet, walletStatus, onOpenWallet,
             </div>
           </div>
 
-          <h4 style={{ margin: '16px 0 6px' }}>Recent rounds</h4>
-          {batches.length === 0 && <div style={{ color: 'var(--text-muted)' }}>No matches yet.</div>}
+          <h4 style={{ margin: '16px 0 6px' }}>Last trades</h4>
+          {batches.length === 0 && <div style={{ color: 'var(--text-muted)' }}>None yet.</div>}
           {batches.map((batch) => (
             <div key={batch.id} className="mono" style={{ fontSize: '0.8rem', display: 'flex', justifyContent: 'space-between', gap: 8 }}>
-              <span>{new Date(batch.clearedAtMs).toLocaleTimeString()}</span>
+              <span>{new Date(batch.clearedAtMs).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}</span>
               <span>{formatPremium(batch.result.clearingPremiumBps)}</span>
-              <span>{batch.result.matchedLots} lots</span>
+              <span>
+                {batch.result.matchedLots} {batch.result.matchedLots === 1 ? 'lot' : 'lots'}
+              </span>
               <span title={batch.result.inputHash}>{batch.result.inputHash.slice(0, 10)}…</span>
             </div>
           ))}

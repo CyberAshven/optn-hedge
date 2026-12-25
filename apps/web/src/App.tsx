@@ -6,6 +6,7 @@ import type {
   OracleRelayStatusDto,
 } from './types';
 import { api, type OracleWithTick } from './api';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { Navbar, type UserIdentity } from './components/Navbar';
 import { WalletModal } from './components/WalletModal';
 import type { Network } from './core/core';
@@ -19,7 +20,7 @@ import { OnchainOffersPage } from './pages/OnchainOffersPage';
 import { OptionsPage } from './pages/OptionsPage';
 import { OrderbookPage } from './pages/OrderbookPage';
 import { TradePage } from './pages/TradePage';
-import { fileOfPage, followServer } from './server';
+import { SERVER, fileOfPage, followServer } from './server';
 import { readLink, type PageTab } from './tabs';
 
 const STORAGE_IDENTITY_KEY = 'optn_hedge_identity_v1';
@@ -30,6 +31,12 @@ const openTab = (tab: PageTab) => {
   window.location.hash = tab === 'home' ? '' : tab;
 };
 
+/** The contracts with this one in its newest state. */
+const withContract = (contracts: MatchedContract[] | null, contract: MatchedContract): MatchedContract[] => [
+  contract,
+  ...(contracts ?? []).filter(({ contractAddress }) => contractAddress !== contract.contractAddress),
+];
+
 export function App() {
   const [hash, setHash] = useState(window.location.hash);
   const { tab: linkedTab, wish } = useMemo(() => readLink(hash), [hash]);
@@ -38,7 +45,7 @@ export function App() {
     null,
   );
   const [offers, setOffers] = useState<EnrichedP2POffer[]>([]);
-  const [contracts, setContracts] = useState<MatchedContract[]>([]);
+  const [contracts, setContracts] = useState<MatchedContract[] | null>(null);
   const [selectedContractAddr, setSelectedContractAddr] = useState<
     string | null
   >(null);
@@ -55,13 +62,13 @@ export function App() {
     try {
       const raw = localStorage.getItem(STORAGE_IDENTITY_KEY);
       if (!raw) return null;
-      const parsed = JSON.parse(raw) as Partial<UserIdentity> & { isLocalTestKey?: boolean };
+      const parsed = JSON.parse(raw) as Partial<UserIdentity>;
       if (!parsed.address || !parsed.publicKey) return null;
       return {
         address: parsed.address,
         publicKey: parsed.publicKey,
         label: parsed.label ?? 'My wallet',
-        source: parsed.source ?? (parsed.isLocalTestKey ? 'test' : 'manual'),
+        source: parsed.source === 'wizardconnect' ? 'wizardconnect' : 'manual',
       };
     } catch {
       return null;
@@ -163,20 +170,12 @@ export function App() {
           setOffers((prev) => prev.filter((x) => x.id !== msg.offerId));
         } else if (msg.type === 'offer_matched' && msg.contract) {
           setOffers((prev) => prev.filter((x) => x.id !== msg.offerId));
-          setContracts((prev) => [
-            msg.contract!,
-            ...prev.filter(
-              (c) => c.contractAddress !== msg.contract!.contractAddress,
-            ),
-          ]);
+          setContracts((prev) => withContract(prev, msg.contract!));
         } else if (
           (msg.type === 'contract_updated' || msg.type === 'contract_created') &&
           msg.contract
         ) {
-          setContracts((prev) => [
-            msg.contract!,
-            ...prev.filter((c) => c.contractAddress !== msg.contract!.contractAddress),
-          ]);
+          setContracts((prev) => withContract(prev, msg.contract!));
         }
       } catch {
         // Ignore malformed socket frames
@@ -223,20 +222,11 @@ export function App() {
     openTab('contracts');
   };
 
-  const handleContractMatched = (contract: MatchedContract) => {
-    setContracts((prev) => [
-      contract,
-      ...prev.filter((c) => c.contractAddress !== contract.contractAddress),
-    ]);
-    openContract(contract.contractAddress);
-  };
+  const handleContractUpdated = (contract: MatchedContract) => setContracts((prev) => withContract(prev, contract));
 
-  const handleContractUpdated = (contract: MatchedContract) => {
-    setContracts((prev) =>
-      prev.map((c) =>
-        c.contractAddress === contract.contractAddress ? contract : c,
-      ),
-    );
+  const handleContractMatched = (contract: MatchedContract) => {
+    handleContractUpdated(contract);
+    openContract(contract.contractAddress);
   };
 
   return (
@@ -256,89 +246,99 @@ export function App() {
           <div className="alert alert-error" role="status">
             The server of this site does not answer right now. Contracts on the chain stay as they are. This page keeps
             trying.
+            {SERVER && (
+              <>
+                {' '}
+                If your computer is in the same private network as the server, your browser may keep this page away from
+                it. Then <a href={`${SERVER}/${hash}`}>open the site at the server itself</a>.
+              </>
+            )}
           </div>
         )}
-        {activeTab === 'home' && (
-          <LandingPage
-            oracles={oracles}
-            openOffersCount={offers.length}
-            contractsCount={contracts.length}
-            hasOptions={hasOptions}
-            onChipnet={network === 'chipnet'}
-            onNavigate={openTab}
-            onOpenWallet={() => setWalletOpen(true)}
-          />
-        )}
-        {activeTab === 'market' && <MarketPage hasOptions={hasOptions} />}
-        {activeTab === 'trade' && (
-          <TradePage
-            oracles={oracles}
-            offers={offers}
-            identity={identity}
-            onOpenWallet={() => setWalletOpen(true)}
-            onOfferCreated={handleOfferCreated}
-            onContractMatched={handleContractMatched}
-          />
-        )}
-        {activeTab === 'auction' && (
-          <AuctionPage
-            key={hash}
-            wish={wish}
-            oracles={oracles}
-            wallet={wallet}
-            walletStatus={walletStatus}
-            onOpenWallet={() => setWalletOpen(true)}
-            onOpenContract={openContract}
-          />
-        )}
-        {activeTab === 'offers' && (
-          <OnchainOffersPage
-            key={hash}
-            wish={wish}
-            oracles={oracles}
-            wallet={wallet}
-            walletStatus={walletStatus}
-            onOpenWallet={() => setWalletOpen(true)}
-          />
-        )}
-        {activeTab === 'options' && (
-          <OptionsPage
-            key={hash}
-            wish={wish}
-            oracles={oracles}
-            network={network}
-            wallet={wallet}
-            walletStatus={walletStatus}
-            onOpenWallet={() => setWalletOpen(true)}
-          />
-        )}
-        {activeTab === 'orderbook' && (
-          <OrderbookPage
-            oracles={oracles}
-            offers={offers}
-            cancelTokens={cancelTokens}
-            identity={identity}
-            onOpenWallet={() => setWalletOpen(true)}
-            onRefresh={() => void refreshAll()}
-            onOfferCancelled={handleOfferCancelled}
-            onContractMatched={handleContractMatched}
-          />
-        )}
-        {activeTab === 'contracts' && (
-          <ContractsPage
-            contracts={contracts}
-            selectedAddress={selectedContractAddr}
-            onSelectAddress={setSelectedContractAddr}
-            onContractUpdated={handleContractUpdated}
-            identity={identity}
-            wallet={wallet}
-            walletStatus={walletStatus}
-            onOpenWallet={() => setWalletOpen(true)}
-          />
-        )}
-        {activeTab === 'docs' && (
-          <DocsPage oracles={oracles} oracleStatus={oracleStatus} />
-        )}
+        <ErrorBoundary key={activeTab}>
+          {activeTab === 'home' && (
+            <LandingPage
+              oracles={oracles}
+              contracts={contracts}
+              hasOptions={hasOptions}
+              onChipnet={network === 'chipnet'}
+              onNavigate={openTab}
+              onOpenWallet={() => setWalletOpen(true)}
+            />
+          )}
+          {activeTab === 'market' && <MarketPage hasOptions={hasOptions} />}
+          {activeTab === 'trade' && (
+            <TradePage
+              oracles={oracles}
+              offers={offers}
+              identity={identity}
+              onOpenWallet={() => setWalletOpen(true)}
+              onOfferCreated={handleOfferCreated}
+              onContractMatched={handleContractMatched}
+            />
+          )}
+          {activeTab === 'auction' && (
+            <AuctionPage
+              key={hash}
+              wish={wish}
+              oracles={oracles}
+              wallet={wallet}
+              walletStatus={walletStatus}
+              onOpenWallet={() => setWalletOpen(true)}
+              onOpenContract={openContract}
+            />
+          )}
+          {activeTab === 'offers' && (
+            <OnchainOffersPage
+              key={hash}
+              wish={wish}
+              oracles={oracles}
+              network={network}
+              wallet={wallet}
+              walletStatus={walletStatus}
+              onOpenWallet={() => setWalletOpen(true)}
+            />
+          )}
+          {activeTab === 'options' && (
+            <OptionsPage
+              key={hash}
+              wish={wish}
+              oracles={oracles}
+              network={network}
+              wallet={wallet}
+              walletStatus={walletStatus}
+              onOpenWallet={() => setWalletOpen(true)}
+            />
+          )}
+          {activeTab === 'orderbook' && (
+            <OrderbookPage
+              oracles={oracles}
+              offers={offers}
+              cancelTokens={cancelTokens}
+              identity={identity}
+              onOpenWallet={() => setWalletOpen(true)}
+              onRefresh={() => void refreshAll()}
+              onOfferCancelled={handleOfferCancelled}
+              onContractMatched={handleContractMatched}
+            />
+          )}
+          {activeTab === 'contracts' && (
+            <ContractsPage
+              network={network}
+              contracts={contracts}
+              selectedAddress={selectedContractAddr}
+              onSelectAddress={setSelectedContractAddr}
+              onContractUpdated={handleContractUpdated}
+              identity={identity}
+              wallet={wallet}
+              walletStatus={walletStatus}
+              onOpenWallet={() => setWalletOpen(true)}
+            />
+          )}
+          {activeTab === 'docs' && (
+            <DocsPage oracles={oracles} oracleStatus={oracleStatus} />
+          )}
+        </ErrorBoundary>
       </main>
 
       <footer className="footer">

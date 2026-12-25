@@ -255,6 +255,21 @@ pub async fn no_such_route() -> Refusal {
     Refusal(StatusCode::NOT_FOUND, "There is no such API route.".into())
 }
 
+/// How many offers each order book has right now.
+fn on_offer(app: &App) -> Value {
+    let (orders, offers) = (app.store.orders(), app.store.offers());
+    let open_orders = orders.iter().filter(|o| o.status == OrderStatus::Open);
+    let open_offers = offers
+        .iter()
+        .filter(|o| o.offer.status == OnchainOfferStatus::Open);
+    json!({
+        "auction": open_orders.count(),
+        "onchain": open_offers.count(),
+        "direct": app.open_p2p_offers(&OfferFilter::default()).len(),
+        "options": app.list_options(&OptionsQuery::default()).len(),
+    })
+}
+
 async fn health(State(app): Server) -> Reply {
     let has_chain = app.chain.is_some();
     ok(json!({
@@ -264,7 +279,7 @@ async fn health(State(app): Server) -> Reply {
         "lpLiability": false,
         "oraclesCached": app.prices.ticks().len(),
         "oracleStatus": app.prices.status(),
-        "openOffers": app.open_p2p_offers(&OfferFilter::default()).len(),
+        "onOffer": on_offer(&app),
         "contractsTracked": app.store.contracts().len(),
         "network": app.config.network.as_str(),
         "chainVerification": has_chain,
@@ -612,13 +627,20 @@ async fn cancel_order(
 #[serde(rename_all = "camelCase")]
 struct BatchesQuery {
     series_id: Option<String>,
+    /// Leaves out the rounds that only refused orders.
+    #[serde(default)]
+    traded: bool,
     limit: Option<usize>,
 }
 
 async fn batches(State(app): Server, Params(query): Params<BatchesQuery>) -> Reply {
     let limit = query.limit.unwrap_or(DEFAULT_BATCHES);
     let limit = limit.clamp(1, MAX_LISTED_BATCHES);
-    let batches = app.store.latest_batches(query.series_id.as_deref(), limit);
+    let batches = app.store.latest_batches(limit, |batch| {
+        let is_asked = |id: &String| batch.series_id == *id;
+        query.series_id.as_ref().is_none_or(is_asked)
+            && (!query.traded || batch.result.matched_lots > 0)
+    });
     let batches: Vec<_> = batches.iter().map(|batch| json!(**batch)).collect();
     ok(json!({"batches": batches}))
 }

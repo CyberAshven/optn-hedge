@@ -51,23 +51,26 @@ export interface OptionRecord {
   createdAtMs: number;
 }
 
+/** Nobody answered. The page says so at the top, for all of its parts. */
+export class ServerAway extends Error {
+  constructor() {
+    super('The server does not answer. Try again in a moment.');
+  }
+}
+
+/** What a proxy says when the server behind it is gone. */
+const GONE = [502, 503, 504];
+
 async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   // Without a body there is nothing to name the type of, and a browser would ask a server on another host first.
   const type: HeadersInit = init?.body ? { 'Content-Type': 'application/json' } : {};
-  const res = await fetch(`${SERVER}${url}`, { ...init, headers: { ...type, ...init?.headers } });
-  const text = await res.text();
-  const data = text ? (JSON.parse(text) as unknown) : {};
-  if (!res.ok) {
-    const errMsg =
-      typeof data === 'object' &&
-      data !== null &&
-      'error' in data &&
-      typeof (data as { error: unknown }).error === 'string'
-        ? (data as { error: string }).error
-        : `HTTP ${res.status}`;
-    throw new Error(errMsg);
-  }
-  return data as T;
+  const res = await fetch(`${SERVER}${url}`, { ...init, headers: { ...type, ...init?.headers } }).catch(() => {
+    throw new ServerAway();
+  });
+  const data = (await res.json().catch(() => null)) as (T & { error?: string }) | null;
+  if (res.ok && data !== null) return data;
+  if (data?.error === undefined && GONE.includes(res.status)) throw new ServerAway();
+  throw new Error(data?.error ?? `The server answered with an error (${res.status}).`);
 }
 
 export const api = {
@@ -128,6 +131,8 @@ export const api = {
       /** Options without an oracle can be traded here. */
       options?: boolean;
       priceGuard?: PriceGuardStatusDto;
+      /** How many offers each order book has. */
+      onOffer: Record<'auction' | 'onchain' | 'direct' | 'options', number>;
     }>('/api/v1/health', { signal: AbortSignal.timeout(10_000) }),
   getOnchainOffers: (status: OnchainOfferStatus = 'open') =>
     jsonFetch<{ offers: OnchainOffer[] }>(`/api/v1/onchain-offers?status=${status}&limit=2000`),
@@ -150,9 +155,10 @@ export const api = {
     jsonFetch<{ satoshis: string }>(
       `/api/v1/series/${encodeURIComponent(seriesId)}/required-funds?side=${side}&lots=${lots}&limitPremiumBps=${limitPremiumBps}`,
     ),
-  getBatches: (seriesId?: string, limit = 10) =>
+  /** The newest rounds of the auction in which somebody traded. */
+  getTrades: (seriesId: string, limit: number) =>
     jsonFetch<{ batches: BatchRecord[] }>(
-      `/api/v1/batches?limit=${limit}${seriesId ? `&seriesId=${encodeURIComponent(seriesId)}` : ''}`,
+      `/api/v1/batches?traded=true&limit=${limit}&seriesId=${encodeURIComponent(seriesId)}`,
     ),
   submitOrder: (body: NewOrder & { signature: string }) =>
     jsonFetch<{ order: SeriesOrder }>('/api/v1/orders', { method: 'POST', body: JSON.stringify(body) }),
