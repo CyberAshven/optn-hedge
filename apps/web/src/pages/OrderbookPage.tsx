@@ -90,10 +90,10 @@ export function OrderbookPage({
         }}
       >
         <div>
-          <h2 style={{ margin: 0 }}>Orderbook: offers with free terms</h2>
+          <h2 style={{ margin: 0 }}>Orderbook</h2>
           <p style={{ color: 'var(--text-muted)', margin: '4px 0 0' }}>
-            Whoever made an offer chose all of its terms. Take one, and the two of you fund a contract with each other.
-            Offers with fixed terms are in the <a href="#auction">auction</a> and <a href="#offers">on the chain</a>.
+            Offers with free terms. More are in the <a href="#auction">auction</a> and{' '}
+            <a href="#offers">on the chain</a>.
           </p>
         </div>
 

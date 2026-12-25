@@ -33,8 +33,7 @@ export function TestGuide({
     <section style={{ marginTop: 10, marginBottom: 34 }}>
       <h2 style={{ marginBottom: 4 }}>Try it with test coins</h2>
       <p className="muted" style={{ marginTop: 4 }}>
-        This site runs on chipnet, the test network of Bitcoin Cash. Coins there are free and worth nothing, so you can
-        try everything.
+        Coins of chipnet are free and worth nothing, so you can try everything.
       </p>
       <ol className="grid-3 guide">
         <Step
@@ -45,7 +44,7 @@ export function TestGuide({
             </button>
           }
         >
-          Open this page on a computer, switch Paytaca or Selene on your phone to chipnet, and scan the code.
+          Paytaca or Selene on your phone, set to chipnet. Open this page on a computer and scan the code.
         </Step>
         <Step
           title="Get test coins"
@@ -59,7 +58,7 @@ export function TestGuide({
             )
           }
         >
-          They arrive a few seconds after you ask, and are enough for several trades. Each address gets some once a day.
+          Half a coin in a few seconds, once a day for each address.
         </Step>
         <Step
           title="Trade in the auction"
@@ -69,31 +68,27 @@ export function TestGuide({
             </a>
           }
         >
-          Hold 10 USD of BCH at its dollar value for a day. The form is filled in: sign the order and wait for the next
-          price, a minute at most. Then the page asks you to fund the contract. It pays out by itself a day later, or
-          earlier if you propose that on the Contracts page: the bot agrees to the price of now.
+          Keep 10 USD of BCH at its dollar value for a day. The form is filled in already.
         </Step>
         <Step
-          title="Take an offer from the order book"
+          title="Take an offer"
           action={
             <a className="btn btn-sm" href="#orderbook">
               Open the order book
             </a>
           }
         >
-          Here the maker chooses all terms. Our bot always has some offers there, also for two hours only, so you can see
-          a contract from its start to the payout. Or post one of your own: the bot takes it if it does not cost more.
+          Our bot always has some there. The shortest contract ends after two hours.
         </Step>
         <Step
-          title="Make or fill an offer on the chain"
+          title="Offer on the chain"
           action={
             <a className="btn btn-sm" href="#offers">
               Open the offers
             </a>
           }
         >
-          Lock your side of a hedge in one transaction. Somebody else can fill it at any time, also while you are away,
-          and until then you can take it back.
+          Lock your side once. Somebody fills it while you are away, or you take it back.
         </Step>
         {hasOptions && (
           <Step
@@ -104,22 +99,17 @@ export function TestGuide({
               </a>
             }
           >
-            Get free test dollars at the top of that page. Then buy the right to sell BCH at a fixed price. For 0.05 BCH
-            and a week it costs about 0.003 BCH.
+            The right to sell BCH at a fixed price. Free test dollars are at the top of that page.
           </Step>
         )}
-        <Step
-          title="Tell us what went wrong"
-          action={
-            <a className="btn btn-sm" href={PROBLEMS} {...away}>
-              Report a problem
-            </a>
-          }
-        >
-          Write down what you did and at what time, and add a picture of the page. What was hard to understand helps us
-          too.
-        </Step>
       </ol>
+      <p className="muted">
+        Something went wrong, or was hard to understand?{' '}
+        <a href={PROBLEMS} {...away}>
+          Tell us what you did and when
+        </a>
+        , best with a picture.
+      </p>
     </section>
   );
 }

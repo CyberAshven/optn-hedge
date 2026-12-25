@@ -144,7 +144,7 @@ a:hover {
 }
 
 /* Which network this is has to be seen at a glance: test coins in yellow, real ones in green. */
-.network-menu {
+.select.network-menu {
   width: auto;
   padding: 6px 8px;
   font-size: 0.82rem;
@@ -153,7 +153,7 @@ a:hover {
   border-color: rgba(255, 209, 102, 0.45);
 }
 
-.network-menu.mainnet {
+.select.network-menu.mainnet {
   color: var(--emerald);
   border-color: rgba(38, 222, 129, 0.45);
 }
@@ -175,6 +175,10 @@ a:hover {
 
   .nav-right {
     flex-wrap: wrap;
+  }
+
+  .fold summary .muted {
+    display: none;
   }
 }
 
