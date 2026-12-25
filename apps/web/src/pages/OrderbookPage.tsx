@@ -7,6 +7,7 @@ const lasts = (seconds: number): string =>
   seconds < 2 * 86_400 ? `${+(seconds / 3_600).toFixed(1)} hours` : `${+(seconds / 86_400).toFixed(1)} days`;
 
 interface OrderbookPageProps {
+  hasOnchainOffers: boolean;
   oracles: OracleWithTick[];
   offers: EnrichedP2POffer[];
   cancelTokens: Record<string, string>;
@@ -19,6 +20,7 @@ interface OrderbookPageProps {
 }
 
 export function OrderbookPage({
+  hasOnchainOffers,
   oracles,
   offers,
   cancelTokens,
@@ -92,8 +94,14 @@ export function OrderbookPage({
         <div>
           <h2 style={{ margin: 0 }}>Orderbook</h2>
           <p style={{ color: 'var(--text-muted)', margin: '4px 0 0' }}>
-            Offers with free terms. More are in the <a href="#auction">auction</a> and{' '}
-            <a href="#offers">on the chain</a>.
+            Offers with free terms. More are in the <a href="#auction">auction</a>
+            {hasOnchainOffers && (
+              <>
+                {' '}
+                and <a href="#offers">on the chain</a>
+              </>
+            )}
+            .
           </p>
         </div>
 

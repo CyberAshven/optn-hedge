@@ -21,10 +21,12 @@ const away = { target: '_blank', rel: 'noreferrer' } as const;
 /** What a tester can do here, from the first coin to the report of a problem. */
 export function TestGuide({
   hasOptions,
+  hasOnchainOffers,
   testAddress,
   onOpenWallet,
 }: {
   hasOptions: boolean;
+  hasOnchainOffers: boolean;
   /** Where a connected wallet gets its test coins. */
   testAddress: string | null;
   onOpenWallet: () => void;
@@ -80,16 +82,18 @@ export function TestGuide({
         >
           Our bot always has some there. The shortest contract ends after two hours.
         </Step>
-        <Step
-          title="Offer on the chain"
-          action={
-            <a className="btn btn-sm" href="#offers">
-              Open the offers
-            </a>
-          }
-        >
-          Lock your side once. Somebody fills it while you are away, or you take it back.
-        </Step>
+        {hasOnchainOffers && (
+          <Step
+            title="Offer on the chain"
+            action={
+              <a className="btn btn-sm" href="#offers">
+                Open the offers
+              </a>
+            }
+          >
+            Lock your side once. Somebody fills it while you are away, or you take it back.
+          </Step>
+        )}
         {hasOptions && (
           <Step
             title="Buy an option"

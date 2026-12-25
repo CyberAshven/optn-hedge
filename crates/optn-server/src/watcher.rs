@@ -22,6 +22,14 @@ const PAGES_PER_CHECK: usize = 2;
 /// case the transaction that settled it is replaced.
 const SETTLED_WATCH_MS: i64 = 24 * 3_600_000;
 
+/// Whether the contract holds a coin that is still to be paid out.
+fn is_open(contract: &Contract) -> bool {
+    matches!(
+        contract.status,
+        ContractStatus::Funded | ContractStatus::SettlementReady
+    )
+}
+
 /// The record after its coin was paid out.
 pub fn settled(
     contract: Contract,
@@ -92,8 +100,7 @@ pub async fn spender_of(
     outpoint: &str,
     newest: usize,
 ) -> Result<Option<String>> {
-    let unspent = chain.utxos(locking).await?;
-    if unspent.iter().any(|coin| coin.outpoint() == outpoint) {
+    if chain.is_unspent(outpoint).await? {
         return Ok(None);
     }
     let history = chain.history(locking).await?;
@@ -102,7 +109,10 @@ pub async fn spender_of(
             continue;
         }
         let transaction = chain.transaction(&item.txid).await?;
-        if transaction.inputs.iter().any(|i| i.outpoint() == outpoint) {
+        let spends = transaction.inputs.iter().any(|i| i.outpoint() == outpoint);
+        // One chain server alone can make up a transaction, and nobody would pay out a contract
+        // that counts as settled.
+        if spends && chain.has(&item.txid).await? {
             return Ok(Some(item.txid));
         }
     }
@@ -111,20 +121,19 @@ pub async fn spender_of(
 
 /// The transaction that spent the contract's coin, if there is one.
 async fn settled_by(chain: &Chain, contract: &Contract) -> Result<Option<String>> {
-    let coin = ContractCoin::of(contract)?;
     let locking = address_to_locking_bytecode(&contract.contract_address)?;
-    let outpoint = format!("{}:{}", coin.txid, coin.vout);
-    spender_of(chain, &locking, &outpoint, usize::MAX).await
+    spender_of(chain, &locking, &coin_of(contract)?, usize::MAX).await
+}
+
+fn coin_of(contract: &Contract) -> Result<String> {
+    let coin = ContractCoin::of(contract)?;
+    Ok(format!("{}:{}", coin.txid, coin.vout))
 }
 
 /// Another unspent coin of the same contract.
 pub async fn other_coin(chain: &Chain, contract: &Contract) -> Result<Option<(String, u32)>> {
     let locking = address_to_locking_bytecode(&contract.contract_address)?;
     let coins = chain.utxos(&locking).await?;
-    Ok(other_coin_of(contract, coins))
-}
-
-fn other_coin_of(contract: &Contract, coins: Vec<Utxo>) -> Option<(String, u32)> {
     let earlier = contract.earlier_settlements.iter().flatten();
     let known: Vec<&String> = earlier
         .map(|settlement| &settlement.funding_tx_id)
@@ -135,8 +144,8 @@ fn other_coin_of(contract: &Contract, coins: Vec<Utxo>) -> Option<(String, u32)>
             && coin.is_plain()
             && Some(coin.satoshis) == contract.funding_satoshis
     };
-    let other = coins.into_iter().find(is_other)?;
-    Some((other.txid, other.vout))
+    let other = coins.into_iter().find(is_other);
+    Ok(other.map(|coin| (coin.txid, coin.vout)))
 }
 
 impl App {
@@ -182,6 +191,8 @@ impl App {
                 Err(reason) => {
                     issue = Some(format!("Funding tx {} rejected: {reason}", coin.txid));
                 }
+                // It is looked at again until a second chain server has it.
+                Ok(_) if !chain.has(&coin.txid).await? => {}
                 Ok(vout) => {
                     return self.update_contract(Contract {
                         status: ContractStatus::Funded,
@@ -229,6 +240,32 @@ impl App {
         Ok(Scan::NothingUpTo(cursor))
     }
 
+    /// Brings the record in line with what became of the contract's coin.
+    async fn follow_coin_of(&self, chain: &Chain, contract: Contract) -> Result<Contract> {
+        let is_open = is_open(&contract);
+        if !is_open && contract.status != ContractStatus::Settled {
+            return Ok(contract);
+        }
+        if chain.is_unspent(&coin_of(&contract)?).await? {
+            return if is_open {
+                Ok(contract)
+            } else {
+                self.update_contract(reopened(contract))
+            };
+        }
+        if is_open {
+            if let Some(txid) = settled_by(chain, &contract).await? {
+                return self.settled_by_others(contract, txid);
+            }
+        }
+        // It was paid out, or it is gone without a trace: as long as no block has the funding,
+        // one of its sides can replace it by the same one with another signature.
+        match other_coin(chain, &contract).await? {
+            Some((txid, vout)) => self.update_contract(moved_to_coin(contract, txid, vout)),
+            None => Ok(contract),
+        }
+    }
+
     /// One step for a contract: look for its funding, or for the message that
     /// settles it, and pay out.
     pub async fn check_contract(&self, address: &str) -> Result<Contract> {
@@ -236,28 +273,10 @@ impl App {
         let mut contract = self.contract(address)?;
         if let Some(chain) = &self.chain {
             contract = self.look_for_funding(contract, None).await?;
-            if contract.status == ContractStatus::Settled {
-                let locking = address_to_locking_bytecode(&contract.contract_address)?;
-                let coins = chain.utxos(&locking).await?;
-                let own = ContractCoin::of(&contract)?;
-                let is_own = |coin: &Utxo| coin.txid == own.txid && coin.vout == own.vout;
-                if coins.iter().any(is_own) {
-                    contract = self.update_contract(reopened(contract))?;
-                } else if let Some((txid, vout)) = other_coin_of(&contract, coins) {
-                    contract = self.update_contract(moved_to_coin(contract, txid, vout))?;
-                }
-            }
+            contract = self.follow_coin_of(chain, contract).await?;
         }
-        if !matches!(
-            contract.status,
-            ContractStatus::Funded | ContractStatus::SettlementReady
-        ) {
+        if !is_open(&contract) {
             return Ok(contract);
-        }
-        if let Some(chain) = &self.chain {
-            if let Some(txid) = settled_by(chain, &contract).await? {
-                return self.settled_by_others(contract, txid);
-            }
         }
 
         let scan = self.scan(&contract).await?;
@@ -601,6 +620,54 @@ mod tests {
     }
 
     /// A payout in no block yet can be replaced, for example by one that never confirms either.
+    /// One side signs its input once more, and a miner takes that version of the funding: the same
+    /// coins and the same outputs under another id.
+    #[tokio::test]
+    async fn a_contract_whose_funding_was_replaced_is_paid_out() {
+        let world = World::new(&[]);
+        let contract = world.funded_contract(WEEK).await;
+        world.chain.forget(contract.funding_tx_id.as_ref().unwrap());
+        // While the chain shows neither of them, the record stays as it is.
+        let waiting = check(&world, &contract).await;
+        assert_eq!(waiting.status, ContractStatus::Funded);
+        assert_eq!(waiting.funding_tx_id, contract.funding_tx_id);
+        let second = world.chain.add(funding_of(&contract));
+        let moved = check(&world, &contract).await;
+        assert_eq!(moved.status, ContractStatus::Funded);
+        assert_eq!(moved.funding_tx_id, Some(second));
+        assert!(moved.earlier_settlements.as_ref().unwrap().is_empty());
+        world.next_price(30_000);
+        let settled = check(&world, &contract).await;
+        assert_eq!(settled.status, ContractStatus::Settled);
+        assert_eq!(paid(&world), payouts(&settled));
+        assert_eq!(world.chain.balance(&contract.contract_address), 0);
+    }
+
+    /// Whoever runs a chain server can make up transactions, but not in the name of another one.
+    #[tokio::test]
+    async fn one_chain_server_alone_neither_funds_nor_settles_a_contract() {
+        let world = World::new(&[]);
+        let contract = world.new_contract(WEEK).await;
+        let funding = world.chain.add(funding_of(&contract));
+        world.chain.ledger().made_up = Some(funding.clone());
+        let waiting = check(&world, &contract).await;
+        assert_eq!(waiting.status, ContractStatus::AwaitingFunding);
+        world.chain.ledger().made_up = None;
+        let funded = check(&world, &contract).await;
+        assert_eq!(funded.status, ContractStatus::Funded);
+
+        let spender = world.chain.add(spending(&funding, 0));
+        world.chain.ledger().made_up = Some(spender);
+        assert_eq!(check(&world, &contract).await, funded);
+        // The payout goes out all the same.
+        world.next_price(30_000);
+        let settled = check(&world, &contract).await;
+        assert_eq!(settled.settlement_type, Some(SettlementType::Liquidation));
+        let sent = world.chain.ledger().sent[0].txid();
+        assert_eq!(settled.settlement_tx_id, Some(sent));
+        assert_eq!(paid(&world), payouts(&settled));
+    }
+
     #[tokio::test]
     async fn a_payout_that_vanished_is_sent_again() {
         let world = World::new(&[]);

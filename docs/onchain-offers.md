@@ -4,7 +4,7 @@ An on-chain offer is coins locked in a covenant together with the terms its owne
 
 The contract is [contracts/offer.template.cash](../contracts/offer.template.cash). Everything needed to read, fill, cancel and refund offers without this server is in [crates/optn-core/src/offer.rs](../crates/optn-core/src/offer.rs): pure functions, no network and no keys. [crates/optn-wasm](../crates/optn-wasm) makes them usable from a web page.
 
-**The covenant has not had an outside audit.** Until it has, keep `MAX_ORDER_LOTS` low on mainnet.
+**The covenant has not had an outside audit.** Until it has, a server for mainnet takes no on-chain offers unless `ONCHAIN_OFFERS=on` is set, and `MAX_ORDER_LOTS` should stay low there. A server that takes none refuses to list, fill and match them. It still cancels those it knows and sends expired ones home.
 
 ## What the covenant guarantees
 

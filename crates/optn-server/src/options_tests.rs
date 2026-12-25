@@ -905,8 +905,10 @@ async fn there_are_no_options_on_mainnet_yet() {
     assert!(chipnet.app.has_options() && !mainnet.app.has_options());
     let kind = OptionKind::Call;
     let signed = mainnet.sign_options(&mainnet.option_terms(kind), &option_collateral(kind), 1);
-    let refused = mainnet.app.submit_options(from_hex(signed)).await;
-    assert!(refused.unwrap_err().to_string().contains("no options"));
+    for offer in [from_hex(signed), from_txid(&"ab".repeat(32))] {
+        let refused = mainnet.app.submit_options(offer).await;
+        assert!(refused.unwrap_err().to_string().contains("no options"));
+    }
     let refused = mainnet.app.claim_test_dollars("00").await.unwrap_err();
     assert!(refused.to_string().contains("no test dollars"), "{refused}");
     assert!(mainnet.chain.ledger().sent.is_empty());

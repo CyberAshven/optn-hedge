@@ -46,6 +46,7 @@ optn-hedge/
 ├── crates/optn-match/        # Matching engine (library + `optn-match` CLI) with JSON test vectors (Rust)
 ├── crates/optn-mm/           # Reference market maker bot (Rust)
 ├── deploy/chipnet-demo/      # Public chipnet deployment
+├── deploy/mainnet/           # Deployment for real coins, on one computer
 ├── scripts/chipnet/          # Live tests of both contracts on a running chipnet site, with test wallets
 ├── vendor/                   # Vendored AnyHedge v0.12 contracts, SDKs, PriceOracle library, client & specs
 ├── docs/contracts.md         # The two contracts compared: with an oracle, and without one
@@ -110,7 +111,7 @@ The signing digests are `order_signing_digest` and `cancel_signing_digest` in `c
 - a base64 signed message of the digest's hex (`bch_signMessage`);
 - `proof:<tx hex>` for wallets that only sign transactions (WizardConnect): a transaction spending the order's coins (the first on the trader key) to an `OP_RETURN` of `OPTN-HEDGE-PROOF` + digest, change back to the trader key, locktime 2100-01-01 and non-final sequences, so it can never be mined. See `crates/optn-core/src/proof.rs`; the server checks the signature of every input and requires `SIGHASH_ALL`. A proof may spend coins on several keys of one wallet.
 
-Supporting endpoints: `GET /api/v1/series/:id/required-funds`, `POST /api/v1/chain/utxos` (unspent plain-BCH coins for up to 60 addresses; with `"tokens": true` also coins that carry fungible tokens; `inUse` marks those that an open order or a contract waits for) and `POST /api/v1/chain/transactions` (sends a signed transaction, `{ "signedTransactionHex" }`).
+Supporting endpoints: `GET /api/v1/series/:id/required-funds`, `POST /api/v1/chain/utxos` (unspent plain-BCH coins for up to 60 addresses, 10,000 coins at most; with `"tokens": true` also coins that carry fungible tokens; `inUse` marks those that an open order or a contract waits for) and `POST /api/v1/chain/transactions` (sends a signed transaction, `{ "signedTransactionHex" }`).
 
 On chipnet a bot can give test coins to newcomers. The server only keeps the queue: `POST /api/v1/test-coins` with `{ "address" }` asks for some, once a day for each address, and the same request says later what came of it. `GET /api/v1/test-coins` lists who is waiting, and `POST /api/v1/test-coins/pay` sends the transaction that pays them.
 
@@ -209,11 +210,11 @@ Caddy (`Caddyfile`) obtains and renews the certificate itself, redirects HTTP to
 
 `docker compose run --rm server optn-server preflight` (without Docker: `optn-server preflight`) reads the same settings as the server and reports what is wrong or missing: payout addresses and their network, every Electrum server's height, the oracle's price age and end date, the Chainlink check, the database, backups and the order size cap. It changes nothing and exits with an error while a check fails.
 
-For a first mainnet run set `MAX_ORDER_LOTS` (1 lot is 10 USD) and raise it after an audit of the offer covenant.
+For a first mainnet run set `MAX_ORDER_LOTS` (1 lot is 10 USD), and raise it after an audit. On-chain offers are off on mainnet until `ONCHAIN_OFFERS=on` says otherwise, because nobody from outside has audited their contract. [deploy/mainnet](deploy/mainnet/README.md) has a deployment with these limits, in locked-down containers.
 
 ### Chain servers
 
-`OWN_ELECTRUM_SERVERS=host:50001` puts a Fulcrum server of your own in front of the public ones, which then stand in for it. The first server in the list that is well does the work. All of them are asked for their height every 30 seconds, and a server that was left out gets its place back by itself. One that does not answer a question in time, or answers something that cannot be, is asked after the others for five minutes. A transaction goes to three servers at once and counts as sent when one of them takes it. `chainServers` in `/api/v1/health` says how many are listed, how many answer and are up to date, and the height; the log names them. With `ELECTRUM_SERVERS=none` as well, only your own servers are asked.
+`OWN_ELECTRUM_SERVERS=host:50001` puts a Fulcrum server of your own in front of the public ones, which then stand in for it. The first server in the list that is well does the work. All of them are asked for their height every 30 seconds, and a server that was left out gets its place back by itself. One that is slow, answers something that cannot be, or refuses what another one answers, is asked after the others for five minutes. What matters takes two of them, as long as two answer: a refusal counts when a second server refuses as well, and a payment into or out of a contract counts when a second server knows its transaction. A transaction goes to three servers at once and counts as sent when one of them takes it. Questions with answers of many megabytes have up to three connections to each server to themselves, because Fulcrum hangs up on whoever has too much waiting. `chainServers` in `/api/v1/health` says how many are listed, how many answer and are up to date, and the height; the log names them. With `ELECTRUM_SERVERS=none` as well, only your own servers are asked.
 
 ### Start-price check
 
@@ -227,7 +228,7 @@ Each client IP gets a token bucket per class of request: reads 600/min, writes 6
 
 The server keeps all state in one SQLite database, `DATA_DIR/optn-hedge.db`. A database of the earlier TypeScript server opens as it is. Every change is written in a transaction with `synchronous=FULL` before the API answers, and a cleared batch is stored together with its orders, contracts and series state or not at all.
 
-A consistent online copy is written to `BACKUP_DIR` (default `DATA_DIR/backups`) at start-up and every `BACKUP_INTERVAL_MS` (default 6 hours); the newest `BACKUP_KEEP` copies (default 28) are kept. To restore, stop the server and copy a backup over `optn-hedge.db`. Copy the backup directory to another machine as well.
+A consistent online copy is written to `BACKUP_DIR` (default `DATA_DIR/backups`) at start-up and every `BACKUP_INTERVAL_MS` (default 6 hours); the newest `BACKUP_KEEP` copies (default 28) are kept. To restore, stop the server, remove every file that begins with `optn-hedge.db`, and copy a backup to `optn-hedge.db`. Copy the backup directory to another machine as well.
 
 ### Without Docker
 

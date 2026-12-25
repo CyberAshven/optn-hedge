@@ -79,6 +79,7 @@ services:
       FUNDING_MAX_PRICE_MOVE_BPS: "${FUNDING_MAX_PRICE_MOVE_BPS:-100}"
       MUTUAL_CLOSE_WINDOW_MS: "${MUTUAL_CLOSE_WINDOW_MS:-1800000}"
       MAX_ORDER_LOTS: "${MAX_ORDER_LOTS:-}"
+      ONCHAIN_OFFERS: "${ONCHAIN_OFFERS:-}"
       ONCHAIN_OFFER_POLL_MS: "${ONCHAIN_OFFER_POLL_MS:-30000}"
       CHAINLINK_BSC_RPC_URLS: "${CHAINLINK_BSC_RPC_URLS:-}"
       PRICE_GUARD_MAX_DEVIATION_BPS: "${PRICE_GUARD_MAX_DEVIATION_BPS:-200}"
@@ -98,6 +99,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.web
+      args:
+        VITE_MAINNET_SERVER_URL: "${MAINNET_SERVER_URL:-}"
+        VITE_CHIPNET_SERVER_URL: "${CHIPNET_SERVER_URL:-}"
     restart: unless-stopped
     depends_on:
       - server

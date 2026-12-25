@@ -1,0 +1,50 @@
+# Mainnet
+
+The site for real coins: the server, a relay for the oracle prices and the web page, each in a locked-down container like those of the [chipnet demo](../chipnet-demo/README.md), behind a gate that lets the server reach the addresses in [gate.conf](gate.conf) and nothing else. It answers on this computer only.
+
+It needs no coins to run. There is no bot, so nobody trades here with coins of whoever runs it. Nobody from outside has audited the site or its newer contracts yet, so it starts with limits:
+
+| | Here | To change it |
+| --- | --- | --- |
+| Auction and order book, with the AnyHedge contract | On | |
+| Largest contract | 10 lots, which is 100 USD. Both sides together lock at most twice as much | `MAX_ORDER_LOTS` |
+| On-chain offers | Off. While somebody has an open one, the page to take it back stays in the menu | `ONCHAIN_OFFERS=on` |
+| Options | Off, because no dollar token for mainnet is chosen | An audit, then the code |
+| Fee | None | `OPTN_HEDGE_FEE_RECIPIENT_1`, up to `_3` |
+
+## Start it
+
+1. Create two folders that belong to uid 1000, which the server runs as. The one for backups belongs on another disk.
+2. Create `deploy/mainnet/.env` (never commit it):
+
+   ```bash
+   MAINNET_DATA_DIR=/abs/path/mainnet-data
+   MAINNET_BACKUP_DIR=/other/disk/mainnet-backups
+   CHIPNET_SERVER_URL=https://host.example:8443   # where the menu at the top of the page finds chipnet
+   OWN_FULCRUM_IP=192.168.1.20                    # optional: a mainnet Fulcrum of your own, port 50001; the public ones stand in for it
+   ```
+
+3. Start it, and let it say what is wrong or missing. Then open http://127.0.0.1:18200.
+
+   ```bash
+   docker compose -f deploy/mainnet/compose.yml up -d --build
+   docker compose -f deploy/mainnet/compose.yml exec server optn-server preflight
+   ```
+
+`tailscale serve --bg --https=10000 http://127.0.0.1:18200` opens it to the devices in your own Tailscale network, and `tailscale serve --https=10000 off` closes it again. The same with `funnel` in place of `serve` opens it to everybody. Do that after an audit.
+
+## Update it, go back, and restore a backup
+
+[update.sh](update.sh) works like the [one of the demo](../chipnet-demo/README.md#update-it-and-go-back): it copies the database first, and it can go back to an older version.
+
+The server also writes a copy of its database to `MAINNET_BACKUP_DIR` at every start and then every six hours, and keeps the newest 28. To go back to one of them, stop the server and remove every file that begins with `optn-hedge.db`, because what a crash left in the others would get into the copy:
+
+```bash
+. deploy/mainnet/.env   # has the two folders
+docker stop optn-mainnet-server-1
+rm "${MAINNET_DATA_DIR:?}"/optn-hedge.db*
+cp "${MAINNET_BACKUP_DIR:?}"/optn-hedge-<date>.db "$MAINNET_DATA_DIR"/optn-hedge.db
+docker start optn-mainnet-server-1
+```
+
+Contracts that were opened after that copy are missing then, and this site does not pay them out. Their two sides can, with the contract file from the Contracts page.

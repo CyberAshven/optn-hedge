@@ -11,8 +11,9 @@ use optn_core::economy::Economy;
 use optn_core::fees::{fee_outputs, FeeBasis};
 use optn_core::number;
 use optn_core::oracle::{Oracle, SignedPrice};
+use optn_core::series::LOT_CURRENCY_UNITS;
 use optn_core::types::{other_side, Contract, FeeOutputRecord, Mode, PriceTick, Side};
-use optn_core::{bail, Error, Result};
+use optn_core::{bail, Error, Result, SATS_PER_BCH};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -126,6 +127,23 @@ impl App {
         fee_records(fee_outputs(&self.config.fees, &basis, usd, seed))
     }
 
+    /// `MAX_ORDER_LOTS` holds for contracts with free terms too, whatever currency their oracle has.
+    /// Like in a series, both sides together lock at most twice what the contract is worth.
+    fn check_size(&self, economy: &Economy) -> Result<()> {
+        let most = self.config.max_order_lots * LOT_CURRENCY_UNITS;
+        let Some(usd) = self.prices.bch_usd() else {
+            bail!("There is no dollar price to measure the contract with. Try again in about a minute.");
+        };
+        // In whole cents, or a contract of exactly this size could be too large by a rounding error.
+        let cents = |satoshis: i128| (satoshis as f64 * usd * 100.0 / SATS_PER_BCH as f64).round();
+        let hedged = cents(economy.nominal_units_x_sats / economy.start_price);
+        let locked = cents(economy.payout_sats);
+        if hedged.max(locked / 2.0) > most as f64 * 100.0 {
+            bail!("A contract on this server can be worth at most {most} USD at its start, and hold at most twice as much.");
+        }
+        Ok(())
+    }
+
     pub fn enrich(&self, offer: &P2pOffer) -> Result<EnrichedOffer> {
         let oracle = self.prices.oracle(&offer.oracle_public_key)?;
         let mut enriched = EnrichedOffer {
@@ -218,6 +236,9 @@ impl App {
             expires_at,
             matched_contract_address: None,
         };
+        if let Some(tick) = self.prices.tick(&offer.oracle_public_key) {
+            self.check_size(&offer.terms().economy(oracle, tick.price_value))?;
+        }
         let enriched = self.enrich(&offer)?;
         let cancel_token = random_hex(24);
         self.save_p2p_offer(StoredP2pOffer {
@@ -310,6 +331,8 @@ impl App {
         let (oracle, tick) = self
             .start_oracle(&offer.oracle_public_key, offer.duration_in_seconds)
             .await?;
+        let economy = offer.terms().economy(oracle, tick.price_value);
+        self.check_size(&economy)?;
         let maker = (
             offer.maker_address.clone(),
             offer.maker_mutual_redeem_public_key.clone(),
@@ -331,10 +354,7 @@ impl App {
             short_public_key: short.1,
             long_public_key: long.1,
             enable_mutual_redemption: offer.enable_mutual_redemption,
-            nominal_units: offer
-                .terms()
-                .economy(oracle, tick.price_value)
-                .nominal_units,
+            nominal_units: economy.nominal_units,
             maturity_timestamp: tick.message_timestamp + offer.duration_in_seconds,
             start: signed_price(&tick),
             low_multiplier: offer.low_liquidation_price_multiplier,
@@ -552,6 +572,66 @@ mod tests {
         assert!(!accepted(
             &|r| r.oracle_public_key = world.short.public_key()
         ));
+    }
+
+    /// A lot is ten dollars, also where the oracle signs prices in another currency.
+    #[tokio::test]
+    async fn no_contract_is_larger_than_the_largest_order() {
+        let world = World::new(&[("MAX_ORDER_LOTS", "10")]);
+        let post = |oracle: &str, bch: f64| {
+            let mut request = world.hedge_offer();
+            request.oracle_public_key = oracle.into();
+            request.collateral_bch = bch;
+            world.app.create_p2p_offer(request)
+        };
+        let dollar = world.oracle.public_key_hex();
+        let euro = world.app.prices.oracle_for_unit("EUR").unwrap();
+        let price = sign_price(&world.oracle, START + 1, 1, 32_000);
+        world.app.prices.seed(&euro.public_key, &[price]);
+        // One BCH is 400 dollars or 320 euros, and the size goes in steps of one cent.
+        for oracle in [&dollar, &euro.public_key] {
+            post(oracle, 0.25).unwrap();
+            let refused = post(oracle, 0.25003).unwrap_err().to_string();
+            assert!(refused.contains("at most 100 USD"), "{refused}");
+        }
+        // It is measured again when somebody takes the offer.
+        let [first, second] = [(); 2].map(|()| post(&dollar, 0.25).unwrap().0.offer.id);
+        let take = async |id: &str| {
+            let taken = world.app.take_p2p_offer(id, taken_by(&world.long)).await;
+            taken.map(|contract| contract.nominal_units)
+        };
+        world.next_price(40_001);
+        let refused = take(&first).await.unwrap_err().to_string();
+        assert!(refused.contains("at most 100 USD"), "{refused}");
+        world.next_price(40_000);
+        assert_eq!(take(&second).await, Ok(10_000.0));
+    }
+
+    /// The further away the low limit is, the more the long side locks for the same hedge.
+    #[tokio::test]
+    async fn a_contract_holds_at_most_twice_the_largest_order() {
+        let world = World::new(&[("MAX_ORDER_LOTS", "10")]);
+        // One BCH is 400 dollars.
+        for (low, bch, is_accepted) in [
+            (0.5, 0.25, true),
+            (0.49, 0.255, true),
+            (0.49, 0.2551, false),
+            (0.25, 0.375, true),
+            (0.25, 0.3751, false),
+            (0.0501, 4.73, false),
+        ] {
+            let mut request = world.hedge_offer();
+            request.maker_side = Side::Long;
+            request.maker_address = world.long.address();
+            request.maker_mutual_redeem_public_key = world.long.public_key();
+            request.low_liquidation_price_multiplier = low;
+            request.collateral_bch = bch;
+            let posted = world.app.create_p2p_offer(request);
+            let refusal = posted.err().map(|error| error.to_string());
+            assert_eq!(refusal.is_none(), is_accepted, "{low} {bch}: {refusal:?}");
+            let reason = refusal.unwrap_or("twice as much".into());
+            assert!(reason.contains("twice as much"), "{reason}");
+        }
     }
 
     /// Taken in its last second, a contract still has to end three days before the oracle.

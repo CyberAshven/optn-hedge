@@ -5,13 +5,14 @@ import {
   hash160,
 } from '@bitauth/libauth';
 import type { DappConnectionManager } from '@wizardconnect/dapp';
+import { kept } from '../network';
 import { fileOfPage } from '../server';
 import { relayContractFields } from './relaySourceOutput';
 import type { DappRelayResult } from '@wizardconnect/core';
 
 /** Riften Labs relay used by WizardConnect wallets (Paytaca, Selene). */
 const RELAY_URL = 'wss://relay.riften.net:443';
-const SESSION_KEY = 'optn-hedge-wizardconnect';
+const SESSION_KEY = kept('optn-hedge-wizardconnect');
 /** How long a request waits for the wallet, so a lost one does not leave the page waiting for good. */
 const WALLET_ANSWER_TIMEOUT_MS = 5 * 60_000;
 /** Wallet addresses scanned for coins per chain (receive, change). */

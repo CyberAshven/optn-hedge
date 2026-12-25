@@ -40,8 +40,11 @@ pub struct Config {
     pub electrum_servers: Option<Vec<ServerAddress>>,
     /// Currencies that get standard series.
     pub series_units: Vec<String>,
-    /// Largest order or on-chain offer accepted, in lots.
+    /// Largest order or on-chain offer accepted, in lots. A contract with free
+    /// terms may be worth as many times ten dollars.
     pub max_order_lots: i64,
+    /// Whether on-chain offers can be posted and taken. Those that are open can always be cancelled.
+    pub onchain_offers: bool,
     /// BNB Chain JSON-RPC URLs for the Chainlink start-price check; empty is off.
     pub chainlink_rpc_urls: Vec<String>,
     /// Oracle prices further than this from Chainlink start no contract.
@@ -97,6 +100,15 @@ impl<F: Fn(&str) -> Option<String>> Settings<F> {
         match text.parse() {
             Ok(value) if value >= min => Ok(value),
             _ => bail!("{name} must be a whole number of at least {min}, got \"{text}\"."),
+        }
+    }
+
+    pub fn switch(&self, name: &str, default: bool) -> Result<bool> {
+        match self.text(name).map(|text| text.to_lowercase()).as_deref() {
+            None => Ok(default),
+            Some("on") => Ok(true),
+            Some("off") => Ok(false),
+            Some(text) => bail!("{name} must be on or off, got \"{text}\"."),
         }
     }
 
@@ -200,6 +212,8 @@ impl Config {
                 .number("MAX_ORDER_LOTS", 1, optn_core::offer::MAX_LOTS as u32)?
                 .min(optn_core::offer::MAX_LOTS as u32)
                 .into(),
+            // Their contract has had no outside audit, so with real coins somebody has to choose them.
+            onchain_offers: settings.switch("ONCHAIN_OFFERS", network == Network::Chipnet)?,
             chainlink_rpc_urls: settings.chainlink_rpc_urls(),
             guard_max_deviation_bps: settings
                 .number("PRICE_GUARD_MAX_DEVIATION_BPS", 1, 200)?
@@ -306,6 +320,21 @@ mod tests {
     }
 
     #[test]
+    fn onchain_offers_have_to_be_chosen_on_mainnet() {
+        let chipnet = ("BCH_NETWORK", "chipnet");
+        for (settings, expected) in [
+            (vec![], false),
+            (vec![("ONCHAIN_OFFERS", "")], false),
+            (vec![("ONCHAIN_OFFERS", "On")], true),
+            (vec![chipnet], true),
+            (vec![chipnet, ("ONCHAIN_OFFERS", "off")], false),
+        ] {
+            let found = config(&settings).unwrap().onchain_offers;
+            assert_eq!(found, expected, "{settings:?}");
+        }
+    }
+
+    #[test]
     fn a_setting_that_is_not_understood_stops_the_start() {
         for wrong in [
             ("PORT", "0"),
@@ -316,6 +345,7 @@ mod tests {
             ("ELECTRUM_SERVERS", ","),
             ("OWN_ELECTRUM_SERVERS", "none"),
             ("MAX_ORDER_LOTS", "0"),
+            ("ONCHAIN_OFFERS", "true"),
             ("OPTN_ORACLE_PUBLIC_KEYS", "02aa"),
             ("RATE_LIMIT_EXEMPT_IPS", "bot"),
             ("TRUST_PROXY", "10.0.0.0/33"),

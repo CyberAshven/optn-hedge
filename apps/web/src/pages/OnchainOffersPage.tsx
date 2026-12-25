@@ -11,6 +11,8 @@ import { nowSeconds } from '../wallet/sign';
 import type { WalletStatus, WizardConnectWallet } from '../wallet/wizardConnect';
 
 interface OnchainOffersPageProps {
+  /** Whether offers can be posted and taken here. Otherwise the page only gives back what is still on offer. */
+  isOn: boolean;
   /** What a link wants filled in. */
   wish: URLSearchParams;
   oracles: OracleWithTick[];
@@ -61,6 +63,7 @@ function GuardLine({ guard }: { guard: PriceGuardStatusDto | null }) {
 }
 
 export function OnchainOffersPage({
+  isOn,
   wish,
   oracles,
   network,
@@ -265,6 +268,81 @@ export function OnchainOffersPage({
     );
   };
 
+  const notices = (
+    <>
+      {unavailable && <div className="alert alert-error">{unavailable}</div>}
+      {message && (
+        <div className={`alert alert-${message.kind}`} style={{ marginBottom: 14 }}>
+          {message.text}
+        </div>
+      )}
+    </>
+  );
+  const own = (
+    <>
+      <h3 style={{ marginBottom: 6 }}>My offers</h3>
+      {mine.length === 0 && (
+        <div style={{ color: 'var(--text-muted)' }}>
+          {connected ? 'No offers from this wallet.' : 'Connect the wallet that posted them.'}
+        </div>
+      )}
+      {mine.map((offer) => (
+        <div key={offer.id} className="card-subtle" style={{ marginTop: 8 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+            <span className="mono">
+              {offer.seriesId} · {offer.terms.side} · {offer.originalLots - offer.terms.lots}/{offer.originalLots}{' '}
+              lots filled · {formatPremium(offer.terms.limitPremiumBps)}
+            </span>
+            <span className="tag tag-sky">{offer.status}</span>
+          </div>
+          <div style={{ fontSize: '0.8rem' }}>
+            {offer.fills.length > 0 && `${offer.fills.length} contract(s); see the Contracts tab. `}
+            <TxLink txid={offer.closedTxid ?? offer.txid} network={network}>
+              See it on the chain
+            </TxLink>
+          </div>
+          {offer.status === 'open' && (
+            <button
+              type="button"
+              className="btn btn-sm btn-danger"
+              style={{ marginTop: 6 }}
+              disabled={busy}
+              onClick={() =>
+                void run(async () => {
+                  await cancelOnchainOffer(wallet!, offer);
+                  return 'The offer is cancelled and the coins are on their way back.';
+                })
+              }
+            >
+              Cancel
+            </button>
+          )}
+        </div>
+      ))}
+    </>
+  );
+
+  if (!isOn) {
+    return (
+      <div>
+        <h2 style={{ marginTop: 0 }}>On-chain offers</h2>
+        <p style={{ color: 'var(--text-muted)', marginTop: 0 }}>
+          Nobody can post or take on-chain offers on this site now. If you still have an open one, you can take the coins
+          back here. Otherwise they go back to your address when its time limit ends.
+        </p>
+        {notices}
+        <div className="card">
+          {!connected && (
+            <button type="button" className="btn btn-primary" onClick={onOpenWallet}>
+              Connect the wallet
+            </button>
+          )}
+          {own}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div>
       <h2 style={{ marginTop: 0 }}>On-chain offers</h2>
@@ -274,12 +352,7 @@ export function OnchainOffersPage({
         limit ends, the coins go back to your address.
       </p>
       <GuardLine guard={guard} />
-      {unavailable && <div className="alert alert-error">{unavailable}</div>}
-      {message && (
-        <div className={`alert alert-${message.kind}`} style={{ marginBottom: 14 }}>
-          {message.text}
-        </div>
-      )}
+      {notices}
 
       <div className="grid-trade">
         <div className="card">
@@ -439,45 +512,7 @@ export function OnchainOffersPage({
             </button>
           )}
 
-          <h3 style={{ marginBottom: 6 }}>My offers</h3>
-          {mine.length === 0 && (
-            <div style={{ color: 'var(--text-muted)' }}>
-              {connected ? 'No offers from this wallet.' : 'Connect the wallet that posted them.'}
-            </div>
-          )}
-          {mine.map((offer) => (
-            <div key={offer.id} className="card-subtle" style={{ marginTop: 8 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                <span className="mono">
-                  {offer.seriesId} · {offer.terms.side} · {offer.originalLots - offer.terms.lots}/{offer.originalLots}{' '}
-                  lots filled · {formatPremium(offer.terms.limitPremiumBps)}
-                </span>
-                <span className="tag tag-sky">{offer.status}</span>
-              </div>
-              <div style={{ fontSize: '0.8rem' }}>
-                {offer.fills.length > 0 && `${offer.fills.length} contract(s); see the Contracts tab. `}
-                <TxLink txid={offer.closedTxid ?? offer.txid} network={network}>
-                  See it on the chain
-                </TxLink>
-              </div>
-              {offer.status === 'open' && (
-                <button
-                  type="button"
-                  className="btn btn-sm btn-danger"
-                  style={{ marginTop: 6 }}
-                  disabled={busy}
-                  onClick={() =>
-                    void run(async () => {
-                      await cancelOnchainOffer(wallet!, offer);
-                      return 'The offer is cancelled and the coins are on their way back.';
-                    })
-                  }
-                >
-                  Cancel
-                </button>
-              )}
-            </div>
-          ))}
+          {own}
         </div>
       </div>
     </div>

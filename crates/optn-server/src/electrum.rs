@@ -1,7 +1,7 @@
 //! Fulcrum servers, asked over the Electrum protocol. Each of them has a
 //! connection of its own, so the next one takes over at once when one is lost.
 
-use crate::chain::{all, Tip, Utxo};
+use crate::chain::{all, HistoryItem, Tip, Utxo};
 use crate::http::tls_provider;
 use optn_core::address::Network;
 use optn_core::crypto::{hash256, sha256};
@@ -16,11 +16,9 @@ use std::mem::discriminant;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use tokio::io::{
-    AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
-};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_rustls::rustls::{self, pki_types::ServerName};
@@ -69,22 +67,39 @@ impl fmt::Display for ServerAddress {
 }
 
 const PROTOCOL_VERSION: &str = "1.4.1";
+const GET_TRANSACTION: &str = "blockchain.transaction.get";
+const LIST_COINS: &str = "blockchain.scripthash.listunspent";
+const LIST_HISTORY: &str = "blockchain.scripthash.get_history";
+/// The answer can have many megabytes.
+const LONG_QUESTIONS: [&str; 3] = [GET_TRANSACTION, LIST_COINS, LIST_HISTORY];
+/// So many of these are put to one server at once, each on a connection of its own. Fulcrum hangs
+/// up on whoever is to get another answer while more than 8 MB still wait, and it takes 12
+/// connections from one address.
+pub const SEATS: usize = 3;
 /// How often all servers are looked at.
 pub const LOOK_EVERY: Duration = Duration::from_secs(30);
 /// For a connection and for each answer.
 const PATIENCE: Duration = Duration::from_secs(10);
+/// Whoever takes longer for an answer is slow.
+const SLOW: Duration = Duration::from_millis(2_500);
 /// A server that is this many blocks behind the others is not asked.
 const BLOCKS_BEHIND: i64 = 2;
 /// So many have to answer before one of them can be called behind. With two,
 /// nobody knows which of them is right.
 const MIN_COMPARED: usize = 3;
-/// A server that let a question time out, or answered nonsense, is asked after the others for
-/// so long.
+/// A server that was slow, answered nonsense, or refused what another one answers, is asked after
+/// the others for so long.
 const DOUBTED_FOR: Duration = Duration::from_secs(300);
 /// A transaction goes to this many servers at once.
 const SEND_TO: usize = 3;
 /// Longest answer read. The largest transaction is 1 MB, 2 MB in hex.
 const MAX_ANSWER_BYTES: u64 = 16 * 1024 * 1024;
+pub const TOO_LONG: &str = "The answer of the chain server is too long.";
+/// An answer with more bytes can take its time.
+const LONG_ANSWER_BYTES: usize = 1024 * 1024;
+/// A server that says so much in a row that nobody asked for is hung up on. An answer that comes
+/// after its question was given up is no reason.
+const MAX_UNASKED: usize = 1_000;
 /// So many characters of what a server says about a question are passed on.
 const MAX_TEXT: usize = 300;
 /// All coins there will ever be.
@@ -129,9 +144,13 @@ struct Server {
     tls: TlsConnector,
     common_height: Arc<AtomicI64>,
     patience: Duration,
+    slow: Duration,
     /// Held while a connection is made, so that only one is.
     connecting: tokio::sync::Mutex<()>,
     state: Mutex<State>,
+    seats: Semaphore,
+    /// Open connections for the next long questions.
+    spare: Mutex<Vec<Arc<Connection>>>,
 }
 
 #[derive(Default)]
@@ -227,8 +246,10 @@ struct Body<T> {
 
 #[derive(Debug, PartialEq, Eq)]
 enum CallError {
-    /// The server says no, and so would the others.
+    /// The server says no, and so should the others.
     Refused(Error),
+    /// It has no such transaction. Another one may have got it already.
+    Unknown(Error),
     /// This server cannot answer, another one may.
     Unable(Error),
     /// The connection is of no use any more.
@@ -238,7 +259,10 @@ enum CallError {
 impl CallError {
     fn into_inner(self) -> Error {
         match self {
-            CallError::Refused(error) | CallError::Unable(error) | CallError::Lost(error) => error,
+            CallError::Refused(error)
+            | CallError::Unknown(error)
+            | CallError::Unable(error)
+            | CallError::Lost(error) => error,
         }
     }
 }
@@ -249,15 +273,11 @@ impl From<Failure> for CallError {
         // wrong parameter. 2 is any other error of its node, of which -5 says that there is no such
         // transaction. The rest is about the server: its node is away or starting, or it has too
         // much to do.
-        let is_an_answer = match code {
-            1 | -32602 => true,
-            2 => message.contains("'code': -5,"),
-            _ => false,
-        };
-        if is_an_answer {
-            CallError::Refused(in_short(&message))
-        } else {
-            CallError::Unable(in_short(&message))
+        let error = in_short(&message);
+        match code {
+            1 | -32602 => CallError::Refused(error),
+            2 if message.contains("'code': -5,") => CallError::Unknown(error),
+            _ => CallError::Unable(error),
         }
     }
 }
@@ -299,13 +319,14 @@ fn block_id(header_hex: &str) -> String {
 
 impl Electrum {
     pub fn new(servers: Vec<ServerAddress>, network: Network) -> Electrum {
-        Electrum::with_patience(servers, network, PATIENCE)
+        Electrum::with_patience(servers, network, PATIENCE, SLOW)
     }
 
     fn with_patience(
         servers: Vec<ServerAddress>,
         network: Network,
         patience: Duration,
+        slow: Duration,
     ) -> Electrum {
         let roots = rustls::RootCertStore {
             roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
@@ -324,8 +345,11 @@ impl Electrum {
                 tls: tls.clone(),
                 common_height: common_height.clone(),
                 patience,
+                slow,
                 connecting: tokio::sync::Mutex::default(),
                 state: Mutex::default(),
+                seats: Semaphore::new(SEATS),
+                spare: Mutex::default(),
             })
         };
         let servers: Vec<_> = servers.into_iter().map(server).collect();
@@ -430,7 +454,8 @@ impl Electrum {
         self.request_and_check(method, parameters, Ok).await
     }
 
-    /// The same for an answer that can be checked. When it is wrong, the next server is asked.
+    /// The same for an answer that can be checked. When it is wrong, the next server is asked, and
+    /// also when a server refuses: one alone could refuse everything.
     async fn request_and_check<A: DeserializeOwned, T>(
         &self,
         method: &str,
@@ -439,27 +464,60 @@ impl Electrum {
     ) -> Result<T> {
         self.compared().await;
         let started = Instant::now();
+        let mut refused: Option<(Arc<Server>, CallError)> = None;
         let mut unable = None;
         for has_looked in [false, true] {
-            for server in self.there().iter().filter(|server| server.is_well()) {
-                match server.answer(method, &parameters, &check).await {
-                    Ok(result) => return Ok(result),
-                    Err(CallError::Refused(error)) => return Err(error),
-                    Err(CallError::Unable(error)) => {
-                        unable.get_or_insert(error);
+            let hear = |server: &Arc<Server>, answer| match answer {
+                Ok(result) => {
+                    if let Some((other, CallError::Refused(reason))) = &refused {
+                        other.doubt(&format!(
+                            "another one answers {method}, but it says: {reason}"
+                        ));
                     }
-                    Err(CallError::Lost(_)) => {}
+                    Some(Ok(result))
                 }
-                if started.elapsed() > 2 * self.patience {
-                    return Err(unable.unwrap_or_else(|| self.nobody_answers()));
+                Err(error @ (CallError::Refused(_) | CallError::Unknown(_))) => {
+                    let first = refused.replace((server.clone(), error));
+                    first.map(|(_, error)| Err(error.into_inner()))
                 }
+                Err(CallError::Unable(error)) => {
+                    unable.get_or_insert(error);
+                    None
+                }
+                Err(CallError::Lost(_)) => None,
+            };
+            let asking = self.ask_around(started, method, &parameters, &check, hear);
+            if let Some(answer) = asking.await {
+                return answer;
             }
-            if unable.is_some() || has_looked {
+            let is_late = started.elapsed() > 2 * self.patience;
+            if refused.is_some() || unable.is_some() || is_late || has_looked {
                 break;
             }
             self.look_again().await;
         }
-        Err(unable.unwrap_or_else(|| self.nobody_answers()))
+        let refused = refused.map(|(_, error)| error.into_inner());
+        Err(refused.or(unable).unwrap_or_else(|| self.nobody_answers()))
+    }
+
+    /// Asks one server after the other until `hear` makes something of their answers. When that
+    /// takes too long, or nobody is left, there is nothing.
+    async fn ask_around<A: DeserializeOwned, T, R>(
+        &self,
+        started: Instant,
+        method: &str,
+        parameters: &Value,
+        check: &impl Fn(A) -> Result<T>,
+        mut hear: impl FnMut(&Arc<Server>, std::result::Result<T, CallError>) -> Option<R>,
+    ) -> Option<R> {
+        for server in self.there().iter().filter(|server| server.is_well()) {
+            let answer = server.answer(method, parameters, check).await;
+            let heard = hear(server, answer);
+            if heard.is_some() || started.elapsed() > 2 * self.patience {
+                return heard;
+            }
+        }
+        None
     }
 
     /// Gives a transaction to three servers at once, and to another one for each of these that
@@ -490,15 +548,56 @@ impl Electrum {
     }
 
     pub async fn transaction(&self, txid: &str) -> Result<Transaction> {
-        let check = |hex: String| {
-            let transaction = Transaction::decode_hex(&hex)?;
-            if transaction.txid() != txid {
-                bail!("it is another transaction");
-            }
-            Ok(transaction)
-        };
-        self.request_and_check("blockchain.transaction.get", json!([txid]), check)
+        let check = |hex: String| transaction_with(txid, &hex);
+        self.request_and_check(GET_TRANSACTION, json!([txid]), check)
             .await
+    }
+
+    /// Whether the network has the transaction. One server alone could have made it up, so two
+    /// have to say the same as long as there are two.
+    pub async fn has(&self, txid: &str) -> Result<bool> {
+        let check = |hex: String| transaction_with(txid, &hex);
+        let (mut yes, mut no) = (0, 0);
+        let count = |_: &Arc<Server>, answer| {
+            match answer {
+                Ok(_) => yes += 1,
+                Err(CallError::Refused(_) | CallError::Unknown(_)) => no += 1,
+                Err(CallError::Unable(_) | CallError::Lost(_)) => {}
+            }
+            (yes == 2 || no == 2).then_some(())
+        };
+        self.compared().await;
+        let parameters = json!([txid]);
+        self.ask_around(Instant::now(), GET_TRANSACTION, &parameters, &check, count)
+            .await;
+        if yes + no == 0 {
+            return Err(self.nobody_answers());
+        }
+        Ok(yes > no)
+    }
+
+    /// Whether the coin is there and nobody has spent it, also in no transaction without a block.
+    pub async fn is_unspent(&self, txid: &str, vout: u32) -> Result<bool> {
+        let coin: Option<IgnoredAny> = self
+            .request("blockchain.utxo.get_info", json!([txid, vout]))
+            .await?;
+        Ok(coin.is_some())
+    }
+
+    /// Whether the script has any coins. Unlike the list of them this is a short answer.
+    pub async fn has_coins(&self, locking_bytecode: &[u8]) -> Result<bool> {
+        #[derive(Deserialize)]
+        struct Balance {
+            confirmed: i64,
+            unconfirmed: i64,
+        }
+        let parameters = json!([script_hash(locking_bytecode), "include_tokens"]);
+        let method = "blockchain.scripthash.get_balance";
+        let Balance {
+            confirmed,
+            unconfirmed,
+        } = self.request(method, parameters).await?;
+        Ok(confirmed.saturating_add(unconfirmed) > 0)
     }
 
     pub async fn utxos(&self, locking_bytecode: &[u8]) -> Result<Vec<Utxo>> {
@@ -523,12 +622,14 @@ impl Electrum {
             });
             coins.collect()
         };
-        self.request_and_check(
-            "blockchain.scripthash.listunspent",
-            json!([script_hash(locking_bytecode), "include_tokens"]),
-            check,
-        )
-        .await
+        let parameters = json!([script_hash(locking_bytecode), "include_tokens"]);
+        self.request_and_check(LIST_COINS, parameters, check).await
+    }
+
+    /// Every transaction that pays or spends the script.
+    pub async fn history(&self, locking_bytecode: &[u8]) -> Result<Vec<HistoryItem>> {
+        let parameters = json!([script_hash(locking_bytecode)]);
+        self.request(LIST_HISTORY, parameters).await
     }
 
     pub async fn tip(&self) -> Result<Tip> {
@@ -553,6 +654,14 @@ impl Electrum {
             median_time_past,
         })
     }
+}
+
+fn transaction_with(txid: &str, hex: &str) -> Result<Transaction> {
+    let transaction = Transaction::decode_hex(hex)?;
+    if transaction.txid() != txid {
+        bail!("it is another transaction");
+    }
+    Ok(transaction)
 }
 
 /// The height that at least half of them have. A few servers that are stuck, or that claim blocks
@@ -672,9 +781,8 @@ impl Server {
                 return Err(CallError::Lost(Error::new(reason)));
             }
         }
-        let connected = timeout(self.patience, self.connect()).await;
-        let connected = connected.unwrap_or_else(|_| bail!("no connection in time"));
-        let opened = match connected {
+        let met = timeout(self.patience, self.meet()).await;
+        let opened = match met.unwrap_or_else(|_| bail!("no connection in time")) {
             Ok((connection, height)) => {
                 let connection = Arc::new(connection);
                 let mut state = self.state();
@@ -692,7 +800,7 @@ impl Server {
         opened
     }
 
-    async fn connect(&self) -> Result<(Connection, i64)> {
+    async fn connect(&self) -> Result<Connection> {
         let ServerAddress { host, port, tls } = &self.address;
         let failed = |error: std::io::Error| Error::new(error.to_string());
         let stream = TcpStream::connect((host.as_str(), *port))
@@ -710,6 +818,12 @@ impl Server {
         let version = json!(["OPTN Hedge", PROTOCOL_VERSION]);
         let ready = connection.ask::<IgnoredAny>("server.version", version);
         ready.await.map_err(CallError::into_inner)?;
+        Ok(connection)
+    }
+
+    /// Connects and gives its height, if it is a server of this network.
+    async fn meet(&self) -> Result<(Connection, i64)> {
+        let connection = self.connect().await?;
         let (height, id) = checkpoint(self.network);
         let header = connection.ask::<String>("blockchain.block.header", json!([height]));
         // A server that is not that far yet refuses.
@@ -728,7 +842,12 @@ impl Server {
         parameters: &Value,
         check: &impl Fn(A) -> Result<T>,
     ) -> std::result::Result<T, CallError> {
+        let asked = Instant::now();
         let answer = timeout(self.patience, connection.call(method, parameters)).await;
+        let is_long = matches!(&answer, Ok(Ok(line)) if line.len() > LONG_ANSWER_BYTES);
+        if asked.elapsed() > self.slow && !is_long {
+            self.doubt(&format!("{method} took {:.1?}", asked.elapsed()));
+        }
         let lost = match answer {
             Ok(Err(CallError::Lost(error))) => error,
             Ok(answer) => {
@@ -744,7 +863,6 @@ impl Server {
                 let no_parameters = json!([]);
                 let ping = connection.call("server.ping", &no_parameters);
                 if matches!(timeout(self.patience / 2, ping).await, Ok(Ok(_))) {
-                    self.doubt(&format!("no answer to {method} in time"));
                     return Err(CallError::Unable(late));
                 }
                 late
@@ -766,7 +884,47 @@ impl Server {
         if let Some(trouble) = self.trouble() {
             return Err(CallError::Lost(Error::new(trouble.to_string())));
         }
+        if LONG_QUESTIONS.contains(&method) {
+            return self.ask_alone(method, parameters, check).await;
+        }
         self.ask(&connection, method, parameters, check).await
+    }
+
+    /// Its answer on a connection that has no other question meanwhile.
+    async fn ask_alone<A: DeserializeOwned, T>(
+        &self,
+        method: &str,
+        parameters: &Value,
+        check: &impl Fn(A) -> Result<T>,
+    ) -> std::result::Result<T, CallError> {
+        let Ok(_seat) = timeout(self.patience, self.seats.acquire()).await else {
+            let error = Error::new("The chain server has too much to do.");
+            return Err(CallError::Unable(error));
+        };
+        let spare = {
+            let mut spare = self.spare.lock().unwrap();
+            spare.retain(|connection| connection.is_open());
+            spare.pop()
+        };
+        let connection = match spare {
+            Some(connection) => connection,
+            None => {
+                let connected = timeout(self.patience, self.connect()).await;
+                let connected = connected.unwrap_or_else(|_| bail!("nothing in time"));
+                Arc::new(connected.map_err(|error| {
+                    self.doubt(&format!("no other connection to it: {error}"));
+                    CallError::Lost(error)
+                })?)
+            }
+        };
+        let answer = self.ask(&connection, method, parameters, check).await;
+        if let Err(CallError::Lost(error)) = &answer {
+            self.doubt(&format!("no answer to {method}: {error}"));
+        }
+        if connection.is_open() {
+            self.spare.lock().unwrap().push(connection);
+        }
+        answer
     }
 
     async fn send(&self, txid: &str, parameters: &Value) -> std::result::Result<(), CallError> {
@@ -886,57 +1044,41 @@ async fn write_requests(
 
 async fn read_answers(reader: impl AsyncRead + Unpin, waiting: Arc<Mutex<Option<Waiting>>>) {
     let mut reader = BufReader::new(reader);
-    loop {
+    let mut unasked = 0;
+    while unasked < MAX_UNASKED {
         let mut line = Vec::new();
         let mut answer = (&mut reader).take(MAX_ANSWER_BYTES);
-        let read = answer.read_until(b'\n', &mut line).await;
-        let is_whole = line.last() == Some(&b'\n');
-        if read.is_err() || !is_whole && (line.len() as u64) < MAX_ANSWER_BYTES {
+        if answer.read_until(b'\n', &mut line).await.is_err() {
             break;
         }
-        let (id, answer) = if is_whole {
-            match serde_json::from_slice(&line) {
-                Ok(Head { id, error: None }) => (id, Ok(line)),
-                Ok(Head { id, error }) => (id, Err(error.expect("not none").into())),
-                Err(_) => break,
+        if line.last() != Some(&b'\n') {
+            if line.len() as u64 == MAX_ANSWER_BYTES {
+                let all = waiting.lock().unwrap().take();
+                for receiver in all.into_iter().flat_map(HashMap::into_values) {
+                    let _ = receiver.send(Err(CallError::Refused(Error::new(TOO_LONG))));
+                }
             }
-        } else {
-            let error = Error::new("The answer of the chain server is too long.");
-            (leading_id(&line), Err(CallError::Refused(error)))
+            break;
+        }
+        let Ok(Head { id, error }) = serde_json::from_slice(&line) else {
+            break;
+        };
+        let answer = match error {
+            Some(error) => Err(error.into()),
+            None => Ok(line),
         };
         let receiver = id.and_then(|id| waiting.lock().unwrap().as_mut()?.remove(&id));
-        if let Some(receiver) = receiver {
-            // Nobody listens any more when the request was given up just now.
-            let _ = receiver.send(answer);
-        }
-        if !is_whole && !skip_line(&mut reader).await {
-            break;
+        match receiver {
+            Some(receiver) => {
+                unasked = 0;
+                // Nobody listens any more when the request was given up just now.
+                let _ = receiver.send(answer);
+            }
+            None => unasked += 1,
         }
     }
     // Dropping the senders tells every request that is still waiting.
     waiting.lock().unwrap().take();
-}
-
-/// The id of an answer that was not read to its end. Fulcrum writes it first.
-fn leading_id(answer: &[u8]) -> Option<u64> {
-    let digits = answer.strip_prefix(br#"{"id":"#)?;
-    let end = digits.iter().position(|byte| !byte.is_ascii_digit())?;
-    std::str::from_utf8(&digits[..end]).ok()?.parse().ok()
-}
-
-/// Reads to the end of a line and keeps nothing of it. False when there is none.
-async fn skip_line(reader: &mut (impl AsyncBufRead + Unpin)) -> bool {
-    loop {
-        let Ok(part) = reader.fill_buf().await else {
-            return false;
-        };
-        let end = part.iter().position(|byte| *byte == b'\n');
-        let length = end.map_or(part.len(), |end| end + 1);
-        reader.consume(length);
-        if end.is_some() || length == 0 {
-            return end.is_some();
-        }
-    }
 }
 
 /// Median time of so many raw 80-byte block headers in a row.
@@ -957,6 +1099,7 @@ fn median_header_time(headers_hex: &str, count: usize) -> Result<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chain::Chain;
     use crate::testing::payment;
     use tokio::net::TcpListener;
 
@@ -976,6 +1119,11 @@ mod tests {
         Error(i64, &'static str),
         /// A line of so many bytes.
         Long(u64),
+        /// So many coins in one line, of which the second half comes when the server may go on.
+        /// Like Fulcrum it hangs up on whoever asks something else meanwhile.
+        Coins(usize),
+        /// After so many milliseconds.
+        Late(u64, Value),
         Silence,
         HangUp,
         HalfALine,
@@ -987,6 +1135,7 @@ mod tests {
         replies: Arc<Mutex<HashMap<&'static str, Reply>>>,
         asked: Arc<Mutex<Vec<String>>>,
         is_away: watch::Sender<bool>,
+        goes_on: watch::Sender<bool>,
     }
 
     impl TestServer {
@@ -994,17 +1143,20 @@ mod tests {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
             let (is_away, away) = watch::channel(false);
+            let (goes_on, may_go_on) = watch::channel(false);
             let server = TestServer {
                 address: ServerAddress::parse(&format!("127.0.0.1:{port}:tcp")).unwrap(),
                 replies: Arc::default(),
                 asked: Arc::default(),
                 is_away,
+                goes_on,
             };
             server.at_height(1_000);
             let (replies, asked) = (server.replies.clone(), server.asked.clone());
             tokio::spawn(async move {
                 while let Ok((stream, _)) = listener.accept().await {
-                    let (replies, asked, mut away) = (replies.clone(), asked.clone(), away.clone());
+                    let (replies, asked) = (replies.clone(), asked.clone());
+                    let (mut away, mut may_go_on) = (away.clone(), may_go_on.clone());
                     let talk = async move {
                         let (reader, mut writer) = stream.into_split();
                         let mut lines = BufReader::new(reader).lines();
@@ -1025,6 +1177,23 @@ mod tests {
                                     let rest =
                                         json!({"id": id, "result": ""}).to_string().len() + 1;
                                     json!({"id": id, "result": "x".repeat(length as usize - rest)})
+                                }
+                                Reply::Coins(count) => {
+                                    let coin = r#"{"tx_hash":"","tx_pos":0,"value":1,"height":1}"#;
+                                    let coins = vec![coin; count].join(",");
+                                    let line = format!("{{\"id\":{id},\"result\":[{coins}]}}\n");
+                                    let (start, rest) = line.split_at(line.len() / 2);
+                                    writer.write_all(start.as_bytes()).await.unwrap();
+                                    tokio::select! {
+                                        _ = lines.next_line() => return,
+                                        _ = may_go_on.wait_for(|may| *may) => {}
+                                    }
+                                    let _ = writer.write_all(rest.as_bytes()).await;
+                                    continue;
+                                }
+                                Reply::Late(milliseconds, result) => {
+                                    tokio::time::sleep(Duration::from_millis(milliseconds)).await;
+                                    json!({"id": id, "result": result})
                                 }
                                 Reply::Error(code, message) => {
                                     json!({"id": id, "error": {"code": code, "message": message}})
@@ -1082,14 +1251,20 @@ mod tests {
 
     fn electrum(servers: &[TestServer]) -> Electrum {
         let addresses = servers.iter().map(|server| server.address.clone());
-        Electrum::with_patience(addresses.collect(), Network::Chipnet, LONG)
+        Electrum::with_patience(addresses.collect(), Network::Chipnet, LONG, LONG)
     }
 
     /// Gives up soon, for tests in which a server says nothing.
     fn impatient(servers: &[TestServer]) -> Electrum {
         let addresses = servers.iter().map(|server| server.address.clone());
-        let patience = Duration::from_millis(400);
-        Electrum::with_patience(addresses.collect(), Network::Chipnet, patience)
+        let [patience, slow] = [1_000, 700].map(Duration::from_millis);
+        Electrum::with_patience(addresses.collect(), Network::Chipnet, patience, slow)
+    }
+
+    async fn until(is_so: impl Fn() -> bool) {
+        while !is_so() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     /// Which server answers.
@@ -1198,12 +1373,30 @@ mod tests {
             ask(&electrum, "slow").await
         };
         // Another one on this connection does not wait for its own time to run out.
-        let waiting = [Duration::ZERO, Duration::from_millis(300)].into_iter();
+        let waiting = [Duration::ZERO, electrum.patience * 3 / 4].into_iter();
         assert_eq!(all(waiting.map(later)).await, [Ok(second), Ok(second)]);
         assert_eq!(servers[0].asked("server.ping"), 1);
         assert!(!electrum.servers[0].is_well());
-        assert_eq!(ask(&electrum, "a").await, Ok(second));
+        // Also when it is there again, the other one is asked first for a while.
+        for _ in 0..2 {
+            assert_eq!(ask(&electrum, "a").await, Ok(second));
+            electrum.look().await;
+            assert!(electrum.servers[0].is_well());
+        }
         assert_eq!(servers[0].asked("a"), 0);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_is_slow_is_asked_after_the_others() {
+        let servers = start::<2>().await;
+        let electrum = impatient(&servers);
+        let [first, second] = servers.each_ref().map(TestServer::port);
+        servers[0].on("fast", Reply::Late(20, json!([first, "fast"])));
+        servers[0].on("slow", Reply::Late(720, json!([first, "slow"])));
+        for method in ["fast", "slow"] {
+            assert_eq!(ask(&electrum, method).await, Ok(first), "{method}");
+        }
+        assert_eq!(ask(&electrum, "slow").await, Ok(second));
     }
 
     #[tokio::test]
@@ -1439,27 +1632,48 @@ mod tests {
         assert_eq!((servers[0].asked("a"), servers[1].asked("a")), (0, 0));
         let lost = |electrum: &Electrum| electrum.servers[0].state().lost.clone();
         assert_eq!(lost(&electrum).unwrap(), "no server of chipnet");
-        let on_mainnet =
-            Electrum::with_patience(vec![servers[2].address.clone()], Network::Mainnet, LONG);
+        let on_mainnet = Electrum::with_patience(
+            vec![servers[2].address.clone()],
+            Network::Mainnet,
+            LONG,
+            LONG,
+        );
         assert!(ask(&on_mainnet, "a").await.is_err());
         assert_eq!(lost(&on_mainnet).unwrap(), "no server of mainnet");
     }
 
     #[tokio::test]
-    async fn a_refusal_counts_and_a_server_in_trouble_passes_the_question_on() {
+    async fn a_refusal_counts_when_a_second_server_refuses_too() {
+        let servers = start::<4>().await;
+        let electrum = electrum(&servers);
+        let [_, second, ..] = servers.each_ref().map(TestServer::port);
+        let unknown = "daemon error: DaemonError({'code': -5, 'message': 'No such transaction'})";
+        for (code, refusal, is_doubted) in
+            [(1, "no", true), (-32602, "no", true), (2, unknown, false)]
+        {
+            servers[0].on("a", Reply::Error(code, refusal));
+            servers[1].on("a", Reply::Error(1, "not here either"));
+            let refused = ask(&electrum, "a").await;
+            assert_eq!(refused, Err(Error::new(refusal)), "{code}");
+            assert!(!electrum.servers[0].is_doubted(), "{code}");
+            // A server can miss a transaction for a moment, but it cannot refuse what others answer.
+            servers[1].on("a", Reply::Result(json!([second, "a"])));
+            assert_eq!(ask(&electrum, "a").await, Ok(second), "{code}");
+            assert_eq!(electrum.servers[0].is_doubted(), is_doubted, "{code}");
+            electrum.servers[0].state().doubted_until = None;
+        }
+        assert_eq!(servers[2].asked("a") + servers[3].asked("a"), 0);
+        // There is nobody else to ask.
+        servers[1..].iter().for_each(|server| server.is_away(true));
+        electrum.look().await;
+        assert_eq!(ask(&electrum, "a").await, Err(Error::new(unknown)));
+    }
+
+    #[tokio::test]
+    async fn a_server_in_trouble_passes_the_question_on() {
         let servers = start::<2>().await;
         let electrum = electrum(&servers);
         let [_, second] = servers.each_ref().map(TestServer::port);
-        let unknown = "daemon error: DaemonError({'code': -5, 'message': 'No such transaction'})";
-        for (code, refusal) in [(1, "no"), (-32602, "no"), (2, unknown)] {
-            servers[0].on("a", Reply::Error(code, refusal));
-            assert_eq!(
-                ask(&electrum, "a").await,
-                Err(Error::new(refusal)),
-                "{code}"
-            );
-        }
-        assert_eq!(servers[1].asked("a"), 0);
         let starting =
             "daemon error: DaemonError({'code': -28, 'message': 'Loading block index...'})";
         let away = [3, 4, -32601, -32603].map(|code| (code, "my node is away"));
@@ -1481,23 +1695,235 @@ mod tests {
 
     #[tokio::test]
     async fn an_answer_that_is_too_long_costs_nobody_else_anything() {
+        let servers = start::<3>().await;
+        let electrum = electrum(&servers);
+        electrum.look().await;
+        let connection = servers_connection(&electrum, 0);
+        let list = || electrum.request::<String>(LIST_COINS, json!([]));
+        servers[0].on(LIST_COINS, Reply::Long(MAX_ANSWER_BYTES));
+        let answer = list().await.unwrap();
+        assert!(answer.len() as u64 > MAX_ANSWER_BYTES - 100);
+        let asked = || servers.each_ref().map(|server| server.asked(LIST_COINS));
+        assert_eq!(asked(), [1, 0, 0]);
+        for server in &servers {
+            server.on(LIST_COINS, Reply::Long(MAX_ANSWER_BYTES + 1));
+        }
+        let (long, short) = tokio::join!(list(), ask(&electrum, "a"));
+        assert_eq!(long, Err(Error::new(TOO_LONG)));
+        assert_eq!(short, Ok(servers[0].port()));
+        assert_eq!(asked(), [2, 1, 0]);
+        assert!(Arc::ptr_eq(&connection, &servers_connection(&electrum, 0)));
+        assert_eq!(electrum.servers().answering, 3);
+    }
+
+    #[tokio::test]
+    async fn each_long_answer_has_a_connection_to_itself() {
         let servers = start::<2>().await;
         let electrum = electrum(&servers);
-        servers[0].on("long", Reply::Long(MAX_ANSWER_BYTES));
-        let answer = electrum.request::<String>("long", json!([])).await;
-        assert!(answer.unwrap().len() as u64 > MAX_ANSWER_BYTES - 100);
-        let connection = servers_connection(&electrum, 0);
-        for length in [MAX_ANSWER_BYTES + 1, 2 * MAX_ANSWER_BYTES] {
-            servers[0].on("long", Reply::Long(length));
-            let [long, short] = [("long"), ("a")].map(|method| ask(&electrum, method));
-            let (long, short) = tokio::join!(long, short);
-            let error = long.unwrap_err().to_string();
-            assert!(error.contains("too long"), "{error}");
-            assert_eq!(short, Ok(servers[0].port()));
+        electrum.look().await;
+        servers[0].on(LIST_COINS, Reply::Coins(9));
+        let asked = || servers[0].asked(LIST_COINS);
+        let connections = || servers[0].asked("server.version");
+        let list = async || electrum.utxos(&[]).await.map(|coins| coins.len());
+        assert_eq!(connections(), 1);
+        let meanwhile = async {
+            until(|| asked() == SEATS).await;
+            // Nobody waits for them with a short question.
+            assert_eq!(ask(&electrum, "a").await, Ok(servers[0].port()));
+            assert_eq!((asked(), connections()), (SEATS, 1 + SEATS));
+            servers[0].goes_on.send_replace(true);
+        };
+        let lists = all((0..=SEATS).map(|_| list()));
+        let (lists, ()) = tokio::join!(lists, meanwhile);
+        assert_eq!(lists, vec![Ok(9); SEATS + 1]);
+        // The last one got a connection that was free again, and so does the next.
+        assert_eq!(list().await, Ok(9));
+        assert_eq!((asked(), connections()), (SEATS + 2, 1 + SEATS));
+        assert_eq!(servers[1].asked(LIST_COINS), 0);
+    }
+
+    #[tokio::test]
+    async fn a_long_answer_may_take_its_time() {
+        let servers = start::<1>().await;
+        let electrum = impatient(&servers);
+        electrum.look().await;
+        let server = &electrum.servers[0];
+        for (count, is_slow) in [(9, true), (LONG_ANSWER_BYTES / 40, false)] {
+            servers[0].goes_on.send_replace(false);
+            servers[0].on(LIST_COINS, Reply::Coins(count));
+            server.state().doubted_until = None;
+            let before = servers[0].asked(LIST_COINS);
+            let later = async {
+                until(|| servers[0].asked(LIST_COINS) > before).await;
+                tokio::time::sleep(server.slow).await;
+                servers[0].goes_on.send_replace(true);
+            };
+            let (coins, ()) = tokio::join!(electrum.utxos(&[]), later);
+            assert_eq!(coins.unwrap().len(), count);
+            assert_eq!(server.is_doubted(), is_slow, "{count}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_server_that_hangs_up_on_long_questions_is_asked_after_the_others() {
+        let servers = start::<2>().await;
+        let electrum = electrum(&servers);
+        servers[0].on(LIST_COINS, Reply::HangUp);
+        servers[1].on(LIST_COINS, Reply::Result(json!([])));
+        for _ in 0..3 {
+            assert_eq!(electrum.utxos(&[]).await, Ok(vec![]));
+        }
+        let asked = servers.each_ref().map(|server| server.asked(LIST_COINS));
+        assert_eq!(asked, [1, 3]);
+        // It still does for everything else when it is the only one.
+        servers[1].is_away(true);
+        electrum.look().await;
         assert_eq!(ask(&electrum, "a").await, Ok(servers[0].port()));
-        assert!(Arc::ptr_eq(&connection, &servers_connection(&electrum, 0)));
-        assert_eq!(servers[1].asked("long"), 0);
+        assert_eq!(servers[0].asked("server.version"), 2);
+    }
+
+    #[tokio::test]
+    async fn whoever_talks_without_being_asked_is_hung_up_on() {
+        for (count, stays) in [(MAX_UNASKED - 1, true), (MAX_UNASKED, false)] {
+            let (ours, theirs) = tokio::io::duplex(1 << 16);
+            let connection = Connection::over(tokio::io::split(ours));
+            let (reader, mut writer) = tokio::io::split(theirs);
+            let parameters = json!([]);
+            let mut lines = BufReader::new(reader).lines();
+            // Twice, for what is asked for starts the count again.
+            for id in 0..2 {
+                let answer = connection.call("a", &parameters);
+                let talk = async {
+                    lines.next_line().await.unwrap();
+                    let unasked = json!({"id": 99, "result": 1}).to_string() + "\n";
+                    let _ = writer.write_all(unasked.repeat(count).as_bytes()).await;
+                    let asked = json!({"id": id, "result": 1}).to_string() + "\n";
+                    let _ = writer.write_all(asked.as_bytes()).await;
+                };
+                let (answer, ()) = tokio::join!(answer, talk);
+                assert_eq!(answer.is_ok(), stays, "{count}");
+                assert_eq!(connection.is_open(), stays, "{count}");
+                if !stays {
+                    break;
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_transaction_is_there_when_two_servers_have_it() {
+        let servers = start::<4>().await;
+        let electrum = electrum(&servers);
+        electrum.look().await;
+        let transaction = payment(&[(vec![0x51], 1)]);
+        let txid = transaction.txid();
+        let yes = Reply::Result(json!(transaction.encode_hex()));
+        let no = Reply::Error(
+            2,
+            "DaemonError({'code': -5, 'message': 'No such transaction'})",
+        );
+        let other = payment(&[(vec![0x51], 2)]).encode_hex();
+        let trouble = [
+            Reply::Error(4, "too much to do"),
+            Reply::Result(json!(other)),
+        ];
+        let [busy, wrong] = &trouble;
+        for (replies, expected, asked) in [
+            ([&yes, &yes, &no, &no], true, 2),
+            ([&no, &no, &yes, &yes], false, 2),
+            ([&yes, &no, &yes, &no], true, 3),
+            ([&yes, &no, &no, &yes], false, 3),
+            ([busy, &yes, wrong, &yes], true, 4),
+            ([busy, &yes, wrong, busy], true, 4),
+            ([busy, &yes, wrong, &no], false, 4),
+        ] {
+            for (server, reply) in servers.iter().zip(replies) {
+                server.on(GET_TRANSACTION, (*reply).clone());
+                server.asked.lock().unwrap().clear();
+            }
+            let servers_of = electrum.servers.iter();
+            servers_of.for_each(|server| server.state().doubted_until = None);
+            assert_eq!(electrum.has(&txid).await, Ok(expected));
+            let all_asked = servers.iter().map(|server| server.asked(GET_TRANSACTION));
+            assert_eq!(all_asked.sum::<usize>(), asked);
+        }
+        let busy = |server: &TestServer| server.on(GET_TRANSACTION, trouble[0].clone());
+        servers.iter().for_each(busy);
+        assert!(electrum.has(&txid).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_script_has_coins_when_its_balance_is_not_zero() {
+        let servers = start::<1>().await;
+        let electrum = electrum(&servers);
+        for (confirmed, unconfirmed, expected) in [
+            (0, 0, false),
+            (0, 1, true),
+            (1, 0, true),
+            (5, -5, false),
+            (5, -4, true),
+            (i64::MAX, i64::MAX, true),
+            (i64::MIN, i64::MIN, false),
+        ] {
+            let balance = json!({"confirmed": confirmed, "unconfirmed": unconfirmed});
+            servers[0].on("blockchain.scripthash.get_balance", Reply::Result(balance));
+            assert_eq!(electrum.has_coins(&[]).await, Ok(expected), "{confirmed}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_coin_is_there_until_the_server_knows_nothing_about_it() {
+        let servers = start::<1>().await;
+        let electrum = electrum(&servers);
+        for (info, expected) in [(json!({"value": 1}), true), (Value::Null, false)] {
+            servers[0].on("blockchain.utxo.get_info", Reply::Result(info));
+            assert_eq!(electrum.is_unspent("00", 0).await, Ok(expected));
+        }
+    }
+
+    #[tokio::test]
+    async fn visitors_take_turns_with_long_questions() {
+        const INFO: &str = "blockchain.utxo.get_info";
+        const BALANCE: &str = "blockchain.scripthash.get_balance";
+        let servers = start::<1>().await;
+        servers[0].on(INFO, Reply::Silence);
+        servers[0].on(LIST_COINS, Reply::Coins(1));
+        let balance = json!({"confirmed": 5, "unconfirmed": -4});
+        servers[0].on(BALANCE, Reply::Result(balance));
+        let chain = Chain::from(electrum(&servers));
+        chain.look().await;
+        let moment = Duration::from_millis(50);
+        let coins = (0..=SEATS).map(|vout| format!("{}:{vout}", "ab".repeat(32)));
+        let coins = coins.collect::<Vec<_>>();
+        tokio::select! {
+            _ = chain.coins(&coins) => unreachable!("nobody answers"),
+            () = until(|| servers[0].asked(INFO) == SEATS) => {}
+        }
+        // A contract waits for those who have a seat now, and not for the others in the queue.
+        let ended = Mutex::new(Vec::new());
+        let wallets = (0..4 * SEATS)
+            .map(|key| vec![key as u8])
+            .collect::<Vec<_>>();
+        let lists = all(wallets.iter().map(async |script| {
+            chain.unspent(std::slice::from_ref(script)).await.unwrap();
+            ended.lock().unwrap().push("visitor");
+        }));
+        let own = async {
+            until(|| servers[0].asked(LIST_COINS) == SEATS).await;
+            chain.utxos(&[0xff]).await.unwrap();
+            ended.lock().unwrap().push("contract");
+        };
+        let go_on = async {
+            until(|| servers[0].asked(LIST_COINS) == SEATS).await;
+            tokio::time::sleep(moment).await;
+            assert_eq!(servers[0].asked(LIST_COINS), SEATS);
+            servers[0].goes_on.send_replace(true);
+        };
+        tokio::join!(lists, own, go_on);
+        let ended = ended.into_inner().unwrap();
+        let place = ended.iter().position(|who| *who == "contract").unwrap();
+        assert_eq!(ended.len(), 4 * SEATS + 1);
+        assert!(place <= 2 * SEATS, "{ended:?}");
     }
 
     #[tokio::test]

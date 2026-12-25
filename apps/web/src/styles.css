@@ -550,6 +550,11 @@ th {
   margin-top: 12px;
 }
 
+/* What every page says before anything else. */
+.main > .alert {
+  margin: 0 0 18px;
+}
+
 .alert-error {
   background: var(--red-dim);
   border: 1px solid rgba(251, 113, 133, 0.4);
@@ -560,6 +565,12 @@ th {
   background: var(--emerald-dim);
   border: 1px solid rgba(38, 222, 129, 0.4);
   color: #bbf7d0;
+}
+
+.alert-warning {
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  color: #fde68a;
 }
 
 .alert-info {
@@ -831,7 +842,6 @@ line.now {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 10px;
-  margin: 0 0 18px;
 }
 
 /* Docs: two contracts to compare, a few warnings, and the rest folded away */

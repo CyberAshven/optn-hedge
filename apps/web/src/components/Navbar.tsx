@@ -21,6 +21,7 @@ interface NavbarProps {
   isClosed: boolean;
   activeTab: PageTab;
   hasOptions: boolean;
+  hasOnchainOffers: boolean;
   onNavigate: (tab: PageTab) => void;
   oracles: OracleWithTick[];
   oracleStatus: OracleRelayStatusDto | null;
@@ -51,6 +52,7 @@ export function Navbar({
   isClosed,
   activeTab,
   hasOptions,
+  hasOnchainOffers,
   onNavigate,
   oracles,
   oracleStatus,
@@ -71,7 +73,7 @@ export function Navbar({
     { id: 'market', label: 'Market' },
     { id: 'trade', label: 'Trade' },
     { id: 'auction', label: 'Auction' },
-    { id: 'offers', label: 'On-chain offers' },
+    ...(hasOnchainOffers ? [{ id: 'offers' as const, label: 'On-chain offers' }] : []),
     { id: 'orderbook', label: 'Orderbook' },
     { id: 'contracts', label: 'Contracts' },
     ...(hasOptions ? [{ id: 'options' as const, label: 'Options (no oracle)' }] : []),

@@ -795,6 +795,57 @@ async fn a_contract_that_is_missing_is_recorded_later() {
     }
 }
 
+// -- switched off ------------------------------------------------------------
+
+/// Nobody gets into an offer there, and whoever is in one still gets out.
+#[tokio::test]
+async fn a_server_without_offers_only_gives_the_coins_back() {
+    let world = World::new(&[]);
+    let short = post(&world, Side::Short, 10, 20).await;
+    let long = post(&world, Side::Long, 10, 10).await;
+    world.next_price(40_000);
+    let taking = signed_take(&world.app, &world, &world.third, &short.id, 4).await;
+    let (_, taking) = taking.unwrap();
+    let cancel = signed_cancel(&world, &short);
+    // The same records after a start with the other setting.
+    let off = world.another_server(&[("ONCHAIN_OFFERS", "off")]);
+    let offers = world.app.store.offers();
+    let offers = offers.iter().map(|stored| (**stored).clone()).collect();
+    let records = Changes {
+        offers,
+        ..Changes::default()
+    };
+    off.store.save(records).unwrap();
+    assert!(world.app.has_onchain_offers() && !off.has_onchain_offers());
+
+    let sent = world.chain.ledger().sent.len();
+    let request = world.offer_request(&world.third, Side::Short, 10, 20);
+    let refusals = [
+        off.prepare_offer(request).await.map(|_| ()),
+        off.submit_offer(from_txid(&long.txid)).await.map(|_| ()),
+        signed_take(&off, &world, &world.third, &short.id, 4)
+            .await
+            .map(|_| ()),
+        off.submit_offer_spend(&short.id, &taking).await.map(|_| ()),
+    ];
+    for refused in refusals {
+        let reason = refused.unwrap_err().to_string();
+        assert_eq!(reason, "On-chain offers are switched off on this server.");
+    }
+    assert_eq!(off.match_offers().await, 0);
+    assert!(off.store.offers().iter().all(|o| !off.can_be_taken_now(o)));
+    assert_eq!(world.chain.ledger().sent.len(), sent);
+
+    let cancelled = off.submit_offer_spend(&short.id, &cancel).await.unwrap();
+    assert_eq!(cancelled.status, OnchainOfferStatus::Cancelled);
+    let end = long.terms.refund_time;
+    world.set_clock((end + 3_600) * 1_000);
+    world.chain.ledger().tip.median_time_past = end + 1;
+    assert_eq!(off.refund_expired_offers().await.unwrap(), 1);
+    let refunded = off.offer(&long.id).unwrap();
+    assert_eq!(refunded.status, OnchainOfferStatus::Refunded);
+}
+
 // -- following the chain -----------------------------------------------------
 
 /// A second server without fee recipients that knows the same two offers.

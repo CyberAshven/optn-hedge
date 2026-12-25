@@ -1,0 +1,146 @@
+# Mainnet, with real coins: server, relay for the oracle prices and web page, locked down like ../chipnet-demo. There is no
+# bot, so nobody trades here with coins of the operator. It is published on 127.0.0.1 only. See README.md here.
+name: optn-mainnet
+
+x-hardening: &hardening
+  read_only: true
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  pids_limit: 256
+  tmpfs:
+    - /tmp:size=16m
+
+services:
+  server:
+    <<: *hardening
+    build:
+      context: ../..
+      dockerfile: Dockerfile.server
+    mem_limit: 1g
+    cpus: 2
+    environment:
+      BCH_NETWORK: mainnet
+      # The public servers in gate.conf, and before them one of your own if OWN_FULCRUM_IP is set.
+      ELECTRUM_SERVERS: ""
+      OWN_ELECTRUM_SERVERS: "${OWN_FULCRUM_IP:+own-fulcrum:50011:tcp}"
+      DATA_DIR: /data
+      BACKUP_DIR: /backups
+      # The public relay stands in when this one does not answer.
+      PRIMARY_ORACLE_RELAY_URL: http://oracle:7080
+      SERIES_UNITS: USD
+      # A lot is 10 dollars.
+      MAX_ORDER_LOTS: "${MAX_ORDER_LOTS:-10}"
+      # On-chain offers have a contract that nobody from outside has audited, so they are off.
+      ONCHAIN_OFFERS: "${ONCHAIN_OFFERS:-off}"
+      # Without an address, contracts carry no fee.
+      OPTN_HEDGE_FEE_RECIPIENT_1: "${OPTN_HEDGE_FEE_RECIPIENT_1:-}"
+      OPTN_HEDGE_FEE_RECIPIENT_2: "${OPTN_HEDGE_FEE_RECIPIENT_2:-}"
+      OPTN_HEDGE_FEE_RECIPIENT_3: "${OPTN_HEDGE_FEE_RECIPIENT_3:-}"
+      # People sign by hand from phone wallets: give them more time than a bot needs.
+      FUNDING_INPUTS_WINDOW_MS: "1800000"
+      FUNDING_SIGNING_WINDOW_MS: "600000"
+    volumes:
+      - "${MAINNET_DATA_DIR:?Set MAINNET_DATA_DIR in .env}:/data"
+      - "${MAINNET_BACKUP_DIR:?Set MAINNET_BACKUP_DIR in .env, on another disk}:/backups"
+    networks:
+      inside:
+        ipv4_address: 172.31.248.2
+
+  oracle:
+    <<: *hardening
+    build:
+      context: ../..
+      dockerfile: Dockerfile.server
+    command: ["optn-server", "oracle"]
+    mem_limit: 128m
+    cpus: 0.5
+    environment:
+      ORACLE_DATA_DIR: /data
+    volumes:
+      - oracle_prices:/data
+    networks:
+      inside:
+        ipv4_address: 172.31.248.4
+
+  web:
+    <<: *hardening
+    build:
+      context: ../..
+      dockerfile: Dockerfile.web
+      args:
+        # A page that knows where chipnet is belongs to mainnet, whose server is on the host of the page itself.
+        VITE_CHIPNET_SERVER_URL: "${CHIPNET_SERVER_URL:-http://127.0.0.1:18100}"
+    mem_limit: 128m
+    cpus: 1
+    depends_on:
+      - server
+    # nginx's master binds port 80 and switches to the nginx user.
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+      - NET_BIND_SERVICE
+    tmpfs:
+      - /tmp:size=16m
+      - /var/cache/nginx:size=32m
+      - /var/run:size=1m
+    networks:
+      inside:
+        ipv4_address: 172.31.248.3
+
+  gate:
+    <<: *hardening
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM nginx:1.27-alpine
+        COPY gate.conf /etc/nginx/nginx.conf
+        USER nginx
+        ENTRYPOINT ["nginx", "-g", "daemon off;"]
+    mem_limit: 64m
+    cpus: 1
+    depends_on:
+      - web
+    ports:
+      - "127.0.0.1:${MAINNET_PORT:-18200}:8080"
+    # The only address of your own network that can be reached through the gate, and only on port 50001.
+    extra_hosts:
+      - "own-fulcrum:${OWN_FULCRUM_IP:-127.0.0.1}"
+    networks:
+      outside:
+      inside:
+        ipv4_address: 172.31.248.5
+        # Whoever looks for these inside finds the gate. gate.conf has the same list.
+        aliases:
+          - fulcrum.greyh.at
+          - bch.imaginary.cash
+          - bch.loping.net
+          - blackie.c3-soft.com
+          - electron.jochen-hoenicke.de
+          - bch0.kister.net
+          - cashnode.bch.ninja
+          - fulcrum.criptolayer.net
+          - bch.soul-dev.com
+          - fulcrum.jettscythe.xyz
+          - own-fulcrum
+          - oracles.generalprotocols.com
+          - bsc-dataseed.binance.org
+          - bsc-rpc.publicnode.com
+
+volumes:
+  # Only prices that can be read again.
+  oracle_prices:
+
+networks:
+  inside:
+    internal: true
+    driver_opts:
+      # Without an address of its own, this computer cannot be reached from the containers either.
+      com.docker.network.bridge.inhibit_ipv4: "true"
+    ipam:
+      config:
+        - subnet: 172.31.248.0/24
+  outside:

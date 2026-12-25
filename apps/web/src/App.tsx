@@ -23,7 +23,7 @@ import { OptionsPage } from './pages/OptionsPage';
 import { OrderbookPage } from './pages/OrderbookPage';
 import { OtherNetworkPage } from './pages/OtherNetworkPage';
 import { TradePage } from './pages/TradePage';
-import { WANTED, kept } from './network';
+import { WANTED, isMissing, kept } from './network';
 import { SERVER, fileOfPage, followServer } from './server';
 import { readLink, type PageTab } from './tabs';
 
@@ -56,11 +56,15 @@ export function App() {
   const [serverAway, setServerAway] = useState(false);
   const [serverNetwork, setServerNetwork] = useState<Network | null>(null);
   const network = serverNetwork ?? WANTED ?? 'mainnet';
-  // Nobody has started a server for mainnet, or this one is for the other network.
-  const isClosed = serverNetwork ? WANTED !== null && WANTED !== serverNetwork : WANTED === 'mainnet' && serverAway;
+  const isClosed = isMissing(WANTED, serverNetwork, serverAway);
   const [hasOptions, setHasOptions] = useState(false);
-  // Only a server that has options can show their page.
-  const activeTab = linkedTab === 'options' && !hasOptions ? 'home' : linkedTab;
+  const [hasOnchainOffers, setHasOnchainOffers] = useState(false);
+  // From before they were switched off. Their owners need the page to take them back.
+  const [hasOpenOffers, setHasOpenOffers] = useState(false);
+  const showsOffers = hasOnchainOffers || hasOpenOffers;
+  // Only a server that has options, or offers on the chain, can show their page.
+  const isElsewhere = (linkedTab === 'options' && !hasOptions) || (linkedTab === 'offers' && !showsOffers);
+  const activeTab = isElsewhere ? 'home' : linkedTab;
   const [walletOpen, setWalletOpen] = useState(false);
   const [wallet, setWallet] = useState<WizardConnectWallet | null>(null);
   const [walletStatus, setWalletStatus] = useState<WalletStatus>({ state: 'disconnected' });
@@ -195,6 +199,11 @@ export function App() {
         // Nothing from the other network gets onto the page.
         if (WANTED && WANTED !== health.network) return;
         setHasOptions(health.options === true);
+        setHasOnchainOffers(health.onchainOffers === true);
+        if (!health.onchainOffers) {
+          const count = ({ offers }: { offers: unknown[] }) => setHasOpenOffers(offers.length > 0);
+          void api.getOnchainOffers().then(count, () => undefined);
+        }
         void refreshAll();
         // One WizardConnect wallet per page load, and none before the server has named its network.
         if (unsubscribe) return;
@@ -249,6 +258,7 @@ export function App() {
         isClosed={isClosed}
         activeTab={activeTab}
         hasOptions={hasOptions}
+        hasOnchainOffers={showsOffers}
         onNavigate={openTab}
         oracles={oracles}
         oracleStatus={oracleStatus}
@@ -257,7 +267,13 @@ export function App() {
       />
 
       <main className="container main">
-        {isClosed && <OtherNetworkPage wanted={WANTED ?? 'mainnet'} place={window.location} />}
+        {isClosed && (
+          <OtherNetworkPage
+            wanted={WANTED ?? 'mainnet'}
+            hasMainnet={Boolean(import.meta.env.VITE_MAINNET_SERVER_URL)}
+            place={window.location}
+          />
+        )}
         {serverAway && !isClosed && (
           <div className="alert alert-error" role="status">
             The server of this site does not answer right now. Contracts on the chain stay as they are. This page keeps
@@ -271,6 +287,11 @@ export function App() {
             )}
           </div>
         )}
+        {!isClosed && (serverNetwork ?? WANTED) === 'mainnet' && (
+          <div className="alert alert-warning" role="note">
+            Real coins. This site is new, and nobody from outside has audited it. Trade only what you can afford to lose.
+          </div>
+        )}
         {activeTab !== 'contracts' && <WaitingContract contracts={contracts ?? []} onOpenContract={openContract} />}
         {!isClosed && <ErrorBoundary key={activeTab}>
           {activeTab === 'home' && (
@@ -278,6 +299,7 @@ export function App() {
               oracles={oracles}
               contracts={contracts}
               hasOptions={hasOptions}
+              hasOnchainOffers={hasOnchainOffers}
               network={network}
               testAddress={walletStatus.state === 'connected' && wallet ? wallet.identity().address : null}
               onNavigate={openTab}
@@ -309,6 +331,7 @@ export function App() {
           {activeTab === 'offers' && (
             <OnchainOffersPage
               key={hash}
+              isOn={hasOnchainOffers}
               wish={wish}
               oracles={oracles}
               network={network}
@@ -330,6 +353,7 @@ export function App() {
           )}
           {activeTab === 'orderbook' && (
             <OrderbookPage
+              hasOnchainOffers={hasOnchainOffers}
               oracles={oracles}
               offers={offers}
               cancelTokens={cancelTokens}
@@ -354,7 +378,13 @@ export function App() {
             />
           )}
           {activeTab === 'docs' && (
-            <DocsPage oracles={oracles} oracleStatus={oracleStatus} />
+            <DocsPage
+              oracles={oracles}
+              oracleStatus={oracleStatus}
+              network={network}
+              hasOptions={hasOptions}
+              hasOnchainOffers={hasOnchainOffers}
+            />
           )}
         </ErrorBoundary>}
       </main>

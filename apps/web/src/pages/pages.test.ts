@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { OracleWithTick } from '../api';
 import { App } from '../App';
+import { Navbar } from '../components/Navbar';
 import { PAGE_TABS } from '../tabs';
 import type { EnrichedP2POffer, MatchedContract } from '../types';
 import { WizardConnectWallet, type WalletStatus } from '../wallet/wizardConnect';
@@ -73,11 +74,83 @@ const contractIn = (status: MatchedContract['status']): MatchedContract =>
 
 it('a network without a server shows nothing but the way to the other one', () => {
   const place = { pathname: '/optn-hedge/', hash: '#auction' };
-  const page = (wanted: 'chipnet' | 'mainnet') =>
-    renderToStaticMarkup(createElement(OtherNetworkPage, { wanted, place }));
+  const page = (wanted: 'chipnet' | 'mainnet', hasMainnet = false) =>
+    renderToStaticMarkup(createElement(OtherNetworkPage, { wanted, hasMainnet, place }));
   expect(page('mainnet')).toContain('Mainnet is not open yet');
+  expect(page('mainnet')).toContain('There are no orders, offers or contracts with real coins');
+  // Where there is a server for it, there can be contracts, also while this visitor does not reach it.
+  expect(page('mainnet', true)).toContain('Mainnet does not answer');
+  expect(page('mainnet', true)).not.toContain('There are no');
   expect(page('mainnet')).toContain('href="/optn-hedge/?network=chipnet#auction"');
   expect(page('chipnet')).toContain('href="/optn-hedge/?network=mainnet#auction"');
+});
+
+describe('what a server has', () => {
+  const usual = { oracles: [usd], onOpenWallet: nothing, onNavigate: nothing };
+  const pagesFor = (network: 'chipnet' | 'mainnet', hasOptions: boolean, hasOnchainOffers: boolean) => {
+    const has = { network, hasOptions, hasOnchainOffers };
+    const pages = [
+      createElement(Navbar, { ...usual, ...has, isClosed: false, activeTab: 'home', oracleStatus: null, identity: null }),
+      createElement(LandingPage, { ...usual, ...has, contracts: [], testAddress: null }),
+      createElement(DocsPage, { ...usual, ...has, oracleStatus: null }),
+      createElement(OrderbookPage, {
+        ...usual,
+        hasOnchainOffers,
+        offers: [],
+        cancelTokens: {},
+        trader: null,
+        onRefresh: nothing,
+        onOfferCancelled: nothing,
+        onContractMatched: nothing,
+      }),
+    ];
+    return pages.map((page) => renderToStaticMarkup(page));
+  };
+
+  it('is what its pages lead to', () => {
+    for (const network of ['chipnet', 'mainnet'] as const) {
+      for (const [hasOptions, hasOnchainOffers] of [[true, true], [true, false], [false, true], [false, false]]) {
+        const [menu, home, docs, orderbook] = pagesFor(network, hasOptions, hasOnchainOffers);
+        expect(menu.includes('On-chain offers')).toBe(hasOnchainOffers);
+        expect(menu.includes('Options (no oracle)')).toBe(hasOptions);
+        const leads = (tab: string) => [home, docs, orderbook].map((page) => page.includes(`href="#${tab}"`));
+        const isChipnet = network === 'chipnet';
+        expect(leads('offers')).toEqual([isChipnet && hasOnchainOffers, false, hasOnchainOffers]);
+        expect(leads('options')).toEqual([isChipnet && hasOptions, hasOptions, false]);
+        expect(docs.includes(hasOnchainOffers ? 'Three ways' : 'Two ways')).toBe(true);
+        expect(docs.includes('A new site')).toBe(!hasOptions && !hasOnchainOffers);
+        expect(orderbook).toContain(hasOnchainOffers ? 'on the chain</a>.' : 'auction</a>.');
+      }
+    }
+  });
+
+  it('is not said to be on chipnet when it is on mainnet', () => {
+    const [, home, docs] = pagesFor('mainnet', false, false);
+    for (const page of [home, docs]) {
+      expect(page).not.toContain('Works on chipnet');
+      expect(page).toContain('With real coins');
+      expect(page).toContain('On chipnet only, until an audit');
+    }
+    expect(home).not.toContain('Try it with test coins');
+    for (const page of pagesFor('chipnet', true, true)) expect(page).not.toContain('With real coins');
+  });
+});
+
+describe('the warning about real coins', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  it.each([['?network=mainnet', true], ['?network=chipnet', false], ['', false]])(
+    'on a page with the address %j: %s',
+    async (search, expected) => {
+      vi.stubGlobal('window', { location: { hash: '#trade', search, origin: 'https://hedge.example' } });
+      vi.resetModules();
+      const { App: Fresh } = await import('../App');
+      expect(renderToStaticMarkup(createElement(Fresh)).includes('Trade only what you can afford to lose')).toBe(expected);
+    },
+  );
 });
 
 describe('without a wallet', () => {
@@ -140,6 +213,19 @@ describe('without a wallet', () => {
     else expect(page).not.toContain('Show the other');
   });
 
+  it('on-chain offers that are switched off can only be taken back', () => {
+    const network = 'mainnet' as const;
+    const usual = { oracles: [usd], network, wish: new URLSearchParams(), onOpenWallet: nothing };
+    for (const isOn of [true, false]) {
+      const page = renderToStaticMarkup(
+        createElement(OnchainOffersPage, { ...usual, isOn, wallet: null, walletStatus: away }),
+      );
+      expect(page).toContain('My offers');
+      expect(page.includes('Connect a wallet to post or take')).toBe(isOn);
+      expect(page.includes('Nobody can post or take')).toBe(!isOn);
+    }
+  });
+
   it('the forms and lists are drawn with and without a price', () => {
     const tick = { priceValue: 18_880, humanPrice: 188.8, attestationScaling: 100 } as OracleWithTick['latestTick'];
     for (const wallet of wallets) {
@@ -151,12 +237,13 @@ describe('without a wallet', () => {
             ...usual,
             contracts: [contractIn('settled')],
             hasOptions: true,
+            hasOnchainOffers: true,
             network: 'chipnet',
             testAddress: wallet && 'bchtest:qq',
             onNavigate: nothing,
           }),
           createElement(AuctionPage, { ...signing, onOpenContract: nothing }),
-          createElement(OnchainOffersPage, { ...signing, network: 'chipnet' }),
+          createElement(OnchainOffersPage, { ...signing, isOn: true, network: 'chipnet' }),
           createElement(TradePage, {
             ...usual,
             offers: [offer],
@@ -166,6 +253,7 @@ describe('without a wallet', () => {
           } satisfies ComponentProps<typeof TradePage>),
           createElement(OrderbookPage, {
             ...usual,
+            hasOnchainOffers: true,
             offers: [offer],
             cancelTokens: {},
             trader: wallet && { wallet },
@@ -173,7 +261,13 @@ describe('without a wallet', () => {
             onOfferCancelled: nothing,
             onContractMatched: nothing,
           }),
-          createElement(DocsPage, { oracles, oracleStatus: null }),
+          createElement(DocsPage, {
+            oracles,
+            oracleStatus: null,
+            network: 'chipnet',
+            hasOptions: true,
+            hasOnchainOffers: true,
+          }),
         ];
         for (const page of pages) expect(renderToStaticMarkup(page)).not.toBe('');
       }

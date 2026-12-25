@@ -13,6 +13,7 @@ interface LandingPageProps {
   contracts: MatchedContract[] | null;
   /** The option contract can be tried on this server. */
   hasOptions: boolean;
+  hasOnchainOffers: boolean;
   network: Network;
   /** Where a connected wallet gets its test coins. */
   testAddress: string | null;
@@ -30,7 +31,15 @@ const BOOKS: Array<{ book: keyof OnOffer; name: string }> = [
 ];
 
 /** What happens on this server right now. Nothing is shown as zero before the server has said so. */
-function LiveNumbers({ contracts, price }: { contracts: MatchedContract[] | null; price: number | null }) {
+function LiveNumbers({
+  contracts,
+  price,
+  books,
+}: {
+  contracts: MatchedContract[] | null;
+  price: number | null;
+  books: typeof BOOKS;
+}) {
   const [onOffer, setOnOffer] = useState<OnOffer | null>(null);
   useEffect(() => {
     const refresh = () => api.health().then((health) => setOnOffer(health.onOffer), () => setOnOffer(null));
@@ -60,7 +69,7 @@ function LiveNumbers({ contracts, price }: { contracts: MatchedContract[] | null
       </div>
       {onOffer && (
         <p className="muted" style={{ margin: '12px 0 0', fontSize: '0.84rem' }}>
-          On offer: {BOOKS.map(({ book, name }) => `${onOffer[book]} ${name}`).join(' · ')}
+          On offer: {books.map(({ book, name }) => `${onOffer[book]} ${name}`).join(' · ')}
         </p>
       )}
     </div>
@@ -71,11 +80,18 @@ export function LandingPage({
   oracles,
   contracts,
   hasOptions,
+  hasOnchainOffers,
   network,
   testAddress,
   onNavigate,
   onOpenWallet,
 }: LandingPageProps) {
+  const isHere: Record<keyof OnOffer, boolean> = {
+    auction: true,
+    onchain: hasOnchainOffers,
+    direct: true,
+    options: hasOptions,
+  };
   const openFeeds = oracles.filter((oracle) => oracle.openForNewContracts);
   const price = oracles.find((oracle) => oracle.unitCode === 'USD')?.latestTick?.humanPrice ?? null;
 
@@ -120,11 +136,16 @@ export function LandingPage({
           </div>
         </div>
 
-        <LiveNumbers contracts={contracts} price={price} />
+        <LiveNumbers contracts={contracts} price={price} books={BOOKS.filter(({ book }) => isHere[book])} />
       </section>
 
       {network === 'chipnet' && (
-        <TestGuide hasOptions={hasOptions} testAddress={testAddress} onOpenWallet={onOpenWallet} />
+        <TestGuide
+          hasOptions={hasOptions}
+          hasOnchainOffers={hasOnchainOffers}
+          testAddress={testAddress}
+          onOpenWallet={onOpenWallet}
+        />
       )}
 
       <section style={{ marginTop: 10 }}>
@@ -135,7 +156,7 @@ export function LandingPage({
         </p>
         <div className="grid-2">
           <div className="card">
-            <span className="tag tag-green">Works on chipnet</span>
+            <span className="tag tag-green">{network === 'mainnet' ? 'With real coins' : 'Works on chipnet'}</span>
             <h3>1. Hedge contract, settled by an oracle</h3>
             <p style={{ color: 'var(--text-muted)', fontSize: '0.92rem' }}>
               Both sides lock BCH. The price that an outside oracle signs

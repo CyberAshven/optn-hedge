@@ -56,7 +56,7 @@ impl App {
     pub fn new(config: Config, store: Store) -> Result<App> {
         let servers = config.electrum_servers.clone();
         let electrum = servers.map(|servers| Electrum::new(servers, config.network));
-        let chain = electrum.map(Chain::Electrum);
+        let chain = electrum.map(Chain::from);
         App::with(config, store, chain, Http::new(), Arc::new(now_ms))
     }
 

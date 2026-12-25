@@ -71,6 +71,8 @@ pub struct Ledger {
     /// How many transactions its index has, if not all. The index knows which
     /// coins and which history belong to a script.
     pub indexed: Option<usize>,
+    /// A transaction that one chain server shows and no other one has.
+    pub made_up: Option<String>,
     /// Transactions sent by the servers, oldest first.
     pub sent: Vec<Transaction>,
     /// How many they tried to send, with the refused ones.
@@ -98,18 +100,23 @@ impl FakeChain {
         Ok(ledger)
     }
 
+    pub fn has_coins(&self, locking_bytecode: &[u8]) -> Result<bool> {
+        Ok(!self.utxos(locking_bytecode)?.is_empty())
+    }
+
     pub fn utxos(&self, locking_bytecode: &[u8]) -> Result<Vec<Utxo>> {
         let ledger = self.online()?;
         let indexed = ledger.index();
         let mut coins = Vec::new();
         for (transaction, height) in indexed {
+            let txid = transaction.txid();
             for (vout, output) in transaction.outputs.iter().enumerate() {
                 // A coin with a token is listed under its script without the token.
                 let pays = output.locking_field.ends_with(locking_bytecode);
-                let outpoint = format!("{}:{vout}", transaction.txid());
+                let outpoint = format!("{txid}:{vout}");
                 if pays && !is_spent(indexed, &outpoint) {
                     coins.push(Utxo {
-                        txid: transaction.txid(),
+                        txid: txid.clone(),
                         vout: vout as u32,
                         satoshis: output.value as i64,
                         height: *height,
@@ -143,6 +150,21 @@ impl FakeChain {
         found
             .map(|(transaction, _)| transaction.clone())
             .ok_or_else(|| Error::new("No such mempool or blockchain transaction."))
+    }
+
+    pub fn is_unspent(&self, outpoint: &str) -> Result<bool> {
+        let ledger = self.online()?;
+        let indexed = ledger.index();
+        let (txid, vout) = outpoint.split_once(':').unwrap();
+        let vout = vout.parse::<usize>().unwrap();
+        let mut found = indexed.iter().filter(|(t, _)| t.txid() == txid);
+        Ok(found.any(|(t, _)| vout < t.outputs.len()) && !is_spent(indexed, outpoint))
+    }
+
+    pub fn has(&self, txid: &str) -> Result<bool> {
+        let ledger = self.online()?;
+        let is_there = ledger.transactions.iter().any(|(t, _)| t.txid() == txid);
+        Ok(is_there && ledger.made_up.as_deref() != Some(txid))
     }
 
     pub fn tip(&self) -> Result<Tip> {
@@ -232,7 +254,9 @@ impl Ledger {
         let mut sources = Vec::new();
         for input in &transaction.inputs {
             let outpoint = input.outpoint();
-            if is_spent(&self.transactions, &outpoint) {
+            let is_real = |(t, _): &&(Transaction, i64)| Some(t.txid()) != self.made_up;
+            let mut real = self.transactions.iter().filter(is_real);
+            if real.any(|(t, _)| t.inputs.iter().any(|i| i.outpoint() == outpoint)) {
                 bail!("txn-mempool-conflict");
             }
             match self.output(&outpoint) {
@@ -821,7 +845,7 @@ fn server(
     }));
     let clock = clock.clone();
     let clock = Arc::new(move || clock.load(Ordering::Relaxed));
-    let chain = Some(Chain::Fake(chain.clone()));
+    let chain = Some(Chain::from(chain.clone()));
     Arc::new(App::with(config.unwrap(), store, chain, http, clock).unwrap())
 }
 

@@ -66,6 +66,8 @@ services:
     build:
       context: ../..
       dockerfile: Dockerfile.web
+      args:
+        VITE_MAINNET_SERVER_URL: "${MAINNET_SERVER_URL:-}"
     mem_limit: 128m
     cpus: 1
     depends_on:

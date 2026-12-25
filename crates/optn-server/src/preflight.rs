@@ -17,8 +17,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 use tokio::time::timeout;
 
-/// Above this order size it warns: nobody outside the project has audited the
-/// on-chain offer covenant yet.
+/// Above this order size it warns: nobody outside the project has audited this
+/// server yet.
 const UNAUDITED_MAX_LOTS: i64 = 100;
 const MAX_HEIGHT_SPREAD: i64 = 2;
 /// The median time past trails real time by about an hour; a server further
@@ -63,7 +63,7 @@ pub async fn run() -> Result<ExitCode> {
             let name = server.to_string();
             (
                 name,
-                Chain::Electrum(Electrum::new(vec![server], config.network)),
+                Chain::from(Electrum::new(vec![server], config.network)),
             )
         })
         .collect();
@@ -91,8 +91,8 @@ async fn check(app: &App, chains: &[(String, Chain)]) -> Report {
     match config.fees.recipients.len() {
         0 => report.add(
             "settlement fee",
-            Level::Fail,
-            "no OPTN_HEDGE_FEE_RECIPIENT_* address is set",
+            Level::Warn,
+            "no OPTN_HEDGE_FEE_RECIPIENT_* address is set, so contracts carry no fee",
         ),
         count => report.add(
             "settlement fee",
@@ -134,11 +134,18 @@ async fn check(app: &App, chains: &[(String, Chain)]) -> Report {
         "SETTLEMENT_AUTO_BROADCAST is off; payouts need somebody to send them"
     };
     report.check("automatic settlement", automatic, Level::Warn, detail);
+    let is_unaudited = on_mainnet && config.onchain_offers;
+    let detail = match config.onchain_offers {
+        true if is_unaudited => "on; nobody outside the project has audited their contract yet",
+        true => "on",
+        false => "off",
+    };
+    report.check("on-chain offers", !is_unaudited, Level::Warn, detail);
     let lots = config.max_order_lots;
     let detail = if lots <= UNAUDITED_MAX_LOTS {
         format!("MAX_ORDER_LOTS is {lots}")
     } else {
-        format!("MAX_ORDER_LOTS is {lots}; keep it at {UNAUDITED_MAX_LOTS} or less until the on-chain offer covenant has had an outside audit")
+        format!("MAX_ORDER_LOTS is {lots}; keep it at {UNAUDITED_MAX_LOTS} or less until this server has had an outside audit")
     };
     let is_small = lots <= UNAUDITED_MAX_LOTS;
     report.check("order size limit", is_small, Level::Warn, detail);
@@ -325,7 +332,7 @@ mod tests {
                     Some(tip) => fake.ledger().tip = *tip,
                     None => fake.ledger().offline = true,
                 }
-                (format!("server-{index}"), Chain::Fake(Arc::new(fake)))
+                (format!("server-{index}"), Chain::from(Arc::new(fake)))
             };
             let chains: Vec<_> = self.tips.iter().enumerate().map(chain).collect();
             let report = check(&world.app, &chains).await;
@@ -364,6 +371,7 @@ mod tests {
             "database",
             "backups",
             "automatic settlement",
+            "on-chain offers",
             "order size limit",
         ];
         assert_eq!(checks, expected);
@@ -393,7 +401,7 @@ mod tests {
         let in_a_file = file.dir.path().join("file/data");
         let no_database = file.set("DATA_DIR", in_a_file.to_str().unwrap());
         for (deployment, name, level) in [
-            (without_fees, "settlement fee", Fail),
+            (without_fees, "settlement fee", Warn),
             (other_price, "Chainlink check", Fail),
             (
                 new().set("CHAINLINK_BSC_RPC_URLS", "off"),
@@ -409,6 +417,7 @@ mod tests {
                 "automatic settlement",
                 Warn,
             ),
+            (new().set("ONCHAIN_OFFERS", "on"), "on-chain offers", Warn),
             (new().set("MAX_ORDER_LOTS", "101"), "order size limit", Warn),
             (new().set("SERIES_UNITS", "USD,XYZ"), "oracle XYZ", Fail),
         ] {
