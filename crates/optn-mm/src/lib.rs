@@ -40,7 +40,7 @@ use optn_core::offer::{sign_coins, Coin};
 use optn_core::offer_series::{OnchainOffer, OnchainOfferStatus, PreparedOfferSpend};
 use optn_core::oracle::{check_signed_price, public_oracles, Oracle, PriceMessage, SignedPrice};
 use optn_core::series::{funding_inputs_signing_digest, parse_series_id, Side};
-use optn_core::types::{Contract, ContractStatus, SessionStatus};
+use optn_core::types::{Contract, ContractStatus, FundingSession, SessionStatus};
 use optn_match::types::Order;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -278,6 +278,15 @@ impl From<optn_core::Error> for Failure {
     }
 }
 
+/// The coins that contracts wait for, of either side.
+fn coins_named_in(contracts: &[Contract]) -> impl Iterator<Item = String> + '_ {
+    let waiting = contracts
+        .iter()
+        .filter(|contract| contract.status == ContractStatus::AwaitingFunding);
+    let sessions = waiting.filter_map(|contract| contract.funding_session.as_ref());
+    sessions.flat_map(FundingSession::coins)
+}
+
 fn read<T: DeserializeOwned>(value: &Value, what: &str) -> Result<T, String> {
     T::deserialize(value).map_err(|e| format!("{what}: {e}"))
 }
@@ -358,18 +367,21 @@ impl Bot {
     pub fn handle_funding(&self, now_seconds: i64) -> Result<Vec<String>, String> {
         let me = self.key.public_key_hex();
         let mut log = Vec::new();
-        for contract in self.contracts()? {
-            let result = match funding_action(&contract, &me) {
-                FundingAction::Nothing => match self.fund_direct(&contract, now_seconds) {
+        let contracts = self.contracts()?;
+        let mut named: HashSet<String> = coins_named_in(&contracts).collect();
+        for contract in &contracts {
+            let result = match funding_action(contract, &me) {
+                FundingAction::Nothing => match self.fund_direct(contract, now_seconds) {
                     Ok(None) => continue,
                     Ok(Some(done)) => Ok(done),
                     Err(e) => Err(e),
                 },
                 FundingAction::SubmitInputs { side, order_id } => {
-                    self.commit_inputs(&contract, side, order_id, now_seconds)
+                    self.commit_inputs(contract, side, order_id, &mut named, now_seconds)
                 }
                 FundingAction::Sign { side, order_id } => {
-                    self.sign_order(&contract, side, order_id, now_seconds)
+                    let agreed = self.agreed_order(contract, &self.order(order_id)?, now_seconds);
+                    agreed.and_then(|agreed| self.sign_funding(contract, side, &agreed))
                 }
             };
             let address = &contract.contract_address;
@@ -391,23 +403,35 @@ impl Bot {
         contract: &Contract,
         side: Side,
         order_id: &str,
+        named: &mut HashSet<String>,
         now_seconds: i64,
     ) -> Result<String, String> {
         let order = self.order(order_id)?;
-        let signed = order.signed();
-        self.agreed_order(contract, &signed, now_seconds)?;
-        self.name_coins(contract, side, &order.funding_outpoints)
+        let agreed = self.agreed_order(contract, &order, now_seconds)?;
+        // When several people fill one order, each of them gets a contract. The first one uses
+        // the coins of the order up, and the others get coins that are free.
+        let held: HashSet<String> = self.coins()?.iter().map(Coin::outpoint).collect();
+        let is_left = |coin: &String| held.contains(coin) && !named.contains(coin);
+        let coins = if order.funding_outpoints.iter().all(is_left) {
+            order.funding_outpoints
+        } else {
+            self.free_coins_worth(agreed.cost_limit)?
+        };
+        let done = self.name_coins(contract, side, &coins)?;
+        named.extend(coins);
+        Ok(done)
     }
 
     /// The contract, if it is what the bot's own order asked for.
     fn agreed_order(
         &self,
         contract: &Contract,
-        order: &Order,
+        order: &BookOrder,
         now_seconds: i64,
     ) -> Result<AgreedContract, String> {
         let me = self.key.public_key_hex();
-        let own = OwnOrder::from_signed(order, &me)?;
+        let signed = order.signed();
+        let own = OwnOrder::from_signed(&signed, &me)?;
         let oracle = self.oracle_of(own.series_id)?;
         let price = self.current_price(oracle, now_seconds)?;
         let agreed = check_matched_contract(contract, &own, oracle, price, now_seconds)?;
@@ -434,34 +458,6 @@ impl Bot {
             })),
         )?;
         Ok(format!("committed {} inputs to", side.as_str()))
-    }
-
-    fn sign_order(
-        &self,
-        contract: &Contract,
-        side: Side,
-        order_id: &str,
-        now_seconds: i64,
-    ) -> Result<String, String> {
-        let session = contract.funding_session.as_ref().ok_or("no session")?;
-        let committed = session.side(side).ok_or("the bot committed no coins")?;
-        let order = self.order(order_id)?;
-        let agreed = self.agreed_order(contract, &order.signed(), now_seconds)?;
-        // The order names the coins. Their value may come from the server: a
-        // signature for a wrong value is worthless.
-        let coins = order
-            .funding_outpoints
-            .iter()
-            .map(|outpoint| {
-                let input = committed
-                    .inputs
-                    .iter()
-                    .find(|input| input.outpoint() == *outpoint)
-                    .ok_or_else(|| format!("the session misses the coin {outpoint}"))?;
-                Ok(self.coin(&input.txid, input.vout, input.satoshis))
-            })
-            .collect::<Result<Vec<Coin>, String>>()?;
-        self.sign_funding(contract, side, &agreed, &coins)
     }
 
     fn coin(&self, txid: &str, vout: u32, satoshis: i64) -> Coin {
@@ -524,21 +520,13 @@ impl Bot {
             .iter()
             .flat_map(|order| order.funding_outpoints.iter().cloned())
             .collect();
-        for contract in self.contracts()? {
-            if contract.status != ContractStatus::AwaitingFunding {
-                continue;
-            }
+        let contracts = self.contracts()?;
+        reserved.extend(coins_named_in(&contracts));
+        for contract in &contracts {
             // Matched, and the bot has not committed the coins of its order yet.
-            if let FundingAction::SubmitInputs { order_id, .. } = funding_action(&contract, &me) {
+            if let FundingAction::SubmitInputs { order_id, .. } = funding_action(contract, &me) {
                 reserved.extend(self.order(order_id)?.funding_outpoints);
             }
-            let session = contract.funding_session.iter();
-            reserved.extend(
-                session
-                    .flat_map(|session| [&session.short, &session.long])
-                    .flatten()
-                    .flat_map(|side| side.inputs.iter().map(|input| input.outpoint())),
-            );
         }
         Ok(reserved)
     }

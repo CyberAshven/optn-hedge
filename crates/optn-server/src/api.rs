@@ -227,7 +227,8 @@ pub async fn answer_within_limits(
     let mut response = match admitted {
         Ok(()) => next.run(request).await,
         Err(seconds) => {
-            let body = json!({"error": "Too many requests.", "retryAfterSeconds": seconds});
+            let error = format!("Too many requests. Try again in {seconds} seconds.");
+            let body = json!({"error": error, "retryAfterSeconds": seconds});
             let wait = [(RETRY_AFTER, seconds.to_string())];
             (StatusCode::TOO_MANY_REQUESTS, wait, Json(body)).into_response()
         }

@@ -32,8 +32,9 @@ export async function placeOrder(
 
 export async function cancelOrder(wallet: WizardConnectWallet, record: LocalOrderRecord): Promise<SeriesOrder> {
   const [core, held] = await Promise.all([loadCore(), walletCoins(wallet)]);
-  const { orderId, coins, publicKey } = record;
-  const [own] = ownFirst(held.filter((coin) => coins.includes(outpointOf(coin))), publicKey);
+  const { orderId, publicKey } = record;
+  // Any coin of the key shows whose order it is. That of the order may be in a contract, when a part of it is filled.
+  const [own] = ownFirst(held, publicKey);
   const signature = await signProof(wallet, core('proveCancel', { orderId, coins: [own] }));
   return (await api.cancelOrder(orderId, signature)).order;
 }

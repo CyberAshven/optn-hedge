@@ -200,6 +200,12 @@ impl FundingSession {
             Side::Long => &mut self.long,
         }
     }
+
+    /// The coins that the sides have named so far.
+    pub fn coins(&self) -> impl Iterator<Item = String> + '_ {
+        let sides = [&self.short, &self.long].into_iter().flatten();
+        sides.flat_map(|side| side.inputs.iter().map(FundingInput::outpoint))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

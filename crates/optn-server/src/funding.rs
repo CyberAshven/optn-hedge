@@ -90,6 +90,19 @@ impl App {
         Ok(contract)
     }
 
+    /// The first of these coins that the funding of another contract waits for.
+    /// One order can make several contracts, and its coins pay for one of them.
+    fn coin_of_another<'a>(&self, contract: &Contract, coins: &'a [String]) -> Option<&'a String> {
+        let contracts = self.store.contracts();
+        let others = contracts.iter().filter(|other| {
+            other.status == ContractStatus::AwaitingFunding
+                && other.contract_address != contract.contract_address
+        });
+        let sessions = others.filter_map(|other| other.funding_session.as_ref());
+        let named: BTreeSet<String> = sessions.flat_map(FundingSession::coins).collect();
+        coins.iter().find(|coin| named.contains(*coin))
+    }
+
     /// A side commits the coins it funds the contract with.
     pub async fn submit_funding_inputs(
         &self,
@@ -112,6 +125,9 @@ impl App {
         let outpoints = &request.outpoints;
         if !(1..=MAX_FUNDING_OUTPOINTS).contains(&outpoints.len()) {
             bail!("outpoints must list 1-{MAX_FUNDING_OUTPOINTS} \"txid:vout\" entries.");
+        }
+        if let Some(coin) = self.coin_of_another(&contract, outpoints) {
+            bail!("The coin {coin} pays for another contract. Fund that one first, then its change can pay for this one.");
         }
         self.locking_bytecode_of(&request.change_address)?;
         let digest = funding_inputs_signing_digest(
@@ -599,6 +615,32 @@ mod tests {
             let defaults = records(&world).map(|(_, defaults)| defaults);
             assert_eq!(defaults, [0, 0]);
         }
+    }
+
+    #[tokio::test]
+    async fn a_coin_pays_for_one_contract_at_a_time() {
+        let world = World::new(&[]);
+        let coin = world.fund(&world.short, COIN);
+        let name = async |contract: &Contract| {
+            let coins = vec![coin.clone()];
+            let named = world.name_coins(&contract.contract_address, Side::Short, coins);
+            named.await
+        };
+        let first = world.new_contract(WEEK).await;
+        name(&first).await.unwrap();
+        world.advance(300_000);
+        world.price_at(world.now() / 1_000, 40_000);
+        let second = world.new_contract(2 * WEEK).await;
+        let refused = name(&second).await.unwrap_err().to_string();
+        assert!(refused.contains("pays for another contract"), "{refused}");
+
+        // The other side of the first one does not show up, so the coin is free again.
+        world.advance(301_000);
+        world.app.expire_funding().await;
+        let status = |contract: &Contract| world.contract(&contract.contract_address).status;
+        assert_eq!(status(&first), ContractStatus::Voided);
+        assert_eq!(status(&second), ContractStatus::AwaitingFunding);
+        name(&second).await.unwrap();
     }
 
     #[tokio::test]

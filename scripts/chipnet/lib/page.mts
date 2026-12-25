@@ -2,15 +2,30 @@ import fs from 'node:fs';
 import { sourceOutputToRelay } from '@wizardconnect/core/hdwalletv1-serialize';
 import { relayContractFields } from '../../../apps/web/src/wallet/relaySourceOutput';
 import { ADDRESS_SCAN, type WizardConnectWallet } from '../../../apps/web/src/wallet/wizardConnect';
-import { SITE } from './common.mts';
+import { SITE, sleep } from './common.mts';
 import type { Wallet } from './wallet.mts';
 
 // The code of the page runs here without a browser. It loads its core and asks its server with `fetch`.
 const { fetch } = globalThis;
 globalThis.fetch = async (url, init) => {
   const address = new URL(String(url), SITE);
-  return address.protocol === 'file:' ? new Response(fs.readFileSync(address)) : fetch(address, init);
+  if (address.protocol === 'file:') return new Response(fs.readFileSync(address));
+  for (;;) {
+    const answer = await fetch(address, init);
+    if (answer.status !== 429) return answer;
+    // The server limits how much one address asks in a minute, and all of these wallets have the same one.
+    const { retryAfterSeconds = 10 } = (await answer.json().catch(() => ({}))) as { retryAfterSeconds?: number };
+    await sleep((retryAfterSeconds + Math.random() * 5) * 1000);
+  }
 };
+
+const kept = new Map<string, string>();
+Object.defineProperty(globalThis, 'localStorage', {
+  value: {
+    getItem: (key: string) => kept.get(key) ?? null,
+    setItem: (key: string, value: string) => void kept.set(key, value),
+  },
+});
 
 /** A test wallet as the page sees one that is connected. */
 export function connected(wallet: Wallet): WizardConnectWallet {
