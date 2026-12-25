@@ -1,6 +1,6 @@
 # Chipnet demo
 
-A public test deployment on BCH chipnet (test coins, no real value): the server, a relay for the oracle prices, the web app and the reference market maker (`crates/optn-mm`), each in a locked-down container (read-only filesystem, no Linux capabilities, non-root where the image allows, memory, CPU and process limits). Only the web container is published, on `127.0.0.1`.
+A public test deployment on BCH chipnet (test coins, no real value): the server, a relay for the oracle prices, the web app and the reference market maker (`crates/optn-mm`), each in a locked-down container (read-only filesystem, no Linux capabilities, non-root where the image allows, memory, CPU and process limits). Their network leads nowhere. Only the container `gate` is also in a normal one: it lets visitors in on `127.0.0.1`, and it lets the server reach the chain, the public oracle relay and two price feeds, which [gate.conf](gate.conf) lists. So even somebody who breaks into the server finds neither the computer it runs on nor the other devices there.
 
 1. Create `deploy/chipnet-demo/.env` (never commit it):
 
@@ -32,9 +32,19 @@ gh workflow run pages.yml
 
 `VITE_SERVER_URL=https://host.example:8443 npm run build` writes such a page to `apps/web/dist` for any other web server. While the demo is away, the page says so and keeps trying.
 
-## Update it
+## Update it, and go back
 
-`deploy/chipnet-demo/update.sh before-my-change` pulls `main`, builds it and starts it. The images that ran before stay under the tag you name, and `~/optn-hedge-backups/before-my-change/` gets a copy of the database. The site is away for a few seconds. To go back, give the old images the tag `latest` again (`docker tag optn-chipnet-demo-server:before-my-change optn-chipnet-demo-server`, the same for `oracle`, `web` and `mm`), put the copy of the database into `DEMO_DATA_DIR`, and run `docker compose -f deploy/chipnet-demo/compose.yml up -d`.
+```bash
+deploy/chipnet-demo/update.sh              # the newest main
+deploy/chipnet-demo/update.sh 1a2b3c4      # the version of that commit, for going back
+```
+
+Both build the version if this computer does not have it yet, copy the database to `~/optn-hedge-backups`, and start the version with the settings of its own commit. The site is away for a few seconds. Contracts and offers stay, because the database stays.
+
+A newer server changes the database when its format has changed, and an older one then refuses it. The script says so, and the site is away until you choose one of these:
+
+- `update.sh` puts the newer version back.
+- `update.sh 1a2b3c4 ~/optn-hedge-backups/<date>-before-<commit>` starts the older one with the copy from before the change. The site then no longer knows what was opened after that copy, and does not pay it out. The script copies the newer database first, so `update.sh main <that copy>` brings it all back.
 
 The script can keep a second site up to date as well, for example one for the local network. How that is set up is written at its top.
 

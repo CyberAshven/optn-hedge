@@ -1,6 +1,7 @@
 # Public chipnet demo: server + oracle relay + web + reference market maker, locked down.
-# Only the web container is published, and only on 127.0.0.1; put a tunnel
-# (for example `tailscale funnel`) in front of it. See README.md here.
+# Their network leads nowhere, neither to the internet nor to this computer and its neighbours. Only the gate is also
+# in a network that does. It is published on 127.0.0.1; put a tunnel (for example `tailscale funnel`) in front of it.
+# See README.md here.
 name: optn-chipnet-demo
 
 x-hardening: &hardening
@@ -33,15 +34,14 @@ services:
       # People sign by hand from phone wallets: give them more time than a bot needs.
       FUNDING_INPUTS_WINDOW_MS: "1800000"
       FUNDING_SIGNING_WINDOW_MS: "600000"
-      RATE_LIMIT_READ_PER_MIN: "3000"
       RATE_LIMIT_WRITE_PER_MIN: "120"
-      RATE_LIMIT_EXEMPT_IPS: 172.31.250.10
+      RATE_LIMIT_EXEMPT_IPS: 172.31.249.10
       BACKUP_KEEP: "8"
     volumes:
       - "${DEMO_DATA_DIR:?Set DEMO_DATA_DIR in .env}:/data"
     networks:
-      demo:
-        ipv4_address: 172.31.250.2
+      inside:
+        ipv4_address: 172.31.249.2
 
   oracle:
     <<: *hardening
@@ -56,8 +56,8 @@ services:
     volumes:
       - oracle_prices:/data
     networks:
-      demo:
-        ipv4_address: 172.31.250.4
+      inside:
+        ipv4_address: 172.31.249.4
 
   web:
     <<: *hardening
@@ -78,11 +78,36 @@ services:
       - /tmp:size=16m
       - /var/cache/nginx:size=32m
       - /var/run:size=1m
-    ports:
-      - "127.0.0.1:${DEMO_PORT:-18100}:80"
     networks:
-      demo:
-        ipv4_address: 172.31.250.3
+      inside:
+        ipv4_address: 172.31.249.3
+
+  gate:
+    <<: *hardening
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM nginx:1.27-alpine
+        COPY gate.conf /etc/nginx/nginx.conf
+        USER nginx
+        ENTRYPOINT ["nginx", "-g", "daemon off;"]
+    mem_limit: 64m
+    cpus: 1
+    depends_on:
+      - web
+    ports:
+      - "127.0.0.1:${DEMO_PORT:-18100}:8080"
+    networks:
+      outside:
+      inside:
+        ipv4_address: 172.31.249.5
+        # Whoever looks for these inside finds the gate. gate.conf has the same list.
+        aliases:
+          - chipnet.bch.ninja
+          - chipnet.imaginary.cash
+          - oracles.generalprotocols.com
+          - bsc-dataseed.binance.org
+          - bsc-rpc.publicnode.com
 
   mm:
     <<: *hardening
@@ -117,8 +142,8 @@ services:
     secrets:
       - mm_wallet
     networks:
-      demo:
-        ipv4_address: 172.31.250.10
+      inside:
+        ipv4_address: 172.31.249.10
 
 volumes:
   # Only prices that can be read again.
@@ -129,7 +154,12 @@ secrets:
     file: "${MM_WALLET_FILE:?Set MM_WALLET_FILE to the bot's chipnet key file}"
 
 networks:
-  demo:
+  inside:
+    internal: true
+    driver_opts:
+      # Without an address of its own, this computer cannot be reached from the containers either.
+      com.docker.network.bridge.inhibit_ipv4: "true"
     ipam:
       config:
-        - subnet: 172.31.250.0/24
+        - subnet: 172.31.249.0/24
+  outside:
