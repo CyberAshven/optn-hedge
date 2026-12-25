@@ -160,20 +160,21 @@ impl Venue {
     }
 }
 
-async fn chainlink(http: &Http, rpc_urls: &[String]) -> Answer {
+async fn chainlink(http: &Http, clock: &Clock, rpc_urls: &[String]) -> Answer {
     let source = "chainlink";
-    match read_feed(http, rpc_urls).await {
-        Ok(reference) => Ok(Observation {
+    let read = read_feed(http, rpc_urls, clock()).await;
+    match read.newest {
+        Some(reference) => Ok(Observation {
             source,
             group: Group::OracleNetwork,
             price: reference.price,
             spread: 0.0,
-            observed_at_ms: reference.updated_at_ms,
+            observed_at_ms: reference.at_ms,
             max_age_ms: HEARTBEAT_MS + 60_000,
         }),
-        Err(error) => Err(Rejected {
+        None => Err(Rejected {
             source,
-            reason: error.to_string(),
+            reason: read.last_error.unwrap_or_default(),
         }),
     }
 }
@@ -189,7 +190,9 @@ pub async fn read(http: &Http, clock: &Clock, usdt: bool, chainlink_rpc_urls: &[
     let (books, usdt_books, feed) = tokio::join!(
         all(books.map(|venue| venue.ask(http, clock))),
         all(usdt_books.map(|venue| venue.ask(http, clock))),
-        all(feed.into_iter().map(|rpc_urls| chainlink(http, rpc_urls))),
+        all(feed
+            .into_iter()
+            .map(|rpc_urls| chainlink(http, clock, rpc_urls))),
     );
     let mut inputs = Inputs::default();
     for answer in books.into_iter().chain(feed) {

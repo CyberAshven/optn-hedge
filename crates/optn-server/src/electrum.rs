@@ -1,7 +1,7 @@
 //! Fulcrum servers, asked over the Electrum protocol. Each of them has a
 //! connection of its own, so the next one takes over at once when one is lost.
 
-use crate::chain::{all, HistoryItem, Tip, Utxo};
+use crate::chain::{all, HistoryItem, Nft, Tip, Utxo};
 use crate::http::tls_provider;
 use optn_core::address::Network;
 use optn_core::crypto::{hash256, sha256};
@@ -300,7 +300,12 @@ struct Unspent {
 struct TokenData {
     #[serde(flatten)]
     held: TokenAmount,
-    nft: Option<IgnoredAny>,
+    nft: Option<ListedNft>,
+}
+
+#[derive(Deserialize)]
+struct ListedNft {
+    commitment: String,
 }
 
 /// Electrum names a script by its reversed SHA-256.
@@ -607,7 +612,13 @@ impl Electrum {
                     bail!("no coin can have {} satoshis", coin.value);
                 }
                 let (token, nft) = match coin.token_data {
-                    Some(TokenData { held, nft }) => (Some(held), nft),
+                    Some(TokenData { held, nft }) => {
+                        let nft = nft.map(|ListedNft { commitment }| Nft {
+                            category: held.category.clone(),
+                            commitment_hex: commitment,
+                        });
+                        (Some(held), nft)
+                    }
                     None => (None, None),
                 };
                 Ok(Utxo {
@@ -617,7 +628,7 @@ impl Electrum {
                     height: coin.height,
                     // An NFT alone comes with an amount of 0.
                     token: token.filter(|token| token.amount > 0),
-                    has_nft: nft.is_some(),
+                    nft,
                 })
             });
             coins.collect()
@@ -1022,7 +1033,7 @@ fn result_of<T: DeserializeOwned>(answer: &[u8]) -> Result<T> {
 }
 
 /// An error in the words of a server, which can be as many as it likes.
-fn in_short(words: &str) -> Error {
+pub fn in_short(words: &str) -> Error {
     Error::new(words.chars().take(MAX_TEXT).collect::<String>())
 }
 
@@ -1762,6 +1773,46 @@ mod tests {
             assert_eq!(coins.unwrap().len(), count);
             assert_eq!(server.is_doubted(), is_slow, "{count}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_listed_coin_comes_with_its_tokens() {
+        const CATEGORY: &str = "22d2f91c9b52dd81e6bf4b61253e15596feebeff8946c081b295fd8fa31aef18";
+        // An NFT in a server's own words, tokens that can be divided, both, and neither.
+        let nft = json!({"capability": "mutable", "commitment": "dbc02e6b0000"});
+        let listed = [
+            json!({"amount": "0", "category": CATEGORY, "nft": nft}),
+            json!({"amount": "9223372036854775807", "category": CATEGORY}),
+            json!({"amount": "1", "category": CATEGORY, "nft": nft}),
+            Value::Null,
+        ];
+        let listed = listed.map(|token_data| {
+            let mut coin = json!({"tx_hash": "aa", "tx_pos": 1, "value": 1_000, "height": 973_000});
+            if !token_data.is_null() {
+                coin["token_data"] = token_data;
+            }
+            coin
+        });
+        let servers = start::<1>().await;
+        servers[0].on(LIST_COINS, Reply::Result(json!(listed)));
+        let coins = electrum(&servers).utxos(&[]).await.unwrap();
+        let read = coins.iter().map(|coin| {
+            let of_ours = |category: &String| category == CATEGORY;
+            let token = coin.token.as_ref().filter(|token| of_ours(&token.category));
+            let nft = coin.nft.as_ref().filter(|nft| of_ours(&nft.category));
+            let commitment = nft.map(|nft| nft.commitment_hex.as_str());
+            (token.map(|token| token.amount), commitment)
+        });
+        let commitment = Some("dbc02e6b0000");
+        let expected = [
+            (None, commitment),
+            (Some(i64::MAX), None),
+            (Some(1), commitment),
+            (None, None),
+        ];
+        assert_eq!(read.collect::<Vec<_>>(), expected);
+        let is_plain = coins.iter().map(Utxo::is_plain);
+        assert_eq!(is_plain.collect::<Vec<_>>(), [false, false, false, true]);
     }
 
     #[tokio::test]

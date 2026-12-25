@@ -2,24 +2,83 @@
 //! with Chainlink's before a contract starts on it. While there is no fresh
 //! reference, no USD contract starts. Settlement does not depend on it; the
 //! covenant fixes that.
+//!
+//! Chainlink's price comes here from BNB Chain, and on mainnet also from the
+//! Bitcoin Cash chain. It is one source, so the two are not compared with each
+//! other: the second stands in for the first.
 
-use crate::http::Http;
-use optn_core::{bail, Error, Result};
+use crate::chain::{all, Chain};
+use crate::delphi;
+use crate::electrum::in_short;
+use crate::http::{host, Http};
+use optn_core::oracle::MAX_SIGNED_PRICE_AGE_SECONDS;
+use optn_core::{bail, number, Error, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 /// Chainlink BCH/USD on BNB Chain: a new answer at least every 900 s, 8 decimals.
 const FEED: &str = "0x43d80f616DAf0b0B42a928EeD32147dC59027D41";
 pub const HEARTBEAT_MS: i64 = 900_000;
 const LATEST_ROUND_DATA: &str = "0xfeaf968c";
-const MAX_AGE_MS: i64 = HEARTBEAT_MS + 120_000;
+/// How far ahead of the clock here a price may be, as for the prices of the oracle.
+const MAX_AHEAD_MS: i64 = MAX_SIGNED_PRICE_AGE_SECONDS * 1_000;
+
+/// Where Chainlink's price is read, the preferred place first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Way {
+    BnbChain,
+    BitcoinCash,
+}
+
+impl Way {
+    const fn max_age_ms(self) -> i64 {
+        match self {
+            Way::BnbChain => HEARTBEAT_MS + 120_000,
+            Way::BitcoinCash => delphi::MAX_AGE_MS,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Way::BnbChain => "BNB Chain",
+            Way::BitcoinCash => "the Bitcoin Cash chain",
+        }
+    }
+}
 
 /// Dollars for one BCH and when Chainlink said so.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Reference {
+    #[serde(serialize_with = "number::serialize")]
     pub price: f64,
-    pub updated_at_ms: i64,
+    pub at_ms: i64,
+    pub way: Way,
+}
+
+impl Reference {
+    pub fn is_fresh(&self, now_ms: i64) -> bool {
+        (-MAX_AHEAD_MS..=self.way.max_age_ms()).contains(&(now_ms - self.at_ms))
+    }
+}
+
+/// What was read on one way: the newest price, and what went wrong the last time.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reading {
+    pub newest: Option<Reference>,
+    pub last_error: Option<String>,
+}
+
+impl From<Result<Reference>> for Reading {
+    fn from(read: Result<Reference>) -> Reading {
+        let last_error = read.as_ref().err().map(Error::to_string);
+        let newest = read.ok();
+        Reading { newest, last_error }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -38,22 +97,17 @@ pub struct GuardStatus {
     status: Verdict,
     reference_price_usd: Option<f64>,
     reference_updated_at_ms: Option<i64>,
-    #[serde(serialize_with = "optn_core::number::serialize")]
+    reference_way: Option<Way>,
+    #[serde(serialize_with = "number::serialize")]
     max_deviation_bps: f64,
-    pub last_error: Option<String>,
-}
-
-#[derive(Default)]
-struct State {
-    reference: Option<Reference>,
-    last_error: Option<String>,
+    pub ways: BTreeMap<Way, Reading>,
 }
 
 pub struct PriceGuard {
     http: Http,
     rpc_urls: Vec<String>,
     max_deviation_bps: f64,
-    state: Mutex<State>,
+    ways: Mutex<BTreeMap<Way, Reading>>,
 }
 
 impl PriceGuard {
@@ -63,34 +117,40 @@ impl PriceGuard {
             http,
             rpc_urls,
             max_deviation_bps,
-            state: Mutex::default(),
+            ways: Mutex::default(),
         }
     }
 
-    pub async fn refresh(&self) {
+    /// Reads the price on BNB Chain and, if there is one to read it from, on the
+    /// Bitcoin Cash chain. Neither waits for the other.
+    pub async fn refresh(&self, chain: Option<&Chain>, now_ms: i64) {
         if self.rpc_urls.is_empty() {
             return;
         }
-        let read = read_feed(&self.http, &self.rpc_urls).await;
-        let mut state = self.state.lock().unwrap();
-        match read {
-            Ok(reference) => {
-                state.reference = Some(reference);
-                state.last_error = None;
+        let on_bnb_chain = async {
+            let read = read_feed(&self.http, &self.rpc_urls, now_ms).await;
+            self.keep(Way::BnbChain, read);
+        };
+        let on_bitcoin_cash = async {
+            if let Some(chain) = chain {
+                self.keep(Way::BitcoinCash, delphi::read(chain).await.into());
             }
-            Err(error) => state.last_error = Some(error.to_string()),
-        }
+        };
+        tokio::join!(on_bnb_chain, on_bitcoin_cash);
     }
 
-    fn fresh_reference(&self, now_ms: i64) -> Option<Reference> {
-        let reference = self.state.lock().unwrap().reference;
-        reference.filter(|r| now_ms - r.updated_at_ms <= MAX_AGE_MS)
+    fn keep(&self, way: Way, read: Reading) {
+        let mut ways = self.ways.lock().unwrap();
+        let reading = ways.entry(way).or_default();
+        reading.newest = read.newest.or(reading.newest);
+        reading.last_error = read.last_error;
     }
 
-    /// Dollars for one BCH and when that was said, while it is fresh.
-    pub fn reference(&self, now_ms: i64) -> Option<(f64, i64)> {
-        let reference = self.fresh_reference(now_ms);
-        reference.map(|r| (r.price, r.updated_at_ms))
+    /// Chainlink's price from the first place that has a fresh one.
+    pub fn reference(&self, now_ms: i64) -> Option<Reference> {
+        let ways = self.ways.lock().unwrap();
+        let mut newest = ways.values().filter_map(|reading| reading.newest);
+        newest.find(|reference| reference.is_fresh(now_ms))
     }
 
     fn deviation_bps(&self, reference: Reference, price: f64) -> f64 {
@@ -103,7 +163,7 @@ impl PriceGuard {
         if unit_code != "USD" || self.rpc_urls.is_empty() {
             return Ok(());
         }
-        let Some(reference) = self.fresh_reference(now_ms) else {
+        let Some(reference) = self.reference(now_ms) else {
             bail!("Chainlink's BCH/USD price, which the oracle is checked against, is out of date");
         };
         let deviation_bps = self.deviation_bps(reference, price);
@@ -119,7 +179,7 @@ impl PriceGuard {
     }
 
     pub fn status(&self, oracle_usd_price: Option<f64>, now_ms: i64) -> GuardStatus {
-        let reference = self.fresh_reference(now_ms);
+        let reference = self.reference(now_ms);
         GuardStatus {
             enabled: !self.rpc_urls.is_empty(),
             status: match (oracle_usd_price, reference) {
@@ -133,37 +193,52 @@ impl PriceGuard {
                 _ => Verdict::Unverified,
             },
             reference_price_usd: reference.map(|r| r.price),
-            reference_updated_at_ms: reference.map(|r| r.updated_at_ms),
+            reference_updated_at_ms: reference.map(|r| r.at_ms),
+            reference_way: reference.map(|r| r.way),
             max_deviation_bps: self.max_deviation_bps,
-            last_error: self.state.lock().unwrap().last_error.clone(),
+            ways: self.ways.lock().unwrap().clone(),
         }
     }
 }
 
-/// Reads the feed from the first node that answers.
-pub async fn read_feed(http: &Http, rpc_urls: &[String]) -> Result<Reference> {
+/// Asks all nodes at once. The newest price that two of them say counts, also when
+/// it is an old one: then the feed stands still, whatever a single node says. When
+/// no two agree, the only fresh price counts. The error of a node is told in any case.
+pub async fn read_feed(http: &Http, rpc_urls: &[String], now_ms: i64) -> Reading {
     let request = json!({"jsonrpc": "2.0", "id": 1, "method": "eth_call",
         "params": [{"to": FEED, "data": LATEST_ROUND_DATA}, "latest"]});
-    let mut read = Err(Error::new("There is no Chainlink node to ask"));
-    for url in rpc_urls {
-        let answer = http.fetch(url.clone(), Some(request.to_string())).await;
-        read = answer.and_then(|body| read_answer(&body));
-        if read.is_ok() {
-            break;
+    let ask = async |url: &String| {
+        let answer = http.fetch(url.clone(), Some(request.to_string())).await?;
+        read_answer(&answer).map_err(|error| Error::new(format!("{}: {error}", host(url))))
+    };
+    let mut said = Vec::new();
+    let mut last_error = None;
+    for answer in all(rpc_urls.iter().map(ask)).await {
+        match answer {
+            Ok(reference) => said.push(reference),
+            Err(error) => last_error = Some(error.to_string()),
         }
     }
-    read
+    let votes = |one: &Reference| said.iter().filter(|other| *other == one).count();
+    let agreed = said.iter().filter(|one| votes(one) > 1);
+    let mut fresh = said.iter().filter(|one| one.is_fresh(now_ms));
+    let only = fresh.next().filter(|_| fresh.next().is_none());
+    let newest = agreed.max_by_key(|one| one.at_ms).or(only);
+    let newest = newest.filter(|one| one.is_fresh(now_ms)).copied();
+    if newest.is_none() && !said.is_empty() {
+        last_error = Some("the nodes agree on no fresh price".into());
+    }
+    Reading { newest, last_error }
 }
 
 fn read_answer(body: &str) -> Result<Reference> {
-    let answer: Value = serde_json::from_str(body)
-        .map_err(|_| Error::new("Chainlink node: the answer is not JSON"))?;
+    let answer: Value =
+        serde_json::from_str(body).map_err(|_| Error::new("the answer is not JSON"))?;
     match answer["result"].as_str() {
         Some(result) => decode_round(result),
-        None => bail!(
-            "Chainlink node: {}",
-            answer["error"]["message"].as_str().unwrap_or("no result")
-        ),
+        None => Err(in_short(
+            answer["error"]["message"].as_str().unwrap_or("no result"),
+        )),
     }
 }
 
@@ -171,7 +246,7 @@ fn read_answer(body: &str) -> Result<Reference> {
 fn decode_round(result: &str) -> Result<Reference> {
     let words = hex::decode(result.trim_start_matches("0x")).unwrap_or_default();
     if words.len() != 160 {
-        bail!("Chainlink node: unexpected answer length");
+        bail!("the answer has another length than a price of Chainlink");
     }
     // A real price and a real time fit into the last 8 bytes of their word.
     let word = |index: usize| -> Option<i64> {
@@ -180,17 +255,20 @@ fn decode_round(result: &str) -> Result<Reference> {
         (high.iter().all(|&byte| byte == 0) && value > 0).then_some(value)
     };
     let (Some(price), Some(updated)) = (word(1), word(3)) else {
-        bail!("Chainlink node: the answer is not a price");
+        bail!("the answer is not a price");
     };
     Ok(Reference {
         price: price as f64 / 1e8,
-        updated_at_ms: updated.saturating_mul(1_000),
+        at_ms: updated.saturating_mul(1_000),
+        way: Way::BnbChain,
     })
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::delphi::tests::coin;
+    use crate::testing::{payment_of, FakeChain};
     use std::sync::Arc;
 
     const NOW: i64 = 1_800_000_000_000;
@@ -201,8 +279,11 @@ pub(crate) mod tests {
         format!("0x{}", words.concat())
     }
 
-    async fn guard(answers: &'static [(&'static str, i64, i64)]) -> PriceGuard {
-        let http = Http::Fake(Arc::new(move |url, body| {
+    type Answers = &'static [(&'static str, i64, i64)];
+
+    /// Every node here says something else, or nothing.
+    fn nodes_that_say(answers: Answers) -> Http {
+        Http::Fake(Arc::new(move |url, body| {
             assert!(body.unwrap().contains(FEED));
             match answers.iter().find(|(node, _, _)| *node == url) {
                 Some((_, price, updated)) => {
@@ -210,10 +291,18 @@ pub(crate) mod tests {
                 }
                 None => bail!("{url}: no answer"),
             }
-        }));
-        let guard = PriceGuard::new(http, vec!["a".into(), "b".into()], 200.0);
-        guard.refresh().await;
+        }))
+    }
+
+    async fn guard_with(nodes: &[&str], answers: Answers) -> PriceGuard {
+        let nodes = nodes.iter().map(|node| node.to_string()).collect();
+        let guard = PriceGuard::new(nodes_that_say(answers), nodes, 200.0);
+        guard.refresh(None, NOW).await;
         guard
+    }
+
+    async fn guard(answers: Answers) -> PriceGuard {
+        guard_with(&["a", "b"], answers).await
     }
 
     #[tokio::test]
@@ -232,14 +321,19 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn no_usd_contract_starts_on_an_old_reference() {
         let guard = guard(&[("a", 20_000_000_000, NOW / 1_000)]).await;
-        assert!(guard.check("USD", 200.0, NOW + MAX_AGE_MS).is_ok());
-        let late = NOW + MAX_AGE_MS + 1;
+        let longest = Way::BnbChain.max_age_ms();
+        assert_eq!(longest, 17 * 60_000);
+        assert!(guard.check("USD", 200.0, NOW + longest).is_ok());
+        let late = NOW + longest + 1;
         let refused = guard.check("USD", 200.0, late).unwrap_err().to_string();
         assert!(refused.contains("out of date"), "{refused}");
         assert!(guard.check("EUR", 200.0, late).is_ok());
         let status = guard.status(Some(200.0), late);
         assert_eq!(status.status, Verdict::Unverified);
         assert_eq!(status.reference_price_usd, None);
+        // Nor on one from the future. The clocks may differ by ten minutes.
+        assert!(guard.check("USD", 200.0, NOW - 600_000).is_ok());
+        assert!(guard.check("USD", 200.0, NOW - 600_001).is_err());
     }
 
     #[tokio::test]
@@ -247,13 +341,146 @@ pub(crate) mod tests {
         let guard = guard(&[]).await;
         assert!(guard.check("USD", 200.0, NOW).is_err());
         let status = guard.status(Some(200.0), NOW);
-        assert_eq!(status.last_error.as_deref(), Some("b: no answer"));
+        let read = &status.ways[&Way::BnbChain];
+        assert_eq!(read.last_error.as_deref(), Some("b: no answer"));
+        assert_eq!(read.newest, None);
         assert!(status.enabled);
     }
 
-    #[test]
-    fn a_guard_that_is_off_lets_every_price_pass() {
+    #[tokio::test]
+    async fn the_newest_price_that_two_nodes_say_counts() {
+        const NEW: i64 = NOW / 1_000;
+        const EARLIER: i64 = NEW - 600;
+        const LONGEST: i64 = NEW - 17 * 60;
+        const OLD: i64 = LONGEST - 1;
+        const AHEAD: i64 = NEW + 600;
+        const HIGH: i64 = 90_000_000_000;
+        const PRICE: i64 = 20_000_000_000;
+        let nodes = ["a", "b", "c", "d", "e"];
+        let nothing_fresh = Some("the nodes agree on no fresh price");
+        for (answers, price, error) in [
+            // More nodes may still say what was right before.
+            (
+                &[
+                    ("a", HIGH, EARLIER),
+                    ("b", PRICE, NEW),
+                    ("c", HIGH, EARLIER),
+                    ("d", PRICE, NEW),
+                    ("e", HIGH, EARLIER),
+                ][..],
+                Some(200.0),
+                None,
+            ),
+            // One node alone has something newer. The same price at another time is another answer.
+            (
+                &[
+                    ("a", HIGH, NEW),
+                    ("b", PRICE, EARLIER),
+                    ("c", HIGH, NEW - 1),
+                    ("d", PRICE, EARLIER),
+                ],
+                Some(200.0),
+                Some("e: no answer"),
+            ),
+            // The only fresh one, beside one that is too old or from the future.
+            (&[("a", PRICE, LONGEST)], Some(200.0), Some("e: no answer")),
+            (
+                &[("a", PRICE, NEW), ("b", HIGH, OLD)],
+                Some(200.0),
+                Some("e: no answer"),
+            ),
+            (
+                &[("a", HIGH, AHEAD + 1), ("b", PRICE, NEW)],
+                Some(200.0),
+                Some("e: no answer"),
+            ),
+            (&[("a", PRICE, OLD)], None, nothing_fresh),
+            (&[("a", PRICE, AHEAD + 1)], None, nothing_fresh),
+            // One against one.
+            (
+                &[("a", PRICE, NEW), ("b", HIGH, LONGEST)],
+                None,
+                nothing_fresh,
+            ),
+            (
+                &[("a", HIGH, AHEAD), ("b", PRICE, NEW)],
+                None,
+                nothing_fresh,
+            ),
+            // The feed stands still, and one node says that it does not.
+            (
+                &[("a", PRICE, OLD), ("b", HIGH, NEW), ("c", PRICE, OLD)],
+                None,
+                nothing_fresh,
+            ),
+        ] {
+            let guard = guard_with(&nodes, answers).await;
+            let reference = guard.reference(NOW).map(|read| read.price);
+            assert_eq!(reference, price, "{answers:?}");
+            let read = &guard.status(None, NOW).ways[&Way::BnbChain];
+            assert_eq!(read.last_error.as_deref(), error, "{answers:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_last_price_stays_while_the_nodes_disagree() {
+        const NEW: i64 = NOW / 1_000;
+        let mut guard = guard(&[("a", 20_000_000_000, NEW), ("b", 20_000_000_000, NEW)]).await;
+        guard.http = nodes_that_say(&[("a", 90_000_000_000, NEW + 60), ("b", 1, NEW + 61)]);
+        guard.refresh(None, NOW + 61_000).await;
+        assert_eq!(guard.reference(NOW + 61_000).unwrap().price, 200.0);
+        let too_late = NOW + Way::BnbChain.max_age_ms() + 1;
+        assert!(guard.check("USD", 200.0, too_late).is_err());
+        guard.http = nodes_that_say(&[("a", 20_100_000_000, NEW + 90)]);
+        guard.refresh(None, too_late).await;
+        assert_eq!(guard.reference(too_late).unwrap().price, 201.0);
+    }
+
+    #[tokio::test]
+    async fn the_bitcoin_cash_chain_stands_in_for_bnb_chain() {
+        let chain = Arc::new(FakeChain::default());
+        // Said at the same time, but it counts for longer.
+        chain.add(payment_of(vec![coin(20_100, NOW / 1_000)]));
+        let guard = guard(&[("a", 20_000_000_000, NOW / 1_000)]).await;
+        guard.refresh(Some(&chain.into()), NOW).await;
+        let read = |now| guard.reference(now).map(|r| (r.price, r.way));
+        let on_bnb_chain = Way::BnbChain.max_age_ms();
+        assert_eq!(read(NOW), Some((200.0, Way::BnbChain)));
+        assert_eq!(read(NOW + on_bnb_chain), Some((200.0, Way::BnbChain)));
+        let late = NOW + on_bnb_chain + 1;
+        assert_eq!(read(late), Some((201.0, Way::BitcoinCash)));
+        assert!(guard.check("USD", 205.0, late).is_ok());
+        assert!(guard.check("USD", 205.1, late).is_err());
+        assert_eq!(read(NOW + 3_600_000), Some((201.0, Way::BitcoinCash)));
+        assert_eq!(read(NOW + 3_600_001), None);
+        let status = serde_json::to_value(guard.status(Some(200.0), late)).unwrap();
+        assert_eq!(status["referenceWay"], "bitcoin-cash");
+        assert_eq!(status["ways"]["bnb-chain"]["newest"]["price"], 200);
+        let expected = json!({"newest": {"price": 201, "atMs": NOW, "way": "bitcoin-cash"},
+            "lastError": null});
+        assert_eq!(status["ways"]["bitcoin-cash"], expected);
+    }
+
+    #[tokio::test]
+    async fn the_last_price_stays_while_nobody_answers() {
+        let chain = Arc::new(FakeChain::default());
+        chain.add(payment_of(vec![coin(20_100, NOW / 1_000)]));
+        let guard = guard(&[]).await;
+        guard.refresh(Some(&chain.clone().into()), NOW).await;
+        chain.ledger().offline = true;
+        guard.refresh(Some(&chain.into()), NOW).await;
+        assert_eq!(guard.reference(NOW).unwrap().price, 201.0);
+        let status = guard.status(None, NOW);
+        let error = status.ways[&Way::BitcoinCash].last_error.as_deref();
+        assert_eq!(error, Some("chain server offline"));
+    }
+
+    #[tokio::test]
+    async fn a_guard_that_is_off_lets_every_price_pass() {
         let guard = PriceGuard::new(Http::new(), Vec::new(), 200.0);
+        let chain = Arc::new(FakeChain::default());
+        guard.refresh(Some(&chain.clone().into()), NOW).await;
+        assert_eq!(chain.ledger().asked, 0);
         assert!(guard.check("USD", 1.0, NOW).is_ok());
         assert!(!guard.status(Some(1.0), NOW).enabled);
     }

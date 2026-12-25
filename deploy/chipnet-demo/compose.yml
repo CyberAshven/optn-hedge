@@ -117,6 +117,9 @@ services:
           - oracles.generalprotocols.com
           - bsc-dataseed.binance.org
           - bsc-rpc.publicnode.com
+          - 1rpc.io
+          - bsc.nodereal.io
+          - bsc.blockrazor.xyz
 
   mm:
     <<: *hardening

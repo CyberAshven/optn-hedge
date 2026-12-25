@@ -1,12 +1,7 @@
 import { api } from '../api';
 import { loadCore, type Core, type Draft, type OwnedCoin } from '../core/core';
-import type {
-  ContractSide,
-  MatchedContract,
-  MutualCloseKind,
-  MutualCloseState,
-  OraclePriceTick,
-} from '../types';
+import { closingPrice, type ClosingPrice, type ClosingTerms } from '../closingPrice';
+import type { ContractSide, MatchedContract, MutualCloseState, OraclePriceTick } from '../types';
 import type { OwnPart } from './records';
 import { coinsWith, keyOf, nowSeconds, outpointOf, ownFirst, sign, signProof, walletCoins } from './sign';
 import type { WizardConnectWallet } from './wizardConnect';
@@ -88,29 +83,31 @@ export function walletSideForContract(
   return keys.includes(longMutualRedeemPublicKey) ? 'long' : null;
 }
 
+type CloseTerms = Pick<MutualCloseState, 'kind' | 'settlementPrice'>;
+
 /** What an early close on the proposed terms pays, computed here. */
 export const planClose = (
   core: Core,
   contract: MatchedContract,
   side: ContractSide,
-  { kind, settlementPrice }: Pick<MutualCloseState, 'kind' | 'settlementPrice'>,
+  { kind, settlementPrice }: CloseTerms,
 ) => core('closeContract', { contract, kind, settlementPrice, side });
 
-/** Proposes to close a contract early, at the oracle's newest price or by returning what both sides put in. */
+/** What an early close of the contract can go by now. */
+export async function readClosingPrice(terms: ClosingTerms): Promise<ClosingPrice> {
+  const [core, { oracles }, server] = await Promise.all([loadCore(), api.getOracles(), api.health()]);
+  return closingPrice(core, terms, oracles, server, nowSeconds());
+}
+
+/** Proposes to close a contract early, at a price or by returning what both sides put in. */
 export async function proposeClose(
   wallet: WizardConnectWallet,
   contract: MatchedContract,
   side: ContractSide,
-  kind: MutualCloseKind,
+  terms: CloseTerms,
 ): Promise<MatchedContract> {
-  const core = await loadCore();
-  const { oraclePublicKey } = contract;
-  const settlementPrice =
-    kind === 'refund'
-      ? undefined
-      : String(core('signedPrice', { oraclePublicKey, tick: await tickOf(contract), now: nowSeconds() }));
-  const signedTransactionHex = await sign(wallet, planClose(core, contract, side, { kind, settlementPrice }));
-  const body = { side, kind, settlementPrice, signedTransactionHex };
+  const signedTransactionHex = await sign(wallet, planClose(await loadCore(), contract, side, terms));
+  const body = { side, ...terms, signedTransactionHex };
   return (await api.submitMutualClose(contract.contractAddress, body)).contract;
 }
 

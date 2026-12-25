@@ -13,6 +13,7 @@ use crate::prices::Prices;
 use crate::public_json::to_public;
 use crate::store::Store;
 use axum::extract::ws::Utf8Bytes;
+use optn_core::address::Network;
 use optn_core::oracle::catalog_with;
 use optn_core::types::{Contract, ContractStatus};
 use optn_core::{Error, Result};
@@ -97,6 +98,13 @@ impl App {
 
     pub fn now_ms(&self) -> i64 {
         (self.clock)()
+    }
+
+    /// Reads Chainlink's price. The Bitcoin Cash chain has it on mainnet only.
+    pub async fn refresh_reference(&self) {
+        let is_mainnet = self.config.network == Network::Mainnet;
+        let chain = self.chain.as_ref().filter(|_| is_mainnet);
+        self.guard.refresh(chain, self.now_ms()).await;
     }
 
     pub fn now_seconds(&self) -> i64 {

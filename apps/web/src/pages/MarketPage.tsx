@@ -157,7 +157,10 @@ export function MarketPage({ hasOptions }: { hasOptions: boolean }) {
 function PriceNow({ market: { oracle, chainlink, asOfMs } }: { market: MarketSummary }) {
   const sources = [
     { name: 'BCH now, signed by the oracle', at: oracle },
-    { name: 'Chainlink, to check the oracle', at: chainlink },
+    {
+      name: `Chainlink${chainlink?.way === 'bitcoin-cash' ? ' on Bitcoin Cash' : ''}, to check the oracle`,
+      at: chainlink,
+    },
   ];
   return (
     <div className="stat-grid" style={{ marginTop: 14, maxWidth: 560 }}>

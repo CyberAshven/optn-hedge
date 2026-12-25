@@ -10,6 +10,7 @@ mod backup;
 mod chain;
 mod close;
 mod config;
+mod delphi;
 mod electrum;
 mod faucet;
 mod funding;

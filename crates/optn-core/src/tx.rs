@@ -13,7 +13,7 @@ pub const SIGHASH_ALL_UTXOS_FORKID: u8 = 0x61;
 pub const SEQUENCE_FINAL: u32 = 0xffff_ffff;
 
 /// First byte of a locking field that carries CashTokens.
-const TOKEN_PREFIX: u8 = 0xef;
+pub const TOKEN_PREFIX: u8 = 0xef;
 /// Bits of the byte after the token category.
 const HAS_AMOUNT: u8 = 0x10;
 const HAS_NFT: u8 = 0x20;

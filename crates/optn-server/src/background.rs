@@ -6,6 +6,7 @@ use crate::app::App;
 use crate::backup;
 use crate::electrum::LOOK_EVERY;
 use serde_json::json;
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
@@ -42,6 +43,15 @@ impl Rounds {
     }
 }
 
+/// For work that waits for others who may not answer: the end of the server need not wait for it.
+async fn unless_stopped(stop: &Stop, work: impl Future<Output = ()>) {
+    let mut stop = stop.clone();
+    tokio::select! {
+        _ = stop.wait_for(|stop| *stop) => {}
+        () = work => {}
+    }
+}
+
 /// Starts every job. They end after `stop` turns true, each at the end of its round.
 pub fn start(app: &Arc<App>, stop: &Stop) -> JoinSet<()> {
     let mut jobs = JoinSet::new();
@@ -51,13 +61,21 @@ pub fn start(app: &Arc<App>, stop: &Stop) -> JoinSet<()> {
     let (this, mut rounds) = every(app.config.oracle_poll);
     jobs.spawn(async move {
         while rounds.next().await {
-            tokio::join!(this.guard.refresh(), this.prices.refresh_all());
+            this.prices.refresh_all().await;
             this.publish(json!({
                 "type": "prices",
                 "ticks": this.prices.ticks(),
                 "oracleStatus": this.prices.status(),
             }));
             priced.send_replace(());
+        }
+    });
+
+    let (this, mut rounds) = every(app.config.oracle_poll);
+    let stopping = stop.clone();
+    jobs.spawn(async move {
+        while rounds.next().await {
+            unless_stopped(&stopping, this.refresh_reference()).await;
         }
     });
 
@@ -70,15 +88,11 @@ pub fn start(app: &Arc<App>, stop: &Stop) -> JoinSet<()> {
 
     if app.chain.is_some() {
         let (this, mut rounds) = every(LOOK_EVERY);
-        let mut stopping = stop.clone();
+        let stopping = stop.clone();
         jobs.spawn(async move {
             while rounds.next().await {
-                let look = async { this.chain.as_ref().expect("checked above").look().await };
-                // It waits for servers that do not answer, and the end of the server need not.
-                tokio::select! {
-                    _ = stopping.wait_for(|stop| *stop) => {}
-                    () = look => {}
-                }
+                let look = this.chain.as_ref().expect("checked above").look();
+                unless_stopped(&stopping, look).await;
             }
         });
 
@@ -168,6 +182,32 @@ mod tests {
     use tokio::time::timeout;
 
     const PATIENCE: Duration = Duration::from_secs(20);
+
+    #[tokio::test]
+    async fn the_price_of_chainlink_is_read_again_and_again() {
+        let settings = [
+            ("CHAINLINK_BSC_RPC_URLS", "https://node"),
+            ("ORACLE_POLL_MS", "5"),
+        ];
+        let world = World::new(&settings);
+        let (stop, stopping) = watch::channel(false);
+        let mut jobs = start(&world.app, &stopping);
+        for price in [400, 410] {
+            world.chainlink_says(price);
+            let is_read = || {
+                let reference = world.app.guard.reference(world.now());
+                reference.is_some_and(|reference| reference.price == price as f64)
+            };
+            let reading = async {
+                while !is_read() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            };
+            timeout(PATIENCE, reading).await.expect("the price is read");
+        }
+        stop.send_replace(true);
+        while jobs.join_next().await.is_some() {}
+    }
 
     /// With nobody asking for anything, the server clears the auction, matches
     /// offers, settles, sends expired offers and options home, forgets them after

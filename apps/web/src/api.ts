@@ -147,6 +147,8 @@ export const api = {
   health: () =>
     jsonFetch<{
       network: 'mainnet' | 'chipnet';
+      /** The time at the server. */
+      nowMs: number;
       batchAuction?: boolean;
       onchainOffers?: boolean;
       chainVerification?: boolean;

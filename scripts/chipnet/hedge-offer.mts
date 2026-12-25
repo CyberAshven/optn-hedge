@@ -46,7 +46,7 @@ async function closeTogether(first: Browser, second: Browser, contract: string):
     await page.press(new RegExp(contract.slice(8, 22)));
     await page.waitForText(/Close early/, 60, 'the form');
   }
-  await first.press(/Propose early close at the current price/);
+  await first.press(/Propose early close at/);
   await first.waitForText(/You signed. Waiting for the other side/, 120, 'the proposal');
   await second.press(/Sign and close now/);
   await second.waitForText(/Closed early in transaction.*/, 120, 'the end of the contract');

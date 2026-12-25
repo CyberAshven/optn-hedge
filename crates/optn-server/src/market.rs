@@ -4,6 +4,7 @@
 //! none is liquidated by it. `docs/market.md` describes the numbers.
 
 use crate::app::App;
+use crate::guard::Reference;
 use crate::records::{OptionStatus, OrderStatus, StoredOption};
 use optn_core::address::Network;
 use optn_core::market::{best, hedge_price, option_level, Deal, Level};
@@ -33,7 +34,7 @@ pub struct Market {
     pub as_of_ms: i64,
     /// Dollars for one BCH outside of this order book.
     pub oracle: Option<PriceAt>,
-    pub chainlink: Option<PriceAt>,
+    pub chainlink: Option<Reference>,
     /// The contract with an oracle: the signed price, less or plus the premium in the book.
     pub hedges: Vec<HedgeMarket>,
     /// The contract without one: what the offers say, and nothing else.
@@ -196,7 +197,6 @@ impl App {
         let now = self.now_ms();
         let usd = self.prices.oracle_for_unit("USD").ok();
         let oracle = usd.and_then(|oracle| self.prices.tick(&oracle.public_key));
-        let chainlink = self.guard.reference(now);
         let series = list_series_ids(&self.config.series_units);
         let series = series.iter().filter_map(|id| parse_series_id(id).ok());
         let hedges = series.filter(|series| series.product() == Product::Hedge);
@@ -205,7 +205,7 @@ impl App {
             network: self.config.network,
             as_of_ms: now,
             oracle: oracle.as_ref().map(price_of),
-            chainlink: chainlink.map(|(price, at_ms)| PriceAt { price, at_ms }),
+            chainlink: self.guard.reference(now),
             hedges: hedges.filter_map(|s| self.hedge_market(&s).ok()).collect(),
             options: tokens.flat_map(|t| self.option_markets(t)).collect(),
         }

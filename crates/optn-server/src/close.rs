@@ -5,6 +5,7 @@
 use crate::app::App;
 use crate::watcher::settled;
 use optn_core::mutual_close::{plan_mutual_close, ClosePlan};
+use optn_core::oracle::MAX_SIGNED_PRICE_AGE_SECONDS;
 use optn_core::types::{
     Contract, ContractStatus, MutualClose, MutualCloseKind, PerSide, SessionStatus, SettlementType,
     Side,
@@ -18,7 +19,7 @@ pub struct MutualCloseRequest {
     pub side: Side,
     /// Set to propose terms; left out to sign the open proposal.
     pub kind: Option<MutualCloseKind>,
-    /// For an early maturation. Default: the oracle's newest price.
+    /// For an early maturation. Default: what [`App::closing_price`] says.
     #[serde(default, with = "number::option_text")]
     pub settlement_price: Option<i64>,
     /// A 65-byte Schnorr signature over the close, in hex ...
@@ -27,12 +28,22 @@ pub struct MutualCloseRequest {
     pub signed_transaction_hex: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PriceSource {
+    Oracle,
+    Chainlink,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClosePreview {
     kind: MutualCloseKind,
     #[serde(with = "number::option_text", skip_serializing_if = "Option::is_none")]
     settlement_price: Option<i64>,
+    /// Whose price that is, when the request names none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    settlement_price_from: Option<PriceSource>,
     #[serde(with = "number::text")]
     short_payout_satoshis: i64,
     #[serde(with = "number::text")]
@@ -76,24 +87,47 @@ impl App {
         }
     }
 
+    /// What an early close goes by when nobody names a price: the newest price of the oracle.
+    /// When that is so old that no wallet page would sign it any more, it is Chainlink's price,
+    /// which exists for dollars only.
+    async fn closing_price(&self, contract: &Contract) -> Result<(i64, PriceSource)> {
+        let oracle = self.prices.oracle(&contract.oracle_public_key)?;
+        let newest = self.prices.latest_tick(oracle).await.ok();
+        let oldest = self.now_seconds() - MAX_SIGNED_PRICE_AGE_SECONDS;
+        if let Some(tick) = newest.filter(|tick| tick.message_timestamp >= oldest) {
+            return Ok((tick.price_value, PriceSource::Oracle));
+        }
+        let is_usd = oracle.unit_code == "USD";
+        let Some(reference) = self.guard.reference(self.now_ms()).filter(|_| is_usd) else {
+            bail!("The oracle has signed no price in the last ten minutes, and there is no other one to go by. Name a settlementPrice, or propose a refund.");
+        };
+        let price = reference.price * oracle.attestation_scaling as f64;
+        Ok((price.round() as i64, PriceSource::Chainlink))
+    }
+
+    /// The close, and whose price it goes by when the request names none.
     async fn plan_close(
         &self,
         contract: &Contract,
         kind: MutualCloseKind,
         price: Option<i64>,
-    ) -> Result<ClosePlan> {
-        let price = match (kind, price) {
-            (MutualCloseKind::Refund, _) => None,
+    ) -> Result<(ClosePlan, Option<PriceSource>)> {
+        let (price, source) = match (kind, price) {
+            (MutualCloseKind::Refund, _) => (None, None),
             (_, Some(price)) if price <= 0 => {
                 bail!("settlementPrice must be a positive integer in oracle units.")
             }
-            (_, Some(price)) => Some(price),
+            (_, Some(price)) => (Some(price), None),
             (_, None) => {
-                let oracle = self.prices.oracle(&contract.oracle_public_key)?;
-                Some(self.prices.latest_tick(oracle).await?.price_value)
+                let (price, source) = self.closing_price(contract).await?;
+                // Beyond its limits the contract pays the same as at the limit.
+                let price = price
+                    .min(contract.high_liquidation_price)
+                    .max(contract.low_liquidation_price);
+                (Some(price), Some(source))
             }
         };
-        plan_mutual_close(contract, kind, price)
+        Ok((plan_mutual_close(contract, kind, price)?, source))
     }
 
     /// Terms and transaction of a close. Nothing is stored.
@@ -104,10 +138,11 @@ impl App {
         price: Option<i64>,
     ) -> Result<ClosePreview> {
         let contract = self.closable(address)?;
-        let plan = self.plan_close(&contract, kind, price).await?;
+        let (plan, source) = self.plan_close(&contract, kind, price).await?;
         Ok(ClosePreview {
             kind,
             settlement_price: plan.settlement_price,
+            settlement_price_from: source,
             short_payout_satoshis: plan.payouts.short as i64,
             long_payout_satoshis: plan.payouts.long as i64,
             unsigned_transaction_hex: plan.unsigned_hex(),
@@ -138,7 +173,7 @@ impl App {
                 bail!("The counterparty already signed a proposal; sign theirs (omit kind) or wait until it expires.")
             }
             (Some(kind), _) => {
-                let plan = self
+                let (plan, _) = self
                     .plan_close(&contract, kind, request.settlement_price)
                     .await?;
                 let close = MutualClose {
@@ -313,6 +348,79 @@ mod tests {
         assert!((97_560_000..97_562_000).contains(&close.short_payout_satoshis));
         let refused = setup.propose(Side::Short, 41_000).await.unwrap_err();
         assert!(refused.to_string().contains("Contract is settled"));
+    }
+
+    #[tokio::test]
+    async fn chainlink_names_the_price_when_the_oracle_is_silent() {
+        let world = World::new(&[("CHAINLINK_BSC_RPC_URLS", "https://node")]);
+        world.chainlink_reports(400).await;
+        let contract = world.funded_contract(WEEK).await;
+        let setup = Setup { world, contract };
+        let (world, address) = (&setup.world, &setup.contract.contract_address);
+        let kind = MutualCloseKind::EarlyMaturation;
+        let preview = async |price| {
+            let preview = world.app.preview_close(address, kind, price).await;
+            preview.map(|preview| (preview.settlement_price, preview.settlement_price_from))
+        };
+        let said_at = world.next_price(40_500).message.timestamp;
+        world.set_clock((said_at + 600) * 1_000);
+        world.chainlink_reports(410).await;
+        let by_oracle = (Some(40_500), Some(PriceSource::Oracle));
+        assert_eq!(preview(None).await, Ok(by_oracle));
+        world.set_clock((said_at + 601) * 1_000);
+        let by_chainlink = (Some(41_000), Some(PriceSource::Chainlink));
+        assert_eq!(preview(None).await, Ok(by_chainlink));
+        // Whoever names a price gets that one.
+        assert_eq!(preview(Some(39_000)).await, Ok((Some(39_000), None)));
+
+        // Both sides sign it like any other price.
+        let (contract, short) = (&setup.contract, &world.short);
+        let mut proposal = signed_close(contract, Side::Short, short, EARLY, Some(41_000));
+        proposal.settlement_price = None;
+        let proposed = setup.submit(proposal).await.unwrap();
+        assert_eq!(
+            proposed.mutual_close.unwrap().settlement_price,
+            Some(41_000)
+        );
+
+        // Beyond the limits of the contract it is the limit.
+        let low = contract.low_liquidation_price;
+        let high = contract.high_liquidation_price;
+        for (dollars, price) in [
+            (low / 100 + 1, low + 100),
+            (low / 100, low),
+            (low / 100 - 1, low),
+            (high / 100 - 1, high - 100),
+            (high / 100, high),
+            (high / 100 + 1, high),
+        ] {
+            world.chainlink_reports(dollars).await;
+            let expected = (Some(price), Some(PriceSource::Chainlink));
+            assert_eq!(preview(None).await, Ok(expected), "{dollars}");
+        }
+
+        // Chainlink's price gets old as well, and then nobody guesses.
+        world.advance(17 * 60_000);
+        assert!(preview(None).await.is_ok());
+        world.advance(1_000);
+        let refused = preview(None).await.unwrap_err().to_string();
+        assert!(refused.contains("propose a refund"), "{refused}");
+        assert!(preview(Some(39_000)).await.is_ok());
+        let refund = world
+            .app
+            .preview_close(address, MutualCloseKind::Refund, None);
+        assert_eq!(refund.await.unwrap().settlement_price_from, None);
+        world.price_at(world.now() / 1_000, 42_000);
+        assert_eq!(preview(None).await.unwrap().0, Some(42_000));
+
+        // Chainlink has a price in dollars only.
+        world.chainlink_reports(420).await;
+        let euro = world.app.prices.oracle_for_unit("EUR").unwrap();
+        let in_euros = Contract {
+            oracle_public_key: euro.public_key.clone(),
+            ..setup.contract.clone()
+        };
+        assert!(world.app.closing_price(&in_euros).await.is_err());
     }
 
     #[tokio::test]

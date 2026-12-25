@@ -20,7 +20,7 @@ This document tracks everything required to take **OPTN Hedge** from its current
 | Atomic Collaborative P2P Funding + WizardConnect | Done | Both traders fund one transaction from their wallets; signing window, price-move guard, default handling; verified on chipnet. Real Paytaca/Selene run still to do |
 | Electrum/Fulcrum UTXO Verification & Auto-Broadcast Settlement | Done | Funding checked on chain; liquidation/maturation payouts broadcast automatically; verified on chipnet (maturation payout tx `d1059588…1475`) |
 | On-chain offers (offer covenant, indexer, matcher, web page, bot takes) | Built, not audited | CashScript covenant in `contracts/`; every spending path tested in the BCH 2026 VM and against the vendored library; fills, takes, cancel, refund and settlement run on chipnet 2026-12-22. Needs an outside audit before the size cap is lifted |
-| Start-price check against Chainlink | Done | No new contracts while the settlement oracle and Chainlink's BCH/USD differ by more than 2%, or while Chainlink cannot be read |
+| Start-price check against Chainlink | Done | No new contracts while the settlement oracle and Chainlink's BCH/USD differ by more than 2%, or while Chainlink cannot be read. Read from five nodes of BNB Chain, and on mainnet from the Bitcoin Cash chain when they have no fresh price |
 | Deployment check (`optn-server preflight`) | Done | Payout addresses, Electrum servers, oracle age and end date, price check, database, backups, size cap |
 | CI (`.github/workflows/ci.yml`) | Done | Rust, web page, contract rebuild, and Docker images on every pull request |
 | Mutual Early Redemption (Cooperative Close) | Done | Server + wallet panel; verified on chipnet; real-wallet contract-input signing still to test |

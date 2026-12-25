@@ -6,6 +6,7 @@ use crate::app::App;
 use crate::chain::{Chain, Tip};
 use crate::config::Config;
 use crate::electrum::Electrum;
+use crate::guard::{Reading, Way};
 use crate::orderbook::MAX_START_AGE_PERIODS;
 use crate::store::Store;
 use optn_core::address::Network;
@@ -198,7 +199,7 @@ async fn check_chain(app: &App, chains: &[(String, Chain)], report: &mut Report)
 
 async fn check_prices(app: &App, report: &mut Report) {
     let longest = TENORS.map(tenor_seconds).into_iter().max().unwrap_or(0);
-    app.guard.refresh().await;
+    app.refresh_reference().await;
     for unit in &app.config.series_units {
         let Ok(oracle) = app.prices.oracle_for_unit(unit) else {
             report.add(
@@ -236,16 +237,28 @@ async fn check_prices(app: &App, report: &mut Report) {
             report.add(name, Level::Warn, "switched off");
             continue;
         }
-        match app.guard.check(unit, tick.human_price, app.now_ms()) {
+        let now = app.now_ms();
+        for (way, reading) in app.guard.status(None, now).ways {
+            check_way(way, reading, now, report);
+        }
+        match app.guard.check(unit, tick.human_price, now) {
             Ok(()) => report.add(name, Level::Ok, "agrees"),
-            Err(reason) => {
-                let status = app.guard.status(None, app.now_ms());
-                let last_error = status.last_error.map(|error| format!(" ({error})"));
-                let detail = format!("{reason}{}", last_error.unwrap_or_default());
-                report.add(name, Level::Fail, detail);
-            }
+            Err(reason) => report.add(name, Level::Fail, reason.to_string()),
         }
     }
+}
+
+/// A failure on one way is a warning only, because the other one may stand in.
+fn check_way(way: Way, reading: Reading, now_ms: i64, report: &mut Report) {
+    let is_fresh = reading.newest.is_some_and(|newest| newest.is_fresh(now_ms));
+    let is_well = is_fresh && reading.last_error.is_none();
+    let price = reading.newest.map(|newest| {
+        let minutes = (now_ms - newest.at_ms).max(0) / 60_000;
+        format!("{:.2}, {minutes} minutes old", newest.price)
+    });
+    let detail: Vec<_> = price.into_iter().chain(reading.last_error).collect();
+    let name = format!("Chainlink on {}", way.name());
+    report.check(&name, is_well, Level::Warn, detail.join("; "));
 }
 
 fn try_writing(dir: &Path) -> Result<()> {
@@ -266,7 +279,8 @@ fn is_inside(dir: &Path, parent: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{FakeChain, TempDir, World, DAY, START};
+    use crate::delphi::tests::coin;
+    use crate::testing::{payment_of, FakeChain, TempDir, World, DAY, START};
     use optn_core::address::p2pkh_address;
     use std::sync::Arc;
 
@@ -276,6 +290,8 @@ mod tests {
         dir: TempDir,
         settings: Vec<(&'static str, String)>,
         chainlink_usd: i64,
+        /// Minutes since the price on the Bitcoin Cash chain.
+        delphi_age: Option<i64>,
         price_age: i64,
         tips: Vec<Option<Tip>>,
     }
@@ -301,6 +317,7 @@ mod tests {
                 ],
                 dir,
                 chainlink_usd: 400,
+                delphi_age: Some(60),
                 price_age: 120,
                 tips: vec![Some(tip); 2],
             }
@@ -325,6 +342,10 @@ mod tests {
                 .collect();
             let world = World::new(&settings);
             world.set_clock((START + self.price_age) * 1_000);
+            if let Some(minutes) = self.delphi_age {
+                let said_at = START + self.price_age - minutes * 60;
+                world.chain.add(payment_of(vec![coin(40_000, said_at)]));
+            }
             world.chainlink_reports(self.chainlink_usd).await;
             let chain = |(index, tip): (usize, &Option<Tip>)| {
                 let fake = FakeChain::default();
@@ -367,6 +388,8 @@ mod tests {
             "chain server-1",
             "oracle USD end date",
             "oracle USD price",
+            "Chainlink on BNB Chain",
+            "Chainlink on the Bitcoin Cash chain",
             "Chainlink check",
             "database",
             "backups",
@@ -393,6 +416,10 @@ mod tests {
         other_price.chainlink_usd = 420;
         let mut old_price = new();
         old_price.price_age = 121;
+        let mut old_delphi = new();
+        old_delphi.delphi_age = Some(61);
+        let mut no_delphi = new();
+        no_delphi.delphi_age = None;
         let inside = new();
         let data_dir = inside.dir.path().join("data/backups");
         let inside = inside.set("BACKUP_DIR", data_dir.to_str().unwrap());
@@ -409,6 +436,8 @@ mod tests {
                 Warn,
             ),
             (old_price, "oracle USD price", Fail),
+            (old_delphi, "Chainlink on the Bitcoin Cash chain", Warn),
+            (no_delphi, "Chainlink on the Bitcoin Cash chain", Warn),
             (new().set("BACKUP_DIR", "off"), "backups", Fail),
             (inside, "backups", Warn),
             (no_database, "database", Fail),
@@ -423,13 +452,15 @@ mod tests {
         ] {
             assert_eq!(deployment.findings().await, [(name.to_string(), level)]);
         }
-        let chipnet = new()
+        // The price token exists on mainnet only, so nobody looks for it here.
+        let mut chipnet = new()
             .set("BCH_NETWORK", "chipnet")
             .set(
                 "OPTN_HEDGE_FEE_RECIPIENT_1",
                 &p2pkh_address("bchtest", &[1; 20]),
             )
             .set("OPTN_HEDGE_FEE_RECIPIENT_2", "");
+        chipnet.delphi_age = None;
         assert_eq!(chipnet.findings().await, [("network".to_string(), Warn)]);
     }
 

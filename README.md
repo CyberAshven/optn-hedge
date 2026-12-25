@@ -102,7 +102,7 @@ On-chain offers have their own routes under `/api/v1/onchain-offers`, listed in 
 | POST | `/api/v1/contracts/:address/funding/inputs` | A side commits its coins and change address (signed) |
 | POST | `/api/v1/contracts/:address/funding/signature` | A side returns its wallet-signed funding tx |
 | POST | `/api/v1/contracts/:address/settle` | Broadcast a ready settlement |
-| GET | `/api/v1/contracts/:address/mutual-close/preview` | Terms and unsigned tx for an early close (`kind=early_maturation` or `refund`, optional `settlementPrice`) |
+| GET | `/api/v1/contracts/:address/mutual-close/preview` | Terms and unsigned tx for an early close (`kind=early_maturation` or `refund`, optional `settlementPrice`). Without a price it takes the oracle's newest one, or Chainlink's when the oracle is silent, and `settlementPriceFrom` says which |
 | POST | `/api/v1/contracts/:address/mutual-close` | Propose an early close (with `kind`) or sign the open one; broadcasts once both sides signed |
 
 The signing digests are `order_signing_digest` and `cancel_signing_digest` in `crates/optn-match/src/digest.rs` and `funding_inputs_signing_digest` in `crates/optn-core/src/series.rs`. A signature can be:
@@ -216,9 +216,13 @@ For a first mainnet run set `MAX_ORDER_LOTS` (1 lot is 10 USD), and raise it aft
 
 `OWN_ELECTRUM_SERVERS=host:50001` puts a Fulcrum server of your own in front of the public ones, which then stand in for it. The first server in the list that is well does the work. All of them are asked for their height every 30 seconds, and a server that was left out gets its place back by itself. One that is slow, answers something that cannot be, or refuses what another one answers, is asked after the others for five minutes. What matters takes two of them, as long as two answer: a refusal counts when a second server refuses as well, and a payment into or out of a contract counts when a second server knows its transaction. A transaction goes to three servers at once and counts as sent when one of them takes it. Questions with answers of many megabytes have up to three connections to each server to themselves, because Fulcrum hangs up on whoever has too much waiting. `chainServers` in `/api/v1/health` says how many are listed, how many answer and are up to date, and the height; the log names them. With `ELECTRUM_SERVERS=none` as well, only your own servers are asked.
 
-### Start-price check
+### Prices from Chainlink
 
-`CHAINLINK_BSC_RPC_URLS` lists the BNB Chain endpoints used to read Chainlink's BCH/USD price (`off` disables the check) and `PRICE_GUARD_MAX_DEVIATION_BPS` sets the largest accepted difference (default 200). While the prices disagree, or while Chainlink cannot be read, the server opens no new USD contracts, and `/api/v1/health` shows why. Orders and offers stay where they are, and open contracts settle as usual.
+A USD contract starts at the price that its oracle signed, if Chainlink's BCH/USD price is close to it. `CHAINLINK_BSC_RPC_URLS` lists the nodes of BNB Chain that the server reads Chainlink from. It asks all of them at once, and the newest price that two of them say counts. When no two agree, the only fresh one does. On mainnet the same price also lies on the Bitcoin Cash chain, in the token [Delphi](https://docs.riftenlabs.com/delphi/) by Riften Labs, and the server reads it through its chain servers. That one stands in while BNB Chain has no price from the last 17 minutes. It is renewed about three times an hour, so it counts for an hour. The two are one source on two ways, so they are not compared with each other.
+
+`PRICE_GUARD_MAX_DEVIATION_BPS` sets the largest accepted difference (default 200), and `CHAINLINK_BSC_RPC_URLS=off` switches the check off. While the prices disagree, or while there is no fresh price from Chainlink, the server opens no new USD contracts. `priceGuard` in `/api/v1/health` shows why, and what was read where. Orders and offers stay where they are, and open contracts settle as usual.
+
+When the oracle has signed nothing for ten minutes, Chainlink's price is what the page proposes for an early close of a contract in dollars, and the page says so. Where that price lies beyond a limit of the contract, the page proposes the limit, because the contract pays the same there. It counts only if both sides sign, and the bot does not sign while the oracle is silent. Chainlink never pays out a contract by itself.
 
 ### Abuse limits
 

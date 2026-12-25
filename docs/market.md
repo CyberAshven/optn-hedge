@@ -37,7 +37,7 @@ The leveraged series and the offers on the Orderbook page are not in it. The Ord
   "network": "chipnet",
   "asOfMs": 1798049183657,
   "oracle": { "price": 182.55, "atMs": 1798049167000 },
-  "chainlink": { "price": 182.49, "atMs": 1798048781000 },
+  "chainlink": { "price": 182.49, "atMs": 1798048781000, "way": "bnb-chain" },
   "hedges": [
     {
       "seriesId": "USD-HEDGE-7D",
@@ -68,6 +68,7 @@ The leveraged series and the offers on the Orderbook page are not in it. The Ord
 | --- | --- |
 | `network` | On `chipnet` all coins are test coins, and the prices say nothing about the real market |
 | `oracle`, `chainlink` | Dollars for one BCH from outside of this order book, and when they were set. `null` without one |
+| `way` | Where Chainlink's price was read: `bnb-chain`, or `bitcoin-cash` while there is no fresh one on BNB Chain (mainnet only) |
 | `sell`, `buy` | The best offer to take on each side, or `null` |
 | `price`, `spread`, `middle` | In the currency of the series (`unitCode`), or in the dollar token (`category`), for one BCH |
 | `satoshis` | So much BCH is on offer at this price or a better one |
