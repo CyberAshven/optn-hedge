@@ -6,8 +6,10 @@ unfilled remainders and the rejected orders. It is a pure function with no
 I/O: anyone holding a published batch input can re-run it and check the
 published result byte for byte.
 
-Background: see sections 2 and 3 of `MATCHING_ENGINE_PLAN.md` at the
-repository root.
+Why batches: a contract starts at a price that the oracle has signed. If
+orders were matched as they come in, the quickest could trade against offers
+that were made before the price moved. In a batch nobody knows the start
+price yet, and being faster brings nothing.
 
 ## Model
 
@@ -113,8 +115,7 @@ filled partially.
 
 So orders strictly better than `p` are filled first, and orders exactly at
 `p` on the side with more volume are rationed by time priority (`seq`).
-The plan document also mentions pro-rata; version 1 uses time priority
-only.
+Nothing is shared out pro rata.
 
 Edge case: the tie-breaks can pick a `p` at which the larger side has no
 order exactly at `p` (example: shorts 3 @ 100 and 4 @ 100, long 5 @ 50,
