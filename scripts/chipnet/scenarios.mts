@@ -293,7 +293,9 @@ const SCENARIOS: Scenario[] = [
       keep((await trader.fund(contractAddress)).fundingTxId);
       const settled = await trader.settled(contractAddress, 8_400);
       keep(settled.settlementTxId);
-      return `Paid out at the end (${settled.settlementType}), contract ${contractAddress}`;
+      if (settled.settlementType !== 'maturation') throw new Error(`It ended as ${settled.settlementType}.`);
+      log('To check the payout: settlement.mts', contractAddress);
+      return 'Paid out at its end, without either side signing again';
     },
   },
   {

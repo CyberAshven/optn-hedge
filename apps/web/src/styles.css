@@ -472,6 +472,13 @@ th {
   gap: 8px;
 }
 
+/* On a narrow screen it stands above the list: it may wait for the coins of the reader, and there is little time. */
+@media (max-width: 980px) {
+  .opened-contract {
+    order: -1;
+  }
+}
+
 .contract-list + .contract-list {
   margin-top: 24px;
 }
