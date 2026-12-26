@@ -26,7 +26,7 @@ use tokio_tungstenite::{client_async_with_config, WebSocketStream};
 /// with a hundred others, and none of them waits for this to pass.
 pub const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 120 } else { 10 });
 /// Longest message read. An event with the copy of a contract has about 1,000 bytes.
-const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 /// A relay that says more than this in answer to one thing is hung up on.
 const MAX_HEARD: usize = 1_000;
 
@@ -223,9 +223,10 @@ impl Relay {
 }
 
 impl Talk {
-    /// The events that match the filter, as far as the relay shows them. Those that their author
-    /// did not sign are left out.
-    pub async fn ask(&mut self, filter: &Value) -> Result<Vec<Event>> {
+    /// What the relay shows of this author when it is asked with the filter. It can send anything, so
+    /// only what the author signed is kept. Whether that fits the filter is for the caller to see.
+    pub async fn ask(&mut self, author: &str, mut filter: Value) -> Result<Vec<Event>> {
+        filter["authors"] = json!([author]);
         self.questions += 1;
         let number = self.questions.to_string();
         within(self.patience, async {
@@ -239,7 +240,7 @@ impl Talk {
                 match said[0].as_str() {
                     Some("EVENT") => events.extend(said.get(2).and_then(|event| {
                         let event = Event::deserialize(event).ok();
-                        event.filter(Event::is_signed)
+                        event.filter(|event| event.pubkey == author && event.is_signed())
                     })),
                     Some("EOSE") => {
                         self.say(&json!(["CLOSE", number])).await?;
@@ -322,6 +323,8 @@ pub mod tests {
         Refuses,
         /// Takes every event and shows none.
         Forgets,
+        /// Shows all that it has, whatever it is asked for.
+        ShowsAll,
         /// Shows its events to members only.
         WantsLogin,
         /// Talks all the time, but never to the point.
@@ -431,9 +434,10 @@ pub mod tests {
                         wanted.is_none_or(|wanted| wanted.contains(&value))
                     };
                     let is_wanted = |event: &&Event| {
-                        allows("authors", json!(event.pubkey))
-                            && allows("kinds", json!(event.kind))
-                            && allows("#d", json!(event.tag("d")))
+                        manners == ShowsAll
+                            || allows("authors", json!(event.pubkey))
+                                && allows("kinds", json!(event.kind))
+                                && allows("#d", json!(event.tag("d")))
                     };
                     let state = state.lock().unwrap();
                     let events = state.events.iter().filter(is_wanted);
@@ -456,10 +460,14 @@ pub mod tests {
         }
     }
 
-    fn event(tag: &str) -> Event {
-        let author = Key::from_secret(&[5; 32]).unwrap();
+    fn event_of(author: u8, tag: &str) -> Event {
+        let author = Key::from_secret(&[author; 32]).unwrap();
         let tags = vec![vec!["d".to_string(), tag.to_string()]];
         Event::sign(&author, 1_760_000_000, 30_078, tags, "content".to_string())
+    }
+
+    fn event(tag: &str) -> Event {
+        event_of(5, tag)
     }
 
     /// The event was made with nostr-tools 2.26.1.
@@ -520,13 +528,17 @@ pub mod tests {
         let events = [event("one"), event("two"), event("three")];
         let mut talk = relay.meet().await.unwrap();
         assert_eq!(talk.give(&events).await, Ok(()));
-        let shown = talk.ask(&json!({"#d": ["one", "three", "four"]})).await;
-        let [one, _, three] = events.clone();
+        let [one, mut two, three] = events;
+        let filter = json!({"#d": ["one", "three", "four"]});
+        let shown = talk.ask(&one.pubkey, filter.clone()).await;
+        assert_eq!(shown, Ok(vec![one.clone(), three.clone()]));
+        // Nobody can put words into the mouth of an author, and nobody else was asked for.
+        two.content = "other content".to_string();
+        let relay = TestRelay::start(ShowsAll).await;
+        relay.state().events = vec![event_of(6, "one"), one.clone(), two, three.clone()];
+        let mut talk = relay.meet().await.unwrap();
+        let shown = talk.ask(&one.pubkey, filter).await;
         assert_eq!(shown, Ok(vec![one, three]));
-        // Nobody can put words into the mouth of an author.
-        relay.state().events[1].content = "other content".to_string();
-        let shown = talk.ask(&json!({"kinds": [30_078]})).await.unwrap();
-        assert_eq!(shown, [events[0].clone(), events[2].clone()]);
     }
 
     #[tokio::test]
@@ -553,7 +565,7 @@ pub mod tests {
         ] {
             let relay = TestRelay::start(manners).await;
             let mut talk = relay.meet().await.unwrap();
-            let error = talk.ask(&json!({})).await.unwrap_err().to_string();
+            let error = talk.ask("", json!({})).await.unwrap_err().to_string();
             assert!(error.contains(what), "{manners:?}: {error}");
         }
         // Nobody waits forever for one that says nothing.
@@ -561,7 +573,7 @@ pub mod tests {
         let mut talk = relay.meet().await.unwrap();
         talk.patience = Duration::from_millis(50);
         let late = Error::new("no answer in time");
-        assert_eq!(talk.ask(&json!({})).await, Err(late.clone()));
+        assert_eq!(talk.ask("", json!({})).await, Err(late.clone()));
         assert_eq!(talk.give(&[event("one")]).await, Err(late.clone()));
         let door = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", door.local_addr().unwrap());

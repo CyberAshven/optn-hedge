@@ -340,12 +340,11 @@ impl Copies {
     async fn missing(&self, talk: &mut Talk, sheets: &[Arc<Sheet>]) -> Result<Vec<Arc<Sheet>>> {
         let author = author_of(&self.key.author);
         let tags: Vec<&str> = sheets.iter().map(|sheet| sheet.tag.as_str()).collect();
-        let filter = json!({"kinds": [KIND], "authors": [author], "#d": tags});
-        let shown = talk.ask(&filter).await?;
+        let filter = json!({"kinds": [KIND], "#d": tags});
+        let shown = talk.ask(&author, filter).await?;
         let is_missing = |sheet: &&Arc<Sheet>| {
             !shown.iter().any(|copy| {
-                copy.pubkey == author
-                    && copy.tag("d") == Some(&sheet.tag)
+                copy.tag("d") == Some(&sheet.tag)
                     && open(&copy.content, FOR_THIS_SERVER, &self.key.recovery) == Some(sheet.terms)
             })
         };
@@ -569,14 +568,24 @@ pub mod tests {
             };
             assert_eq!(copies.seen(), seen, "{manners:?}");
         }
-        // A copy that does not open gives way to one that does.
-        let relays = relays([Honest]).await;
-        let tags = vec![vec!["d".into(), copy_tag(&contracts[0].contract_address)]];
-        let useless = Event::sign(&key(1).author, now / 1_000 - 1, KIND, tags, "AQID".into());
-        relays[0].state().events.push(useless);
+        // A copy that does not open gives way to one that does. One that somebody else published does
+        // not count, because this server would not find it by its author.
+        let good = key(1).copy_of(&Sheet::of(&contracts[0]).unwrap(), now / 1_000 - 1);
+        let by = |author: u8, content: &str| {
+            let (tags, content) = (good.tags.clone(), content.to_string());
+            Event::sign(&key(author).author, good.created_at, KIND, tags, content)
+        };
+        for (there, after) in [(by(1, "AQID"), 1), (by(2, &good.content), 2)] {
+            let relays = relays([ShowsAll]).await;
+            relays[0].state().events.push(there);
+            copies_on(&relays, key(1)).keep(&contracts, now).await;
+            let state = relays[0].state();
+            assert_eq!((state.given, state.events.len()), (1, after));
+        }
+        let relays = relays([ShowsAll]).await;
+        relays[0].state().events.push(good);
         copies_on(&relays, key(1)).keep(&contracts, now).await;
-        let state = relays[0].state();
-        assert_eq!((state.given, state.events.len()), (1, 1));
+        assert_eq!(relays[0].state().given, 0);
     }
 
     #[tokio::test]
