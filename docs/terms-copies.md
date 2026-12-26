@@ -30,7 +30,7 @@ Make a key and keep it apart from the database, because it is for the day when t
 | `TERMS_KEY_FILE` | The file with the key, 64 hex characters. Empty switches the copies off |
 | `NOSTR_RELAYS` | At least three relays, separated by commas: `wss://host[:port][/path]`. Empty means six public ones, each of another operator |
 
-The [chipnet demo](../deploy/chipnet-demo/README.md) reaches only the relays in its `gate.conf`, which are those six.
+The [chipnet demo](../deploy/chipnet-demo/README.md) passes the key on to its server and reaches only the relays in its `gate.conf`, which are those six. The `docker-compose.yml` in the root of the repository passes neither setting on, so there they do nothing.
 
 With the key a server finds all copies that it ever made, and opens them without knowing any address. Somebody else who has the key can do the same, and can put useless copies in their place. If you lose it, make a new one. The server then makes new copies of the contracts that are still open.
 
