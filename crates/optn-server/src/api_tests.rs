@@ -414,14 +414,25 @@ async fn health_counts_the_nodes_and_names_none() {
 }
 
 #[tokio::test]
-async fn health_counts_the_copies_of_terms_and_names_no_relay() {
-    let world = world_with_copies(&relays([Honest; 3]).await);
+async fn health_counts_the_copies_of_terms_and_names_their_author_but_no_relay() {
+    let relays = relays([Honest; 3]).await;
+    let world = world_with_copies(&relays);
     let api = Api(serve(&world.app).await);
     let health = async || api.get("/api/v1/health").await.json()["termsCopies"].clone();
-    let seen = |answering| json!({"relays": 3, "answering": answering, "contracts": 0, "safe": 0});
-    assert_eq!(health().await, seen(0));
+    let before = health().await;
+    world.funded_contract(WEEK).await;
     world.app.keep_copies().await;
-    assert_eq!(health().await, seen(3));
+    let author = relays[0].state().events[0].pubkey.clone();
+    let seen = |answering, contracts| {
+        json!({
+            "relays": 3,
+            "answering": answering,
+            "contracts": contracts,
+            "safe": contracts,
+            "author": author,
+        })
+    };
+    assert_eq!([before, health().await], [seen(0, 0), seen(3, 1)]);
 }
 
 #[tokio::test]

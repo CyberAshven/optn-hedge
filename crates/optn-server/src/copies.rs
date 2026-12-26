@@ -19,7 +19,7 @@ use optn_core::types::Contract;
 use optn_core::{bail, Error, Result};
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN};
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -237,7 +237,7 @@ impl Keeper {
     }
 }
 
-/// What `/health` tells about the copies. It names no relay and no contract.
+/// What is known of the copies. It names no relay and no contract.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CopiesSeen {
@@ -252,6 +252,7 @@ pub struct CopiesSeen {
 
 pub struct Copies {
     key: TermsKey,
+    author: String,
     keepers: Vec<Keeper>,
     /// By the address of the contract. `None` for a record that no copy can be made of.
     sheets: Mutex<HashMap<String, Option<Arc<Sheet>>>>,
@@ -267,6 +268,7 @@ impl Copies {
         let keepers: Vec<_> = relays.into_iter().map(keeper).collect();
         let relays = keepers.len();
         Copies {
+            author: author_of(&key.author),
             key,
             keepers,
             sheets: Mutex::default(),
@@ -280,6 +282,15 @@ impl Copies {
     /// What the last round found.
     pub fn seen(&self) -> CopiesSeen {
         *self.seen.lock().unwrap()
+    }
+
+    /// The same for `/health`, together with the author of the copies. Anybody can publish events
+    /// under the tag of a contract, and so many that the copy is lost among them. So whoever looks
+    /// for it should ask for the author as well.
+    pub fn report(&self) -> Value {
+        let mut report = json!(self.seen());
+        report["author"] = json!(self.author);
+        report
     }
 
     /// One round: sees to it that every relay shows a copy of each of these contracts.
@@ -366,10 +377,9 @@ impl Copies {
         sheets: &[Arc<Sheet>],
         shown: &mut HashSet<String>,
     ) -> Result<Vec<Arc<Sheet>>> {
-        let author = author_of(&self.key.author);
         let tags: Vec<&str> = sheets.iter().map(|sheet| sheet.tag.as_str()).collect();
         let filter = json!({"kinds": [KIND], "#d": tags});
-        let copies = talk.ask(&author, filter).await?;
+        let copies = talk.ask(&self.author, filter).await?;
         let is_there = |sheet: &Arc<Sheet>| {
             copies.iter().any(|copy| {
                 copy.tag("d") == Some(&sheet.tag)
