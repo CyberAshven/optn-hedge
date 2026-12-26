@@ -9,7 +9,7 @@
 
 use crate::app::App;
 use crate::chain::all;
-use crate::nostr::{author_of, Event, Relay, RelayAddress, Talk};
+use crate::nostr::{author_of, Event, Relay, RelayAddress, Talk, PATIENCE};
 use crate::watcher::is_open;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -31,7 +31,7 @@ pub const ROUND: Duration = Duration::from_secs(60);
 /// So many relays have to show the copy of a contract before it counts as safe.
 pub const ENOUGH: usize = 3;
 /// Longest that one relay holds up the others.
-const VISIT: Duration = Duration::from_secs(45);
+const VISIT: Duration = PATIENCE.saturating_mul(4);
 /// A relay has to show all copies again after so long.
 const LOOK_AGAIN_MS: i64 = 6 * 3_600_000;
 /// How long a relay is left alone after a visit that failed. Each further one doubles it.
@@ -438,12 +438,19 @@ pub mod tests {
         ] {
             assert_eq!(open(&copy.content, place, &key), None);
         }
-        // All that shows is the tag, and that it is one of many: they are of one length and no two are
-        // the same.
+        // Every copy looks like every other one, and has a nonce and a key of its own.
         let tags = [["d", &sheet.tag], ["expiration", "1794560000"]];
+        assert_eq!((copy.kind, copy.created_at), (30_078, now));
         assert_eq!(copy.tags, tags);
         assert_eq!(copy.content.len(), 596);
-        assert_ne!(copy.content, key(1).copy_of(&sheet, now).content);
+        let nonce_and_key = |copy: &Event| {
+            let bytes = STANDARD.decode(&copy.content).unwrap();
+            let nonce = bytes[1..13].try_into().unwrap();
+            (nonce, unseal(&recovery, nonce, &bytes[61..109]).unwrap())
+        };
+        let (nonce, new_key) = nonce_and_key(&copy);
+        let (other_nonce, other_key) = nonce_and_key(&key(1).copy_of(&sheet, now));
+        assert!(nonce != other_nonce && new_key != other_key);
         // Parts of it, and what another version of this server may write one day.
         for length in 0..596 {
             assert_eq!(open(&copy.content[..length], 1, &recovery), None);
@@ -451,6 +458,24 @@ pub mod tests {
         let mut bytes = STANDARD.decode(&copy.content).unwrap();
         bytes[0] += 1;
         assert_eq!(open(&STANDARD.encode(bytes), 1, &recovery), None);
+    }
+
+    /// Made with Node.js after `docs/terms-copies.md`. What lies on the relays has to open as long as a
+    /// contract runs, so this copy has to open for good.
+    #[test]
+    fn a_copy_made_after_the_documentation_opens() {
+        let address = "bchtest:pv0ek7p728cchdarysnvenaewhp745q3palmrlw4zz07zfxwv7x6w0xnly6gu";
+        let content = "Afv+sGJsO3VTqpA2nI5OWKPWIDVm0HzKisn8ivSOWX5eAxYICnkGdoMf+yhZZK2l7sgNEoY7PBk/rZWzODZM36L6v6NwfwSDu0/ZtgqcBuJrPhUJscMFU+hILscJyg3tZ6FOPGNv3gGSxYA2VNG2TY5BXfMKpiAZ8kkF9c6XhT0gNKlxj35PYFEZvnFZYhZUxqeHJb8wcyjOx1SpWp7W3HuWnqMc0XRpLu/mm+hs7uOQPcZ+vjUDi1VleNB8Ld2wSUuGvHHri5KdUENZKSn89RrdqLqevNz5ZTLDOnhy+EYr9RSbNyNfZ+iw5QwiV/qVjJdk70pDuI8ya7wSzzndhV59kACKhn1pbIXSU484wc7sgSmzQOem6HS/hJoKZgbiQkfZCHOIZBVGutYRNbQ8mo44wfSz1+ElIyhE6u7XZimMeckZ42GIDShqyFAWFEQnsvHPQlt2HxOsEydjuUBZziemzYgY52NTsink6tmJu5MvNXbR1/b1Px5g1PWunX6CUPLWIE4KKOFpN9VW7UIsSDUKq+prZEZf1SONjPdctmxPpKZEC4WQ8HbmIPqrcnD3ISecNFMkgDOy5fk16g==";
+        let key = TermsKey::parse(&hex::encode((0..32).collect::<Vec<u8>>())).unwrap();
+        let author = "6808192861025b88b1e3b54af825f2e864ecef4bf15967d135de5f0bf392b56b";
+        assert_eq!(author_of(&key.author), author);
+        let tag = "95d5de995f7a88361e401941cfcfeec5e1c4891c891fdb09936ce38b59445676";
+        assert_eq!(copy_tag(address), tag);
+        for (place, key) in [(0, copy_key(address)), (1, key.recovery)] {
+            let terms = open(content, place, &key).unwrap();
+            let terms = Terms::from_bytes(&terms, Network::Chipnet).unwrap();
+            assert_eq!(terms.contract_address, address);
+        }
     }
 
     #[tokio::test]
@@ -495,13 +520,13 @@ pub mod tests {
     async fn a_relay_in_trouble_is_left_alone_for_a_while() {
         let world = World::new(&[]);
         let (contracts, mut now) = (funded(&world, 1).await, world.now());
-        let relays = relays([Honest, Honest, Honest, Refuses]).await;
+        let relays = relays([Honest, Honest, Refuses]).await;
         let copies = copies_on(&relays, key(1));
         let seen = |answering| CopiesSeen {
-            relays: 4,
+            relays: 3,
             answering,
             contracts: 1,
-            safe: 1,
+            safe: usize::from(answering == 3),
         };
         let mut visits = 0;
         for minutes in [2, 4, 8, 16, 32, 60, 60] {
@@ -509,21 +534,21 @@ pub mod tests {
             now += minutes * MINUTE;
             copies.keep(&contracts, now - 1).await;
             visits += 1;
-            assert_eq!(relays[3].state().visits, visits, "{minutes} minutes");
-            assert_eq!(copies.seen(), seen(3));
+            assert_eq!(relays[2].state().visits, visits, "{minutes} minutes");
+            assert_eq!(copies.seen(), seen(2));
         }
-        relays[3].state().manners = Honest;
+        relays[2].state().manners = Honest;
         copies.keep(&contracts, now).await;
-        assert_eq!(copies.seen(), seen(4));
-        assert_eq!(relays[3].state().events.len(), 1);
-        // The next trouble begins with a short rest again.
-        relays[3].state().manners = HangsUp;
+        assert_eq!(copies.seen(), seen(3));
+        assert_eq!(relays[2].state().events.len(), 1);
+        // What it showed before the next trouble does not count, and the first rest is short again.
+        relays[2].state().manners = HangsUp;
         now += LOOK_AGAIN_MS;
         for minutes in [0, 2] {
             copies.keep(&contracts, now + minutes * MINUTE).await;
-            assert_eq!(copies.seen(), seen(3));
+            assert_eq!(copies.seen(), seen(2));
         }
-        assert_eq!(relays[3].state().visits, visits + 3);
+        assert_eq!(relays[2].state().visits, visits + 3);
     }
 
     #[tokio::test]
@@ -562,9 +587,10 @@ pub mod tests {
             .map(|number| Arc::new(sheet(&number.to_string())))
             .collect();
         let relay = &copies.keepers[0].relay;
-        for _ in 0..2 {
-            assert_eq!(copies.bring(relay, &sheets, 1_760_000_000).await, Ok(()));
-            assert_eq!(relays[0].state().given, AT_ONCE + 1);
+        for count in [AT_ONCE, AT_ONCE + 1] {
+            let brought = copies.bring(relay, &sheets[..count], 1_760_000_000);
+            assert_eq!(brought.await, Ok(()));
+            assert_eq!(relays[0].state().given, count);
         }
     }
 

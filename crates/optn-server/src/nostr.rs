@@ -22,8 +22,9 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{client_async_with_config, WebSocketStream};
 
-/// For a connection, and for each question and each delivery.
-const PATIENCE: Duration = Duration::from_secs(10);
+/// For a connection, and for each question and each delivery. Tests can run on a computer that is busy
+/// with a hundred others, and none of them waits for this to pass.
+pub const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 120 } else { 10 });
 /// Longest message read. An event with the copy of a contract has about 1,000 bytes.
 const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 /// A relay that says more than this in answer to one thing is hung up on.
@@ -439,6 +440,8 @@ pub mod tests {
                     answers.extend(events.map(|event| json!(["EVENT", said[1], event])));
                     answers.push(json!(["EOSE", said[1]]));
                 }
+                // Some relays confirm the end of a question. That is no answer to the next one.
+                ("CLOSE", _) => answers.push(json!(["CLOSED", said[1], ""])),
                 _ => continue,
             }
             for answer in answers {
