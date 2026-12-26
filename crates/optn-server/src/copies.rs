@@ -244,7 +244,7 @@ pub struct CopiesSeen {
     pub relays: usize,
     /// Those whose last visit went well.
     pub answering: usize,
-    /// Contracts that hold coins.
+    /// Funded contracts that are not paid out yet.
     pub contracts: usize,
     /// Those of them whose copy is on enough relays.
     pub safe: usize,
@@ -393,7 +393,7 @@ impl Copies {
 }
 
 impl App {
-    /// Copies the terms of every contract that holds coins, if that is switched on.
+    /// Copies the terms of every funded contract that is not paid out yet, if that is switched on.
     pub async fn keep_copies(&self) {
         if let Some(copies) = &self.copies {
             let mut contracts = self.store.contracts();
