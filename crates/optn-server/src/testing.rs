@@ -33,11 +33,14 @@ use optn_core::types::{Contract, Mode, Side};
 use optn_core::{bail, Error, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::fmt::Debug;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 use tokio::net::TcpListener;
+use tokio::time::{sleep, timeout};
 
 /// When the oracle signed its first price, 400.00 USD.
 pub const START: i64 = 1_760_000_000;
@@ -50,6 +53,22 @@ pub const COIN: i64 = 200_000_000;
 const NETWORK: Network = Network::Chipnet;
 /// Locktimes from here on are times, not heights.
 const FIRST_LOCK_TIME: u32 = 500_000_000;
+
+/// Waits for what goes on by itself: the count becomes the wanted one, or the test fails with
+/// what it is after longer than anything on this computer takes.
+pub async fn becomes<T: PartialEq + Debug>(count: impl Fn() -> T, wanted: T) {
+    let is_so = async {
+        while count() != wanted {
+            sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let _ = timeout(Duration::from_secs(20), is_so).await;
+    assert_eq!(count(), wanted);
+}
+
+pub async fn until(is_so: impl Fn() -> bool) {
+    becomes(is_so, true).await;
+}
 
 // ---------------------------------------------------------------------------
 // The chain

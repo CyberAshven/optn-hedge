@@ -566,7 +566,7 @@ fn reason_in(reject: &[u8]) -> String {
 pub(crate) mod tests {
     use super::*;
     use crate::electrum::tests::CHECKPOINT;
-    use crate::testing::{FakeChain, World};
+    use crate::testing::{until, FakeChain, World};
     use tokio::net::TcpListener;
     use tokio::sync::{broadcast, mpsc};
 
@@ -832,17 +832,6 @@ pub(crate) mod tests {
         for given in given.values_mut() {
             given.at = given.at.checked_sub(wait).unwrap();
         }
-    }
-
-    pub async fn until(is_so: impl Fn() -> bool) {
-        let is_so = async {
-            while !is_so() {
-                sleep(Duration::from_millis(5)).await;
-            }
-        };
-        timeout(Duration::from_secs(20), is_so)
-            .await
-            .expect("in time");
     }
 
     #[tokio::test]
