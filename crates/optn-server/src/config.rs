@@ -315,6 +315,8 @@ fn nodes<F: Fn(&str) -> Option<String>>(
     list.retain(|node| node != "none");
     let parse = |node: String| {
         let (host, port) = node.rsplit_once(':').unwrap_or_default();
+        // An IPv6 address can stand in brackets.
+        let host = host.trim_start_matches('[').trim_end_matches(']');
         match port.parse::<NonZeroU16>() {
             Ok(port) if !host.is_empty() => Ok((host.to_string(), port.get())),
             _ => Err(Error::new(format!(
@@ -539,6 +541,9 @@ mod tests {
             nodes(&chipnet),
             (own, vec![of("chipnet.bitjson.com", 48_333)])
         );
+        for address in ["[::1]:3", "::1:3"] {
+            assert_eq!(nodes(&[("OWN_NODES", address)]).0, [of("::1", 3)]);
+        }
         assert_eq!(nodes(&[("PUBLIC_NODES", "")]).1.len(), 5);
         assert_eq!(nodes(&[("PUBLIC_NODES", "none")]), (vec![], vec![]));
         assert!(config(&[("PUBLIC_NODES", "none")])

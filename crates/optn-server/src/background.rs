@@ -5,7 +5,6 @@
 use crate::app::App;
 use crate::backup;
 use crate::electrum::LOOK_EVERY;
-use crate::nodes;
 use serde_json::json;
 use std::future::Future;
 use std::sync::Arc;
@@ -97,13 +96,10 @@ pub fn start(app: &Arc<App>, stop: &Stop) -> JoinSet<()> {
             }
         });
 
-        let (this, mut rounds) = every(nodes::LOOK_EVERY);
-        let stopping = stop.clone();
+        let (this, stopping) = (app.clone(), stop.clone());
         jobs.spawn(async move {
-            while rounds.next().await {
-                if let Some(nodes) = &this.chain.as_ref().expect("checked above").nodes {
-                    unless_stopped(&stopping, nodes.look()).await;
-                }
+            if let Some(nodes) = &this.chain.as_ref().expect("checked above").nodes {
+                unless_stopped(&stopping, nodes.keep_looking()).await;
             }
         });
 

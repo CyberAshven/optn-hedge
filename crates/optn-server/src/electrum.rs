@@ -197,7 +197,7 @@ pub struct ChainServers {
 #[derive(Debug, PartialEq, Eq)]
 pub struct NotSent {
     pub reason: Error,
-    /// Two servers refuse it. One alone could refuse everything.
+    /// Three servers refuse it. Nobody knows of fewer whether they are up to date.
     pub is_refused: bool,
 }
 
@@ -728,7 +728,7 @@ async fn give_to(
             _ => send_to_next(&mut sending),
         }
     }
-    let is_refused = refusals.len() > 1;
+    let is_refused = refusals.len() == SEND_TO;
     let (_, reason) = refusals.into_iter().min_by_key(|(place, _)| *place)?;
     Some(Err(NotSent { reason, is_refused }))
 }
@@ -2177,8 +2177,8 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_transaction_is_refused_when_two_servers_refuse_it() {
-        let servers = start::<2>().await;
+    async fn a_transaction_is_refused_when_three_servers_refuse_it() {
+        let servers = start::<3>().await;
         let electrum = electrum(&servers);
         electrum.look().await;
         let not_sent = |reason, is_refused| {
@@ -2186,16 +2186,14 @@ pub(crate) mod tests {
             Err(NotSent { reason, is_refused })
         };
         let away = || Reply::Error(-32603, "my node is away");
-        servers[0].on(SEND, away());
-        servers[1].on(SEND, away());
+        servers.iter().for_each(|server| server.on(SEND, away()));
         let nobody = not_sent("No chain server answers.", false);
         assert_eq!(electrum.broadcast("id", "00").await, nobody);
-        servers[1].on(SEND, Reply::Error(1, "spent"));
-        let one = not_sent("spent", false);
-        assert_eq!(electrum.broadcast("id", "00").await, one);
-        servers[0].on(SEND, Reply::Error(1, "gone"));
-        let both = not_sent("gone", true);
-        assert_eq!(electrum.broadcast("id", "00").await, both);
+        for (server, says, is_refused) in [(2, "c", false), (1, "b", false), (0, "a", true)] {
+            servers[server].on(SEND, Reply::Error(1, says));
+            let refused = not_sent(says, is_refused);
+            assert_eq!(electrum.broadcast("id", "00").await, refused);
+        }
     }
 
     #[tokio::test]

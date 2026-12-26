@@ -514,9 +514,7 @@ export function ContractsPage({
     try {
       const res = await api.settle(selected.contractAddress);
       onContractUpdated(res.contract);
-      const { settlementTxId, settlementError } = res.contract;
-      if (settlementTxId && !settlementError) setMsg(`Settlement broadcast: ${settlementTxId}`);
-      else setError(settlementError ?? 'Settlement was not broadcast.');
+      setMsg(`Settlement broadcast: ${res.contract.settlementTxId}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Settlement failed');
     } finally {
@@ -703,7 +701,7 @@ export function ContractsPage({
                     Settled ({selected.settlementType}): <TxLink txid={selected.settlementTxId} network={network} />
                   </div>
                 )}
-                {error && <div className="alert alert-error">{error}</div>}
+                {error && error !== selected.settlementError && <div className="alert alert-error">{error}</div>}
                 {msg && <div className="alert alert-info">{msg}</div>}
 
                 <div style={{ display: 'flex', gap: 10, marginTop: 12, flexWrap: 'wrap' }}>

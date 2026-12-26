@@ -287,6 +287,10 @@ impl App {
             if let Some(txid) = settled_by(chain, &contract).await? {
                 return self.settle_with(contract, txid);
             }
+            if contract.settlement_tx_id.is_some() {
+                // Nodes have its payout, and a second chain server does not know it yet.
+                return Ok(contract);
+            }
         }
         // It was paid out, or it is gone without a trace: as long as no block has the funding,
         // one of its sides can replace it by the same one with another signature.
@@ -314,6 +318,24 @@ impl App {
             return Ok(contract);
         }
 
+        // Two signed prices settle it for good, also when no relay shows them any more.
+        let contract = if payout_of(&contract).is_ok() {
+            self.update_contract(Contract {
+                status: ContractStatus::SettlementReady,
+                ..contract
+            })?
+        } else {
+            self.look_for_settlement(contract).await?
+        };
+        let evaluation = contract.settlement_evaluation.as_ref();
+        let is_ready = evaluation.is_some_and(|evaluation| evaluation.ready);
+        if is_ready && self.config.settlement_auto_broadcast && self.chain.is_some() {
+            return self.pay_out(contract).await;
+        }
+        Ok(contract)
+    }
+
+    async fn look_for_settlement(&self, contract: Contract) -> Result<Contract> {
         let scan = self.scan(&contract).await?;
         let evaluation = evaluate_settlement(&contract, &scan, self.now_ms())?;
         let reached = match &scan {
@@ -322,9 +344,8 @@ impl App {
                 parse_price_message(&previous.message_hex)?.price_sequence
             }
         };
-        let ready = evaluation.ready;
-        let contract = self.update_contract(Contract {
-            status: if ready {
+        self.update_contract(Contract {
+            status: if evaluation.ready {
                 ContractStatus::SettlementReady
             } else {
                 contract.status
@@ -332,11 +353,7 @@ impl App {
             settlement_scan_sequence: Some(reached),
             settlement_evaluation: Some(evaluation),
             ..contract
-        })?;
-        if ready && self.config.settlement_auto_broadcast && self.chain.is_some() {
-            return self.pay_out(contract).await;
-        }
-        Ok(contract)
+        })
     }
 
     /// Repeats [`App::check_contract`] until every coin of the contract settled
@@ -398,6 +415,7 @@ impl App {
                 ..contract
             }),
             Err(error) => self.update_contract(Contract {
+                settlement_tx_id: None,
                 settlement_error: Some(error.to_string()),
                 ..contract
             }),
@@ -411,8 +429,10 @@ impl App {
             return Ok((txid, Sent::ByServers));
         }
         let (payout, _) = payout_of(contract)?;
-        let sent = chain.pay_out(&payout).await?;
-        Ok((payout.txid(), sent))
+        let txid = payout.txid();
+        let was_out = contract.settlement_tx_id.as_ref() == Some(&txid);
+        let sent = chain.pay_out(&payout, was_out).await?;
+        Ok((txid, sent))
     }
 
     fn is_watched(&self, contract: &Contract) -> bool {
@@ -855,6 +875,79 @@ mod tests {
         assert_eq!(paid(&world), payouts(&settled));
     }
 
+    /// After a restart the server has forgotten what it sent and which prices it read, and no relay
+    /// has the old ones.
+    #[tokio::test]
+    async fn a_payout_needs_nothing_but_its_record_after_a_restart() {
+        let (world, net) = world_with(&[Manners::Honest; 4], &[]).await;
+        let restarted_with = |record: &Contract, nodes: &str| {
+            let server = world.another_server(&[("PUBLIC_NODES", nodes)]);
+            server.store.save_contract(record.clone()).unwrap();
+            server
+        };
+        let public = &world.app.config.public_nodes;
+        let public: Vec<_> = public
+            .iter()
+            .map(|(h, port)| format!("{h}:{port}"))
+            .collect();
+        let contract = world.funded_contract(WEEK).await;
+        let address = &contract.contract_address;
+        world.next_price(30_000);
+        world.next_price(41_000);
+        world.chain.ledger().offline = true;
+        world.chain.ledger().refusal = Some("spent".into());
+        let ready = check(&world, &contract).await;
+        assert_eq!(ready.settlement_tx_id, None);
+
+        world.chain.ledger().refusal = None;
+        let server = restarted_with(&ready, &public.join(","));
+        let sent = server.check_contract(address).await.unwrap();
+        let payout = world.chain.ledger().sent[0].txid();
+        assert_eq!(sent.settlement_tx_id, Some(payout.clone()));
+        assert_eq!(sent.settlement_error, None);
+
+        // One that is out stays so while no node says anything about it, but not if they refuse it.
+        let server = restarted_with(&sent, "127.0.0.1:1");
+        assert_eq!(server.check_contract(address).await, Ok(sent.clone()));
+        net.forget();
+        world.chain.forget(&payout);
+        world.chain.ledger().refusal = Some("spent".into());
+        let server = restarted_with(&sent, &public.join(","));
+        let refused = server.check_contract(address).await.unwrap();
+        assert_eq!(refused.settlement_tx_id, None);
+        assert!(refused.settlement_error.is_some());
+
+        // Its kind is known without the old prices as well.
+        world.chain.ledger().refusal = None;
+        world.chain.ledger().offline = false;
+        let server = restarted_with(&sent, "none");
+        let settled = server.check_contract(address).await.unwrap();
+        assert_eq!(settled.settlement_type, Some(SettlementType::Liquidation));
+        assert_eq!(settled.settlement_tx_id, Some(payout));
+    }
+
+    /// Two sides filled the same size twice, so a second coin holds the same contract.
+    #[tokio::test]
+    async fn a_payout_by_nodes_is_not_forgotten_for_another_coin() {
+        let (world, _) = world_with(&[Manners::Honest; 4], &[]).await;
+        let contract = world.funded_contract(WEEK).await;
+        world.chain.add(funding_of(&contract));
+        world.next_price(30_000);
+        world.chain.ledger().offline = true;
+        let payout = check(&world, &contract).await.settlement_tx_id;
+        assert!(payout.is_some());
+        // At first only one chain server knows it.
+        world.chain.ledger().offline = false;
+        world.chain.ledger().made_up = payout.clone();
+        let settled = check(&world, &contract).await;
+        assert_eq!(settled.settlement_tx_id, payout);
+        world.chain.ledger().made_up = None;
+        let next = check(&world, &contract).await;
+        assert_ne!(next.funding_tx_id, contract.funding_tx_id);
+        let earlier = next.earlier_settlements.unwrap();
+        assert_eq!(Some(&earlier[0].settlement_tx_id), payout.as_ref());
+    }
+
     /// A chain server answers questions, but the node behind it is away.
     #[tokio::test]
     async fn nodes_get_a_payout_that_the_chain_servers_cannot_send() {
@@ -893,8 +986,8 @@ mod tests {
         world.chain.ledger().offline = true;
         let waiting = check(&world, &contract).await;
         assert_eq!(waiting.settlement_tx_id, None);
-        let error = waiting.settlement_error.unwrap();
-        assert!(error.contains("nodes refuse it"), "{error}");
+        let error = "Nodes refuse the payout. Chain servers: chain server offline";
+        assert_eq!(waiting.settlement_error.as_deref(), Some(error));
         world.chain.ledger().offline = false;
         let settled = check(&world, &contract).await;
         assert_eq!(settled.settlement_type, Some(SettlementType::External));

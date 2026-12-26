@@ -289,13 +289,13 @@ impl Chain {
 
     /// Sends a payout, through nodes of the network when no chain server takes it. Nobody can use
     /// this to have us pass on something else: the terms of a contract fix its payout.
-    pub async fn pay_out(&self, payout: &Transaction) -> Result<Sent> {
-        let Err(not_sent) = self.give_to_servers(payout).await else {
+    pub async fn pay_out(&self, payout: &Transaction, was_out: bool) -> Result<Sent> {
+        let Err(NotSent { reason, is_refused }) = self.give_to_servers(payout).await else {
             return Ok(Sent::ByServers);
         };
-        let nodes = self.nodes.as_ref().filter(|_| !not_sent.is_refused);
-        let nodes = nodes.ok_or(not_sent.reason)?;
-        nodes.give(payout).await?;
+        let nodes = self.nodes.as_ref().filter(|_| !is_refused);
+        let given = nodes.ok_or(reason.clone())?.give(payout, was_out).await;
+        given.map_err(|error| Error::new(format!("{error} Chain servers: {reason}")))?;
         Ok(Sent::ByNodes)
     }
 

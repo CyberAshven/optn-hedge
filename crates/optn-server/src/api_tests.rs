@@ -411,6 +411,33 @@ async fn health_counts_the_nodes_and_names_none() {
 }
 
 #[tokio::test]
+async fn a_payout_on_request_says_what_became_of_it() {
+    let settings = [("SETTLEMENT_AUTO_BROADCAST", "false")];
+    let (world, _) = world_with(&[Manners::Honest; 4], &settings).await;
+    let api = Api(serve(&world.app).await);
+    let contract = world.funded_contract(WEEK).await;
+    let address = &contract.contract_address;
+    world.next_price(30_000);
+    world.app.check_contract(address).await.unwrap();
+    let path = format!("/api/v1/contracts/{address}/settle");
+    world.chain.ledger().refusal = Some("bad-txns".into());
+    let refused = api.post(&path, json!({})).await;
+    assert_eq!(refused.status, 502);
+    let refused = refused.json();
+    assert_eq!(refused["error"], "bad-txns");
+    assert_eq!(refused["contract"]["settlementError"], "bad-txns");
+    // Nodes take it.
+    world.chain.ledger().refusal = None;
+    world.chain.ledger().offline = true;
+    let sent = api.post(&path, json!({})).await;
+    assert_eq!(sent.status, 200);
+    let sent = sent.json();
+    assert_eq!(sent["contract"]["status"], "settlement_ready");
+    let payout = world.chain.ledger().sent[0].txid();
+    assert_eq!(sent["contract"]["settlementTxId"], payout);
+}
+
+#[tokio::test]
 async fn the_maker_cancels_with_a_header_or_a_body() {
     let (world, api) = world(&[]).await;
     for in_header in [true, false] {

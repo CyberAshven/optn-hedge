@@ -24,8 +24,6 @@ use tokio::time::{sleep, timeout};
 /// A host and its port. The name of a public one can lead to many nodes.
 pub type NodeAddress = (String, u16);
 
-/// How often nodes are looked at while nobody needs them.
-pub const LOOK_EVERY: Duration = Duration::from_secs(1_800);
 /// So many public nodes are met in one look.
 const LOOK_AT: usize = 3;
 /// Which of the nodes get a payout. The other one only watches. It is chosen second, because there
@@ -52,6 +50,10 @@ struct Times {
     again: Duration,
     /// The same for one that is out.
     again_when_out: Duration,
+    /// Between two looks at nodes that nobody needs.
+    look: Duration,
+    /// Until the next look after one that found a fault, and twice as long after each further one.
+    look_again: Duration,
 }
 
 const TIMES: Times = Times {
@@ -60,6 +62,8 @@ const TIMES: Times = Times {
     ask: Duration::from_secs(3),
     again: Duration::from_secs(300),
     again_when_out: Duration::from_secs(3_600),
+    look: Duration::from_secs(1_800),
+    look_again: Duration::from_secs(60),
 };
 
 pub struct Nodes {
@@ -72,7 +76,6 @@ pub struct Nodes {
     seen: Mutex<NodesSeen>,
 }
 
-#[derive(Clone, Copy)]
 struct Given {
     at: Instant,
     outcome: Outcome,
@@ -145,11 +148,9 @@ impl Outcome {
     fn into_result(self) -> Result<()> {
         Err(Error::new(match self {
             Outcome::Out => return Ok(()),
-            Outcome::Refused => "No chain server took the payout, and nodes refuse it.",
-            Outcome::NotShown => {
-                "No chain server took the payout. Nodes were given it, but no other one shows it yet."
-            }
-            Outcome::Nobody => "No chain server took the payout, and no node answers.",
+            Outcome::Refused => "Nodes refuse the payout.",
+            Outcome::NotShown => "Nodes were given the payout, but no other one shows it yet.",
+            Outcome::Nobody => "No node answers.",
         }))
     }
 }
@@ -173,7 +174,22 @@ impl Nodes {
         *self.seen.lock().unwrap()
     }
 
-    /// Meets our own nodes and a few public ones, so that a fault shows before they are needed.
+    /// Looks at them again and again, so that a fault shows before they are needed.
+    pub async fn keep_looking(&self) {
+        let mut wait = self.times.look_again;
+        loop {
+            self.look().await;
+            if self.seen().is_well() {
+                wait = self.times.look_again;
+                sleep(self.times.look).await;
+            } else {
+                sleep(wait).await;
+                wait = self.times.look.min(2 * wait);
+            }
+        }
+    }
+
+    /// Meets our own nodes and a few public ones.
     pub async fn look(&self) {
         let height_at = async |address: SocketAddr| {
             let peer = self.meet(address, false).await.ok()?;
@@ -198,12 +214,11 @@ impl Nodes {
     }
 
     /// Gives a payout to nodes and returns when it is out. The same one is given again only after a
-    /// while, however often somebody asks.
-    pub async fn give(&self, payout: &Transaction) -> Result<()> {
+    /// while, however often somebody asks. One that was out before stays so unless they refuse it.
+    pub async fn give(&self, payout: &Transaction, was_out: bool) -> Result<()> {
         let mut given = self.given.lock().await;
         let txid = payout.txid();
-        let before = given.get(&txid).copied();
-        if let Some(Given { at, outcome }) = before {
+        if let Some(Given { at, outcome }) = given.get(&txid) {
             let wait = match outcome {
                 Outcome::Out => self.times.again_when_out,
                 _ => self.times.again,
@@ -212,7 +227,6 @@ impl Nodes {
                 return outcome.into_result();
             }
         }
-        let was_out = before.is_some_and(|before| before.outcome == Outcome::Out);
         let outcome = match self.hand_out(payout).await {
             // Nodes say nothing about a transaction that they have had for a while.
             Outcome::NotShown | Outcome::Nobody if was_out => Outcome::Out,
@@ -232,7 +246,12 @@ impl Nodes {
 
     async fn hand_out(&self, payout: &Transaction) -> Outcome {
         let parcel = Arc::new(Parcel::of(payout));
-        let (own, public) = tokio::join!(self.find(&self.own), self.find(&self.public));
+        let (own, mut public) = tokio::join!(self.find(&self.own), self.find(&self.public));
+        if self.public.is_empty() {
+            // Some show a transaction to everybody but the one who brought it, so the witness asks
+            // our own then.
+            public.clone_from(&own);
+        }
         let queue = Arc::new(Queue {
             own: Mutex::new(own),
             public: Mutex::new(public),
@@ -555,6 +574,7 @@ pub(crate) mod tests {
         meet: Duration::from_secs(1),
         give: Duration::from_secs(20),
         ask: Duration::from_millis(20),
+        look_again: Duration::from_millis(20),
         ..TIMES
     };
     /// The header of mainnet's block 932,228.
@@ -588,6 +608,9 @@ pub(crate) mod tests {
         Swallows,
         /// Repeats every id, and has something else to show for it.
         Echoes,
+        /// Shows a transaction only to those it told about it, as Knuth does. That is never the one
+        /// who brought it.
+        Discreet,
     }
     use Manners::*;
 
@@ -653,6 +676,11 @@ pub(crate) mod tests {
             heard.iter().filter(|(_, name)| name == "version").count()
         }
 
+        /// They lose what they have.
+        pub fn forget(&self) {
+            self.pool.lock().unwrap().clear();
+        }
+
         /// They have had the transaction for a while.
         fn has(&self, transaction: &Transaction) {
             let Parcel { entry, bytes } = Parcel::of(transaction);
@@ -698,7 +726,7 @@ pub(crate) mod tests {
                     let _ = sender.send(message).await;
                 }
             });
-            let (mut wants_news, mut has_it) = (false, false);
+            let (mut wants_news, mut has_it, mut was_told) = (false, false, false);
             loop {
                 let (name, said) = tokio::select! {
                     message = messages.recv() => match message {
@@ -709,6 +737,7 @@ pub(crate) mod tests {
                         // Nobody is told what they said themselves.
                         if wants_news && !has_it {
                             say("inv", &[&[1], &entry.unwrap()[..]].concat()).await?;
+                            was_told = true;
                         }
                         continue;
                     }
@@ -774,6 +803,7 @@ pub(crate) mod tests {
                             say("reject", &refusal).await?;
                         }
                     }
+                    ("getdata", Discreet) if !was_told => say("notfound", &said).await?,
                     ("getdata", _) => match known {
                         Some(bytes) => say("tx", &bytes).await?,
                         None => say("notfound", &said).await?,
@@ -818,7 +848,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn three_nodes_get_a_payout_and_a_fourth_one_shows_it() {
         let (world, payout, net, public) = start(&[Honest; 6]).await;
-        assert_eq!(nodes(&[], &public).give(&payout).await, Ok(()));
+        assert_eq!(nodes(&[], &public).give(&payout, false).await, Ok(()));
         assert_eq!(world.chain.ledger().sent, [payout]);
         let offered = || (0..6).filter(|node| net.count(*node, "inv") > 0).count();
         until(|| offered() == 3).await;
@@ -834,18 +864,25 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn an_own_node_comes_first_and_needs_no_witness() {
         let (_world, payout, net, all) = start(&[Honest, Silent, Silent, Silent, Silent]).await;
-        assert_eq!(nodes(&all[..1], &all[1..]).give(&payout).await, Ok(()));
+        assert_eq!(
+            nodes(&all[..1], &all[1..]).give(&payout, false).await,
+            Ok(())
+        );
         assert_eq!(net.count(0, "tx"), 1);
         // The others are still offered it, and one that says nothing is still replaced.
         until(|| net.visits() == 5).await;
-        // Also when it is the only one, or not the first one of our own.
-        for own in [&[Honest][..], &[Silent, Honest]] {
+        // Also when it is the only one, not the first one of our own, or shows nothing to the one who
+        // brought it.
+        for own in [&[Honest][..], &[Silent, Honest], &[Discreet]] {
             let (_world, payout, _, own) = start(own).await;
-            assert_eq!(nodes(&own, &[]).give(&payout).await, Ok(()));
+            assert_eq!(nodes(&own, &[]).give(&payout, false).await, Ok(()));
         }
         // While it is away, the public ones do.
         let (_world, payout, _, all) = start(&[Silent, Honest, Honest]).await;
-        assert_eq!(nodes(&all[..1], &all[1..]).give(&payout).await, Ok(()));
+        assert_eq!(
+            nodes(&all[..1], &all[1..]).give(&payout, false).await,
+            Ok(())
+        );
     }
 
     fn not_shown() -> Result<()> {
@@ -859,12 +896,12 @@ pub(crate) mod tests {
         let twice = [&public[..], &public].concat();
         let mut nodes = nodes(&[], &twice);
         nodes.times.give = Duration::from_millis(500);
-        assert_eq!(nodes.give(&payout).await, not_shown());
+        assert_eq!(nodes.give(&payout, false).await, not_shown());
         assert_eq!(net.visits(), 1);
         for manners in [Swallows, Echoes] {
             let (world, payout, _, public) = start(&[manners; 4]).await;
             nodes.public = public;
-            assert_eq!(nodes.give(&payout).await, not_shown(), "{manners:?}");
+            assert_eq!(nodes.give(&payout, false).await, not_shown(), "{manners:?}");
             assert_eq!(world.chain.ledger().sent, []);
         }
     }
@@ -875,7 +912,7 @@ pub(crate) mod tests {
         let tries = [Silent, Stranger, OtherChain, Endless, Chatty, HangsUp].map(async |manners| {
             let of = [manners, manners, manners, Honest, Honest, Honest, Honest];
             let (_world, payout, _, public) = start(&of).await;
-            let given = nodes(&[], &public).give(&payout).await;
+            let given = nodes(&[], &public).give(&payout, false).await;
             assert_eq!(given, Ok(()), "{manners:?}");
         });
         all(tries.into_iter()).await;
@@ -887,11 +924,11 @@ pub(crate) mod tests {
         let nowhere = ("host.invalid".to_string(), 1);
         let mut nodes = nodes(&[nowhere], &public[..1]);
         let nobody = Outcome::Nobody.into_result();
-        assert_eq!(nodes.give(&payout).await, nobody);
-        assert_eq!(nodes.give(&payout).await, nobody);
+        assert_eq!(nodes.give(&payout, false).await, nobody);
+        assert_eq!(nodes.give(&payout, false).await, nobody);
         assert_eq!(net.visits(), 2);
         nodes.public = public[1..].to_vec();
-        assert_eq!(nodes.give(&payout).await, Ok(()));
+        assert_eq!(nodes.give(&payout, false).await, Ok(()));
     }
 
     #[tokio::test]
@@ -901,28 +938,28 @@ pub(crate) mod tests {
         let refused = Outcome::Refused.into_result();
         world.chain.ledger().refusal = Some("bad-txns".into());
         let started = Instant::now();
-        assert_eq!(nodes.give(&payout).await, refused);
+        assert_eq!(nodes.give(&payout, false).await, refused);
         // Nobody waits for the witness then.
         assert!(started.elapsed() < QUICK.give / 2);
         world.chain.ledger().refusal = None;
         // They are not asked again before a while has passed.
         let visits = net.visits();
-        assert_eq!(nodes.give(&payout).await, refused);
+        assert_eq!(nodes.give(&payout, false).await, refused);
         assert_eq!(net.visits(), visits);
         forget_when(&nodes, QUICK.again).await;
-        assert_eq!(nodes.give(&payout).await, Ok(()));
+        assert_eq!(nodes.give(&payout, false).await, Ok(()));
         // One that takes it is enough.
         let (world, payout, _, public) = start(&[Honest; 4]).await;
         let own = start(&[Honest]).await;
         own.0.chain.ledger().refusal = Some("bad-txns".into());
         let nodes = self::nodes(&own.3, &public);
-        assert_eq!(nodes.give(&payout).await, Ok(()));
+        assert_eq!(nodes.give(&payout, false).await, Ok(()));
         assert_eq!(world.chain.ledger().sent, [payout]);
         // One that has it could still pass it on.
         let (_world, payout, _, public) = start(&[Swallows; 4]).await;
         let mut nodes = self::nodes(&own.3, &public);
         nodes.times.give = Duration::from_millis(500);
-        assert_eq!(nodes.give(&payout).await, not_shown());
+        assert_eq!(nodes.give(&payout, false).await, not_shown());
     }
 
     #[tokio::test]
@@ -931,24 +968,28 @@ pub(crate) mod tests {
         let mut nodes = nodes(&[], &public);
         nodes.times.give = Duration::from_millis(500);
         // Two who ask at the same time are answered with one attempt.
-        let both = tokio::join!(nodes.give(&payout), nodes.give(&payout));
+        let both = tokio::join!(nodes.give(&payout, false), nodes.give(&payout, false));
         assert_eq!(both, (Ok(()), Ok(())));
         until(|| net.visits() == 4).await;
         forget_when(&nodes, QUICK.again).await;
-        assert_eq!(nodes.give(&payout).await, Ok(()));
+        assert_eq!(nodes.give(&payout, true).await, Ok(()));
         assert_eq!(net.visits(), 4);
         // After an hour nodes are asked again, and it does not matter that they say nothing.
         forget_when(&nodes, QUICK.again_when_out).await;
-        net.pool.lock().unwrap().clear();
+        net.forget();
         world.chain.forget(&payout.txid());
         world.chain.ledger().refusal = Some("missing".into());
-        assert_eq!(nodes.give(&payout).await, Ok(()));
+        assert_eq!(nodes.give(&payout, true).await, Ok(()));
         until(|| net.visits() == 8).await;
-        // It does matter when they refuse it.
-        forget_when(&nodes, QUICK.again_when_out).await;
-        world.chain.ledger().refusal = Some("spent".into());
-        let refused = Outcome::Refused.into_result();
-        assert_eq!(nodes.give(&payout).await, refused);
+        // It does matter when they refuse it, or when it was not out.
+        for (was_out, refusal, given) in [
+            (true, "spent", Outcome::Refused.into_result()),
+            (false, "missing", not_shown()),
+        ] {
+            forget_when(&nodes, QUICK.again_when_out).await;
+            world.chain.ledger().refusal = Some(refusal.into());
+            assert_eq!(nodes.give(&payout, was_out).await, given);
+        }
     }
 
     /// A chain server passed it on just before it went away.
@@ -956,7 +997,7 @@ pub(crate) mod tests {
     async fn a_payout_that_the_network_has_already_is_found_there() {
         let (_world, payout, net, public) = start(&[Honest; 4]).await;
         net.has(&payout);
-        assert_eq!(nodes(&[], &public).give(&payout).await, Ok(()));
+        assert_eq!(nodes(&[], &public).give(&payout, false).await, Ok(()));
         assert!((0..4).all(|node| net.count(node, "tx") == 0));
     }
 
@@ -966,7 +1007,7 @@ pub(crate) mod tests {
         let (_world, payout, _, public) = start(&[Honest; 4]).await;
         let mut nodes = nodes(&[], &public);
         nodes.times.ask = Duration::from_secs(3_600);
-        assert_eq!(nodes.give(&payout).await, Ok(()));
+        assert_eq!(nodes.give(&payout, false).await, Ok(()));
     }
 
     #[tokio::test]
@@ -1003,6 +1044,20 @@ pub(crate) mod tests {
         let (_world, _, net, public) = start(&[Honest; 5]).await;
         nodes(&[], &public).look().await;
         assert_eq!(net.visits(), LOOK_AT);
+    }
+
+    #[tokio::test]
+    async fn a_look_that_found_a_fault_is_repeated_soon() {
+        let (_world, _, net, public) = start(&[Honest; 2]).await;
+        let one = nodes(&[], &public[..1]);
+        tokio::select! {
+            () = one.keep_looking() => {}
+            () = until(|| net.visits() > 3) => {}
+        }
+        let (before, both) = (net.visits(), nodes(&[], &public));
+        let while_looking = timeout(Duration::from_millis(300), both.keep_looking());
+        assert!(while_looking.await.is_err());
+        assert_eq!(net.visits(), before + 2);
     }
 
     #[tokio::test]

@@ -431,12 +431,14 @@ async fn check_settlement(State(app): Server, Path(address): Path<String>) -> Re
 
 async fn settle(State(app): Server, Path(address): Path<String>) -> Reply {
     let contract = app.settle(&address).await?;
-    let status = match contract.status {
-        ContractStatus::Settled => StatusCode::OK,
-        // The contract says why the payout was not sent.
-        _ => StatusCode::BAD_GATEWAY,
-    };
-    send(status, json!({"contract": contract}))
+    match &contract.settlement_error {
+        // It is settled, or nodes have the payout.
+        None => ok(json!({"contract": contract})),
+        Some(error) => {
+            let answer = json!({"error": error, "contract": contract});
+            send(StatusCode::BAD_GATEWAY, answer)
+        }
+    }
 }
 
 #[derive(Deserialize)]
