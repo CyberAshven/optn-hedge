@@ -176,6 +176,12 @@ struct State {
     rests_until_ms: i64,
 }
 
+/// Whether that moment is still to come. One that lies further ahead than it can have been set comes
+/// from a clock that was wrong.
+fn is_ahead(moment_ms: i64, now_ms: i64, longest_ms: i64) -> bool {
+    (1..=longest_ms).contains(&(moment_ms - now_ms))
+}
+
 impl Keeper {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap()
@@ -184,10 +190,10 @@ impl Keeper {
     /// Which copies it has to show now. `None` while there is no reason to visit it.
     fn due(&self, sheets: &[Arc<Sheet>], now_ms: i64) -> Option<Vec<Arc<Sheet>>> {
         let state = self.state();
-        if now_ms < state.rests_until_ms {
+        if is_ahead(state.rests_until_ms, now_ms, LONGEST_REST_MS) {
             return None;
         }
-        if now_ms >= state.look_at_ms {
+        if !is_ahead(state.look_at_ms, now_ms, LOOK_AGAIN_MS) {
             // Also when there are none: whether it still answers should show before it is needed.
             return Some(sheets.to_vec());
         }
@@ -206,7 +212,7 @@ impl Keeper {
                     println!("Nostr relay {} is back.", self.relay.address);
                 }
                 state.failures = 0;
-                if now_ms >= state.look_at_ms {
+                if !is_ahead(state.look_at_ms, now_ms, LOOK_AGAIN_MS) {
                     state.shown.clear();
                     state.look_at_ms = now_ms + LOOK_AGAIN_MS;
                 }
@@ -572,6 +578,21 @@ pub mod tests {
             assert_eq!(copies.seen(), seen(2));
         }
         assert_eq!(relays[2].state().visits, visits + 3);
+    }
+
+    #[tokio::test]
+    async fn a_clock_that_was_far_ahead_keeps_nobody_away() {
+        let world = World::new(&[]);
+        let (contracts, now) = (funded(&world, 1).await, world.now());
+        let relays = relays([Honest, Refuses]).await;
+        let copies = copies_on(&relays, key(1));
+        let visits = || [&relays[0], &relays[1]].map(|relay| relay.state().visits);
+        copies.keep(&contracts, now + 1_000 * LOOK_AGAIN_MS).await;
+        assert_eq!(visits(), [1, 1]);
+        copies.keep(&contracts, now).await;
+        assert_eq!(visits(), [2, 2]);
+        copies.keep(&contracts, now + 1).await;
+        assert_eq!(visits(), [2, 2]);
     }
 
     #[tokio::test]
