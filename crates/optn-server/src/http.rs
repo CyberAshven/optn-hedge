@@ -1,10 +1,13 @@
-//! Outgoing HTTP: oracle relays, exchanges and JSON-RPC nodes.
+//! Outgoing HTTP: oracle relays, exchanges and JSON-RPC nodes. And the TLS of
+//! every other connection to the outside.
 
 use base64::Engine;
 use optn_core::{Error, Result};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_rustls::rustls::crypto::{ring, CryptoProvider};
+use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+use tokio_rustls::TlsConnector;
 use ureq::tls::{TlsConfig, TlsProvider};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -15,8 +18,21 @@ const MAX_BODY_BYTES: u64 = 4 * 1024 * 1024;
 /// over these connections is public anyway: prices and chain data. The
 /// alternative builds a large C library.
 #[allow(deprecated)]
-pub fn tls_provider() -> Arc<CryptoProvider> {
+fn tls_provider() -> Arc<CryptoProvider> {
     Arc::new(ring::default_provider())
+}
+
+/// For connections that are not HTTP. It knows the certificate authorities that browsers know.
+pub fn tls_connector() -> TlsConnector {
+    let roots = RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    let config = ClientConfig::builder_with_provider(tls_provider())
+        .with_safe_default_protocol_versions()
+        .expect("ring supports the default TLS versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    TlsConnector::from(Arc::new(config))
 }
 
 #[cfg(test)]

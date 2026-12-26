@@ -2,8 +2,10 @@
 
 use super::*;
 use crate::config::Config;
+use crate::copies::tests::{relays, world_with_copies};
 use crate::http::Http;
 use crate::nodes::tests::{world_with, Manners};
+use crate::nostr::tests::Manners::Honest;
 use crate::records::{OptionRecord, OptionStatus};
 use crate::store::{Changes, Store};
 use crate::testing::{
@@ -384,6 +386,7 @@ async fn a_contract_from_offer_to_payout() {
     let servers = json!({"listed": 1, "answering": 1, "height": height});
     assert_eq!(health["chainServers"], servers);
     assert_eq!(health["nodes"], Value::Null);
+    assert_eq!(health["termsCopies"], Value::Null);
     expect(api.get("/api/v1/fee-config").await, 200);
     let recipients = &world.app.config.fees.recipients;
     assert_eq!(recipients.len(), 2);
@@ -408,6 +411,28 @@ async fn health_counts_the_nodes_and_names_none() {
         "height": 900_000,
     });
     assert_eq!(health["nodes"], seen);
+}
+
+#[tokio::test]
+async fn health_counts_the_copies_of_terms_and_names_their_author_but_no_relay() {
+    let relays = relays([Honest; 3]).await;
+    let world = world_with_copies(&relays);
+    let api = Api(serve(&world.app).await);
+    let health = async || api.get("/api/v1/health").await.json()["termsCopies"].clone();
+    let before = health().await;
+    world.funded_contract(WEEK).await;
+    world.app.keep_copies().await;
+    let author = relays[0].state().events[0].pubkey.clone();
+    let seen = |answering, contracts| {
+        json!({
+            "relays": 3,
+            "answering": answering,
+            "contracts": contracts,
+            "safe": contracts,
+            "author": author,
+        })
+    };
+    assert_eq!([before, health().await], [seen(0, 0), seen(3, 1)]);
 }
 
 #[tokio::test]

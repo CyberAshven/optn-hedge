@@ -8,7 +8,9 @@ use crate::fees::{fee_outputs, FeeBasis, FeeConfig, FeeOutput, FEE_DESCRIPTION, 
 use crate::number::round;
 use crate::offer::code;
 use crate::oracle::{parse_price_message, PriceMessage, SignedPrice};
-use crate::script::{p2sh32_locking_bytecode, push_data, push_number, OP_1};
+use crate::script::{
+    p2sh32_locking_bytecode, push_data, push_number, read_pushes, read_vm_number, OP_1,
+};
 use crate::tx::{parse_txid, Transaction, TxInput, TxOutput};
 use crate::types::{
     other_side, Contract, ContractStatus, FeeOutputRecord, Mode, SettlementEvaluation,
@@ -79,6 +81,13 @@ impl Parameters {
     }
 
     pub fn redeem_script(&self) -> Vec<u8> {
+        let mut script = self.arguments();
+        script.extend(code(ANYHEDGE_CODE_HEX));
+        script
+    }
+
+    /// The first part of the redeem script. The rest is the same in every contract.
+    pub fn arguments(&self) -> Vec<u8> {
         let mut script = Vec::with_capacity(400);
         for value in [
             self.maturity_timestamp,
@@ -97,8 +106,40 @@ impl Parameters {
         push_number(&mut script, self.enable_mutual_redemption.into());
         push_data(&mut script, &self.long_public_key);
         push_data(&mut script, &self.short_public_key);
-        script.extend(code(ANYHEDGE_CODE_HEX));
         script
+    }
+
+    /// Reads what [`Parameters::arguments`] wrote. Zeros can follow it.
+    pub fn from_arguments(bytes: &[u8]) -> Result<Parameters> {
+        let items = read_pushes(bytes)?;
+        let [maturity, start, high, low, payout, at_high, nominal, oracle, long, short, mutual, long_key, short_key, rest @ ..] =
+            items.as_slice()
+        else {
+            bail!("A contract has 13 arguments, not {}.", items.len());
+        };
+        if !rest.iter().all(Vec::is_empty) {
+            bail!("Something follows the arguments of the contract.");
+        }
+        let number = |item: &[u8]| to_i64(read_vm_number(item)?);
+        let key = |item: &Vec<u8>| {
+            let key = item.as_slice().try_into();
+            key.map_err(|_| Error::new("A public key of the contract does not have 33 bytes."))
+        };
+        Ok(Parameters {
+            start_timestamp: number(start)?,
+            maturity_timestamp: number(maturity)?,
+            low_liquidation_price: number(low)?,
+            high_liquidation_price: number(high)?,
+            payout_sats: number(payout)?,
+            nominal_units_x_sats: number(nominal)?,
+            sats_at_high: number(at_high)?,
+            oracle_public_key: key(oracle)?,
+            short_locking_bytecode: short.clone(),
+            long_locking_bytecode: long.clone(),
+            enable_mutual_redemption: number(mutual)? != 0,
+            short_public_key: key(short_key)?,
+            long_public_key: key(long_key)?,
+        })
     }
 
     pub fn payout_terms(&self) -> PayoutTerms {

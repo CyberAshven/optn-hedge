@@ -1,8 +1,10 @@
 //! Settings, all read from environment variables.
 
+use crate::copies::{TermsKey, ENOUGH};
 use crate::electrum::ServerAddress;
 use crate::limits::{Limits, MaxConnections, TrustProxy};
 use crate::nodes::{NodeAddress, Nodes};
+use crate::nostr::RelayAddress;
 use optn_core::address::{address_to_locking_bytecode, Network};
 use optn_core::fees::{FeeConfig, ADDRESS_PLACEHOLDER};
 use optn_core::{bail, Error, Result};
@@ -28,6 +30,11 @@ const DEFAULT_NODES_MAINNET: &str = "seed.flowee.cash:8333,\
     btccash-seeder.bitcoinunlimited.info:8333,seed.bchd.cash:8333,bchseed.c3-soft.com:8333,\
     bch.bitjson.com:8333";
 const DEFAULT_NODES_CHIPNET: &str = "chipnet.bitjson.com:48333";
+/// Public Nostr relays, each of another operator. They take events of the kind that the copies of
+/// contract terms are, and show them to everybody, without a login.
+const DEFAULT_NOSTR_RELAYS: &str = "wss://relay.primal.net,wss://nos.lol,\
+    wss://nostr.bitcoiner.social,wss://nostr.hifish.org,wss://relay.nostr.net,\
+    wss://nostr.data.haus";
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -50,6 +57,9 @@ pub struct Config {
     /// They get a payout that no chain server takes, our own ones first.
     pub own_nodes: Vec<NodeAddress>,
     pub public_nodes: Vec<NodeAddress>,
+    /// With a key the terms of open contracts are copied to these relays.
+    pub terms_key: Option<TermsKey>,
+    pub nostr_relays: Vec<RelayAddress>,
     /// Currencies that get standard series.
     pub series_units: Vec<String>,
     /// Largest order or on-chain offer accepted, in lots. A contract with free
@@ -220,6 +230,8 @@ impl Config {
                 Network::Mainnet => nodes(&settings, "PUBLIC_NODES", DEFAULT_NODES_MAINNET)?,
                 Network::Chipnet => nodes(&settings, "PUBLIC_NODES", DEFAULT_NODES_CHIPNET)?,
             },
+            terms_key: terms_key(&settings, network)?,
+            nostr_relays: nostr_relays(&settings)?,
             series_units: settings
                 .list("SERIES_UNITS", "USD")
                 .iter()
@@ -327,6 +339,44 @@ fn nodes<F: Fn(&str) -> Option<String>>(
     list.into_iter().map(parse).collect()
 }
 
+/// Without this file nothing is copied. Mainnet has no choice yet: what is on a public relay cannot
+/// be taken back.
+fn terms_key<F: Fn(&str) -> Option<String>>(
+    settings: &Settings<F>,
+    network: Network,
+) -> Result<Option<TermsKey>> {
+    let Some(path) = settings.text("TERMS_KEY_FILE") else {
+        return Ok(None);
+    };
+    if network == Network::Mainnet {
+        bail!(
+            "TERMS_KEY_FILE: the terms of contracts are copied to public relays on chipnet only."
+        );
+    }
+    let wrong = |reason: String| Error::new(format!("TERMS_KEY_FILE {path}: {reason}"));
+    let text = std::fs::read_to_string(&path).map_err(|error| wrong(error.to_string()))?;
+    let key = TermsKey::parse(&text).map_err(|error| wrong(error.to_string()))?;
+    Ok(Some(key))
+}
+
+fn nostr_relays<F: Fn(&str) -> Option<String>>(
+    settings: &Settings<F>,
+) -> Result<Vec<RelayAddress>> {
+    let mut relays: Vec<RelayAddress> = Vec::new();
+    for name in settings.list("NOSTR_RELAYS", DEFAULT_NOSTR_RELAYS) {
+        let relay = RelayAddress::parse(&name)?;
+        // Two paths at one door lead to the same operator.
+        let is_same = |other: &RelayAddress| (&other.host, other.port) == (&relay.host, relay.port);
+        if !relays.iter().any(is_same) {
+            relays.push(relay);
+        }
+    }
+    if relays.len() < ENOUGH {
+        bail!("NOSTR_RELAYS has to name at least {ENOUGH} relays.");
+    }
+    Ok(relays)
+}
+
 fn exempt_addresses(list: &[String]) -> Result<Vec<IpAddr>> {
     let mut out = Vec::new();
     for text in list {
@@ -341,6 +391,7 @@ fn exempt_addresses(list: &[String]) -> Result<Vec<IpAddr>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::TempDir;
     use optn_core::address::p2pkh_address;
     use std::collections::BTreeSet;
 
@@ -375,6 +426,13 @@ mod tests {
             let relay = config.fallback_relay_url.unwrap();
             for url in config.chainlink_rpc_urls.iter().chain([&relay]) {
                 wanted.push((crate::http::host(url).to_string(), 443));
+            }
+            for relay in config.nostr_relays {
+                match config.network {
+                    Network::Chipnet => wanted.push((relay.host, relay.port)),
+                    // Nothing is copied from there, so there is nobody to let through.
+                    Network::Mainnet => assert!(!gate.contains(&relay.host)),
+                }
             }
             for (host, port) in wanted {
                 let is_named = |line: &str| {
@@ -450,6 +508,11 @@ mod tests {
             ("OWN_NODES", ":8333"),
             ("PUBLIC_NODES", "host:0"),
             ("PUBLIC_NODES", "a:1,host:65536"),
+            ("NOSTR_RELAYS", "wss://a,wss://b"),
+            ("NOSTR_RELAYS", "wss://a,wss://b,wss://b"),
+            ("NOSTR_RELAYS", "wss://a,wss://b,wss://B:443"),
+            ("NOSTR_RELAYS", "wss://a,wss://b,wss://b/path"),
+            ("NOSTR_RELAYS", "wss://a,wss://b,https://c"),
             ("MAX_ORDER_LOTS", "0"),
             ("ONCHAIN_OFFERS", "true"),
             ("OPTN_ORACLE_PUBLIC_KEYS", "02aa"),
@@ -460,6 +523,32 @@ mod tests {
         ] {
             assert!(config(&[wrong]).is_err(), "{wrong:?}");
         }
+    }
+
+    #[test]
+    fn terms_are_copied_only_with_a_key_and_only_on_chipnet() {
+        let dir = TempDir::new();
+        let file = |text: &str| {
+            let path = dir.path().join(text.len().to_string());
+            std::fs::write(&path, text).unwrap();
+            path.to_str().unwrap().to_string()
+        };
+        let with = |network, path: &str| {
+            let settings = [("BCH_NETWORK", network), ("TERMS_KEY_FILE", path)];
+            config(&settings).map(|config| config.terms_key.is_some())
+        };
+        let key = file(&(hex::encode([7; 32]) + "\n"));
+        assert_eq!(with("chipnet", &key), Ok(true));
+        assert_eq!(with("chipnet", ""), Ok(false));
+        assert_eq!(with("mainnet", ""), Ok(false));
+        let refusal = |network, path: &str| with(network, path).unwrap_err().to_string();
+        assert!(refusal("mainnet", &key).contains("on chipnet only"));
+        for text in ["", "07", &"07".repeat(33), &"zz".repeat(32)] {
+            let refusal = refusal("chipnet", &file(text));
+            assert!(refusal.contains("64 hex characters"), "{refusal}");
+        }
+        assert!(refusal("chipnet", "/no/such/file").contains("/no/such/file"));
+        assert_eq!(config(&[]).unwrap().nostr_relays.len(), 6);
     }
 
     #[test]

@@ -27,6 +27,7 @@ pub mod premium;
 pub mod proof;
 pub mod script;
 pub mod series;
+pub mod terms;
 pub mod tokens;
 pub mod tx;
 pub mod types;

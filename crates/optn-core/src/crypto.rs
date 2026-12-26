@@ -2,7 +2,7 @@
 //!
 //! Oracles and contract signatures use BCH Schnorr (2019 upgrade), which is
 //! not BIP340, so it is written out here on top of `k256`. Wallets and bots may
-//! also sign with ECDSA.
+//! also sign with ECDSA. BIP340 is there for Nostr alone.
 
 use crate::script::p2pkh_locking_bytecode;
 use crate::{bail, Error, Result};
@@ -13,7 +13,7 @@ use k256::elliptic_curve::group::Group;
 use k256::elliptic_curve::ops::Reduce;
 use k256::elliptic_curve::sec1::ToSec1Point;
 use k256::elliptic_curve::PrimeField;
-use k256::{ProjectivePoint, PublicKey, Scalar};
+use k256::{schnorr, ProjectivePoint, PublicKey, Scalar};
 use ripemd::Ripemd160;
 use sha2::{Digest, Sha256};
 
@@ -90,6 +90,18 @@ pub fn verify_schnorr(public_key: &[u8; 33], digest: &[u8; 32], signature: &[u8]
     // Comparing with a reduced x also rejects an r that is not below the prime.
     let (x, y_is_square) = nonce_point(&nonce);
     x == *r && y_is_square
+}
+
+/// Checks a BIP340 signature over a 32-byte digest. Such a key is known by the
+/// x coordinate of its point alone.
+pub fn verify_bip340(x_only_key: &[u8; 32], digest: &[u8; 32], signature: &[u8; 64]) -> bool {
+    let (Ok(key), Ok(signature)) = (
+        schnorr::VerifyingKey::from_slice(x_only_key),
+        schnorr::Signature::from_slice(signature),
+    ) else {
+        return false;
+    };
+    key.verify_prehash(digest, &signature).is_ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -293,6 +305,21 @@ impl Key {
         signature
     }
 
+    /// The name of this key where BIP340 is used.
+    pub fn x_only_public_key(&self) -> [u8; 32] {
+        let x = self.public_key[1..].try_into();
+        x.expect("33 bytes without the first one")
+    }
+
+    /// 64-byte BIP340 signature over a 32-byte digest, always the same one for the same digest.
+    pub fn sign_bip340(&self, digest: &[u8; 32]) -> [u8; 64] {
+        let signing = schnorr::SigningKey::from(*self.signing.as_nonzero_scalar());
+        let signature: schnorr::Signature = signing
+            .sign_prehash(digest)
+            .expect("a 32-byte prehash always signs");
+        signature.to_bytes()
+    }
+
     pub fn p2pkh_locking_bytecode(&self) -> Vec<u8> {
         p2pkh_locking_bytecode(&hash160(&self.public_key))
     }
@@ -318,6 +345,36 @@ mod tests {
             ));
             assert!(!verify_schnorr(&key.public_key, &digest, &signature[..63]));
         }
+    }
+
+    /// The first two and the first wrong one of the test vectors of BIP340.
+    #[test]
+    fn bip340_signatures_are_those_of_the_specification() {
+        fn bytes<const N: usize>(text: &str) -> [u8; N] {
+            hex::decode(text).unwrap().try_into().unwrap()
+        }
+        let mut secret = [0; 32];
+        secret[31] = 3;
+        let key = Key::from_secret(&secret).unwrap();
+        let name = key.x_only_public_key();
+        assert_eq!(
+            hex::encode(name),
+            "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9"
+        );
+        let signature = key.sign_bip340(&[0; 32]);
+        assert_eq!(hex::encode(signature), "e907831f80848d1069a5371b402410364bdf1c5f8307b0084c55f1ce2dca821525f66a4a85ea8b71e482a74f382d2ce5ebeee8fdb2172f477df4900d310536c0");
+        assert!(verify_bip340(&name, &[0; 32], &signature));
+        assert!(!verify_bip340(&name, &[1; 32], &signature));
+        assert!(!verify_bip340(&name, &[0; 32], &[0xff; 64]));
+        assert!(!verify_bip340(&[0xff; 32], &[0; 32], &signature));
+
+        let name = bytes("dff1d77f2a671c5f36183726db2341be58feae1da2deced843240f7b502ba659");
+        let digest = bytes("243f6a8885a308d313198a2e03707344a4093822299f31d0082efa98ec4e6c89");
+        let right = bytes("6896bd60eeae296db48a229ff71dfe071bde413e6d43f917dc8dcf8c78de33418906d11ac976abccb20b091292bff4ea897efcb639ea871cfa95f6de339e4b0a");
+        // Its nonce has an odd y coordinate.
+        let wrong = bytes("fff97bd5755eeea420453a14355235d382f6472f8568a18b2f057a14602975563cc27944640ac607cd107ae10923d9ef7a73c643e166be5ebeafa34b1ac553e2");
+        assert!(verify_bip340(&name, &digest, &right));
+        assert!(!verify_bip340(&name, &digest, &wrong));
     }
 
     #[test]
