@@ -27,7 +27,7 @@ use tokio_tungstenite::{client_async_with_config, WebSocketStream};
 pub const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 120 } else { 10 });
 /// Longest message read. An event with the copy of a contract has about 1,000 bytes.
 const MAX_MESSAGE_BYTES: usize = 16 * 1024;
-/// A relay that says more than this in answer to one thing is hung up on.
+/// A relay that sends more than this in answer to one thing is hung up on.
 const MAX_HEARD: usize = 1_000;
 
 /// `wss://host[:port][/path]`. A relay on the same computer or network can do without TLS: `ws://`.
@@ -268,7 +268,8 @@ impl Talk {
                 }
                 let said = self.hear().await?;
                 let id = said.get(1).and_then(Value::as_str).unwrap_or_default();
-                if said[0] == "OK" && left.remove(id) && said.get(2) != Some(&Value::Bool(true)) {
+                let is_answer = said.first().is_some_and(|word| word == "OK") && left.remove(id);
+                if is_answer && said.get(2) != Some(&Value::Bool(true)) {
                     bail!("it refuses an event: {}", reason(said.get(3)));
                 }
             }
@@ -282,23 +283,15 @@ impl Talk {
         self.socket.send(message).await.map_err(failed)
     }
 
-    /// The next thing it says, which is a list that begins with a word.
+    /// The next thing it says, which is a list that begins with a word. Anything else, such as a
+    /// ping, is an empty list, so that whoever listens counts that as well.
     async fn hear(&mut self) -> Result<Vec<Value>> {
-        loop {
-            let hung_up = || Error::new("it hung up");
-            match self.socket.next().await.ok_or_else(hung_up)? {
-                Ok(Message::Text(text)) => {
-                    let said: Vec<Value> = serde_json::from_str(&text).unwrap_or_default();
-                    if !said.is_empty() {
-                        return Ok(said);
-                    }
-                }
-                Ok(Message::Close(_)) | Err(tungstenite::Error::ConnectionClosed) => {
-                    return Err(hung_up())
-                }
-                Ok(_) => {}
-                Err(error) => return Err(failed(error)),
-            }
+        let hung_up = || Error::new("it hung up");
+        match self.socket.next().await.ok_or_else(hung_up)? {
+            Ok(Message::Text(text)) => Ok(serde_json::from_str(&text).unwrap_or_default()),
+            Ok(Message::Close(_)) | Err(tungstenite::Error::ConnectionClosed) => Err(hung_up()),
+            Ok(_) => Ok(Vec::new()),
+            Err(error) => Err(failed(error)),
         }
     }
 }
@@ -329,6 +322,8 @@ pub mod tests {
         WantsLogin,
         /// Talks all the time, but never to the point.
         Chatty,
+        /// Knocks all the time and says nothing.
+        Pings,
         /// Sends more at once than anybody wants to read.
         Endless,
     }
@@ -400,12 +395,14 @@ pub mod tests {
             match (said[0].as_str().unwrap(), manners) {
                 (_, Silent) => continue,
                 (_, HangsUp) => return,
-                (_, Chatty) => loop {
-                    let words = Message::text("[\"NOTICE\", \"and another thing\"]");
-                    if socket.send(words).await.is_err() {
-                        return;
-                    }
-                },
+                (_, Chatty | Pings) => {
+                    let again = match manners {
+                        Pings => Message::Ping(Default::default()),
+                        _ => Message::text("[\"NOTICE\", \"and another thing\"]"),
+                    };
+                    while socket.send(again.clone()).await.is_ok() {}
+                    return;
+                }
                 (_, Endless) => answers = vec![json!("x".repeat(MAX_MESSAGE_BYTES))],
                 ("EVENT", _) => {
                     let event = Event::deserialize(&said[1]).unwrap();
@@ -548,6 +545,7 @@ pub mod tests {
             (HangsUp, ""),
             (Refuses, "it refuses an event: \"blocked: not here\""),
             (Chatty, "it talks without end"),
+            (Pings, "it talks without end"),
             (Endless, "Space limit exceeded"),
         ] {
             let relay = TestRelay::start(manners).await;
@@ -562,6 +560,7 @@ pub mod tests {
                 "it does not answer: \"auth-required: members only\"",
             ),
             (Chatty, "it talks without end"),
+            (Pings, "it talks without end"),
         ] {
             let relay = TestRelay::start(manners).await;
             let mut talk = relay.meet().await.unwrap();

@@ -555,9 +555,9 @@ pub mod tests {
         let world = World::new(&[]);
         let (contracts, now) = (funded(&world, 1).await, world.now());
         for manners in [
-            Stranger, HangsUp, Refuses, Forgets, WantsLogin, Chatty, Endless,
+            Stranger, HangsUp, Refuses, Forgets, WantsLogin, Chatty, Pings, Endless,
         ] {
-            let relays = relays([Honest, Honest, manners]).await;
+            let relays = relays([manners, Honest, Honest]).await;
             let copies = copies_on(&relays, key(1));
             copies.keep(&contracts, now).await;
             let seen = CopiesSeen {

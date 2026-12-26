@@ -373,17 +373,23 @@ impl Chain {
     }
 }
 
-/// Runs futures side by side and returns their results in order.
+/// Runs futures side by side and returns their results in order. They share what tokio lets one task
+/// do before it has to pause. So another one is the first each time, or one that always finds
+/// something to read would leave nothing for those behind it.
 pub async fn all<F: std::future::Future>(futures: impl Iterator<Item = F>) -> Vec<F::Output> {
     let mut running: Vec<_> = futures.map(|future| (Box::pin(future), None)).collect();
+    let mut first = 0;
     std::future::poll_fn(|context| {
         let mut waiting = false;
-        for (future, result) in running.iter_mut().filter(|(_, result)| result.is_none()) {
+        let (later, sooner) = running.split_at_mut(first);
+        let in_turn = sooner.iter_mut().chain(later);
+        for (future, result) in in_turn.filter(|(_, result)| result.is_none()) {
             match future.as_mut().poll(context) {
                 std::task::Poll::Ready(value) => *result = Some(value),
                 std::task::Poll::Pending => waiting = true,
             }
         }
+        first = (first + 1) % running.len().max(1);
         if waiting {
             std::task::Poll::Pending
         } else {
@@ -401,6 +407,33 @@ pub async fn all<F: std::future::Future>(futures: impl Iterator<Item = F>) -> Ve
 mod tests {
     use super::*;
     use crate::testing::{payment, spending, FakeChain, Trader, World};
+    use std::cell::Cell;
+    use std::future::Pending;
+    use tokio::task::coop::consume_budget;
+    use tokio::time::timeout;
+
+    #[tokio::test]
+    async fn one_that_never_rests_leaves_the_others_their_turn() {
+        for restless in 0..3 {
+            let the_others = Cell::new(2);
+            let work = async |number| {
+                if number != restless {
+                    // More than one turn, each of which needs something of what they share.
+                    for _ in 0..1_000 {
+                        consume_budget().await;
+                    }
+                    the_others.set(the_others.get() - 1);
+                }
+                while the_others.get() > 0 {
+                    consume_budget().await;
+                }
+                number
+            };
+            let results = timeout(Duration::from_secs(60), all((0..3).map(work))).await;
+            assert_eq!(results, Ok(vec![0, 1, 2]), "number {restless}");
+        }
+        assert_eq!(all(std::iter::empty::<Pending<()>>()).await, []);
+    }
 
     #[tokio::test]
     async fn only_plain_unspent_coins_can_pay() {
