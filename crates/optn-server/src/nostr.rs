@@ -58,7 +58,7 @@ impl RelayAddress {
             return Err(wrong());
         }
         Ok(RelayAddress {
-            host: host.to_string(),
+            host: host.to_ascii_lowercase(),
             port: uri.port_u16().unwrap_or(if tls { 443 } else { 80 }),
             tls,
             uri,
@@ -513,7 +513,7 @@ pub mod tests {
         let of = |host: &str, port, tls| Ok((host.to_string(), port, tls));
         assert_eq!(parse("wss://nos.lol"), of("nos.lol", 443, true));
         assert_eq!(parse("wss://nos.lol:444/nostr"), of("nos.lol", 444, true));
-        assert_eq!(parse("ws://relay"), of("relay", 80, false));
+        assert_eq!(parse("ws://Relay"), of("relay", 80, false));
         assert_eq!(parse("ws://[::1]:7000/"), of("::1", 7_000, false));
         for wrong in [
             "",

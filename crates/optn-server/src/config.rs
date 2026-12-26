@@ -362,10 +362,12 @@ fn terms_key<F: Fn(&str) -> Option<String>>(
 fn nostr_relays<F: Fn(&str) -> Option<String>>(
     settings: &Settings<F>,
 ) -> Result<Vec<RelayAddress>> {
-    let mut relays = Vec::new();
+    let mut relays: Vec<RelayAddress> = Vec::new();
     for name in settings.list("NOSTR_RELAYS", DEFAULT_NOSTR_RELAYS) {
         let relay = RelayAddress::parse(&name)?;
-        if !relays.contains(&relay) {
+        // Two paths at one door lead to the same operator.
+        let is_same = |other: &RelayAddress| (&other.host, other.port) == (&relay.host, relay.port);
+        if !relays.iter().any(is_same) {
             relays.push(relay);
         }
     }
@@ -508,6 +510,8 @@ mod tests {
             ("PUBLIC_NODES", "a:1,host:65536"),
             ("NOSTR_RELAYS", "wss://a,wss://b"),
             ("NOSTR_RELAYS", "wss://a,wss://b,wss://b"),
+            ("NOSTR_RELAYS", "wss://a,wss://b,wss://B:443"),
+            ("NOSTR_RELAYS", "wss://a,wss://b,wss://b/path"),
             ("NOSTR_RELAYS", "wss://a,wss://b,https://c"),
             ("MAX_ORDER_LOTS", "0"),
             ("ONCHAIN_OFFERS", "true"),
