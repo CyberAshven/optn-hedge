@@ -1132,7 +1132,7 @@ fn median_header_time(headers_hex: &str, count: usize) -> Result<i64> {
 pub(crate) mod tests {
     use super::*;
     use crate::chain::Chain;
-    use crate::testing::payment;
+    use crate::testing::{becomes, payment, until};
     use tokio::net::TcpListener;
 
     /// The header of the checkpoint on chipnet.
@@ -1297,12 +1297,6 @@ pub(crate) mod tests {
     async fn give(electrum: &Electrum) -> Result<()> {
         let sent = electrum.broadcast("id", "00").await;
         sent.map_err(|not_sent| not_sent.reason)
-    }
-
-    async fn until(is_so: impl Fn() -> bool) {
-        while !is_so() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
     }
 
     /// Which server answers.
@@ -2114,17 +2108,12 @@ pub(crate) mod tests {
         servers.iter().for_each(takes);
         assert_eq!(send().await, Ok(()));
         // It is sent as soon as one has it. The others go on.
-        let arrived = timeout(LONG, async {
-            while sent() != [1, 1, 1, 0] {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        });
-        arrived.await.expect("three servers get it");
+        becomes(sent, [1, 1, 1, 0]).await;
 
         refuses(&servers[0], "first");
         refuses(&servers[1], "second");
         assert_eq!(send().await, Ok(()));
-        assert_eq!(sent(), [2, 2, 2, 0]);
+        becomes(sent, [2, 2, 2, 0]).await;
         // Three who say no are enough, and the first of them is the one that is quoted.
         refuses(&servers[2], "third");
         assert_eq!(send().await, Err(Error::new("first")));
@@ -2138,7 +2127,7 @@ pub(crate) mod tests {
             servers[2].on(SEND, reply);
             assert_eq!(send().await, Ok(()));
         }
-        assert_eq!(sent(), [6, 6, 6, 3]);
+        becomes(sent, [6, 6, 6, 3]).await;
     }
 
     #[tokio::test]
@@ -2151,12 +2140,7 @@ pub(crate) mod tests {
         servers[0].on(SEND, Reply::Result(json!("id")));
         assert_eq!(give(&electrum).await, Ok(()));
         assert_eq!(servers[1].asked(SEND), 0);
-        let arrived = timeout(LONG, async {
-            while servers[1].asked(SEND) == 0 {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        });
-        arrived.await.expect("the second gets it as well");
+        becomes(|| servers[1].asked(SEND), 1).await;
     }
 
     #[tokio::test]
@@ -2217,20 +2201,24 @@ pub(crate) mod tests {
     async fn a_transaction_goes_first_to_those_who_answered_before() {
         let servers = start::<6>().await;
         let electrum = impatient(&servers);
-        electrum.look().await;
-        servers[..3]
-            .iter()
-            .for_each(|server| server.on(SEND, Reply::Silence));
-        servers[3..]
-            .iter()
-            .for_each(|server| server.on(SEND, Reply::Result(json!("id"))));
-        for _ in 0..2 {
-            assert_eq!(give(&electrum).await, Ok(()));
+        let sent = || servers.each_ref().map(|server| server.asked(SEND));
+        let (silent, others) = servers.split_at(3);
+        for server in silent {
+            server.on(SEND, Reply::Silence);
         }
-        assert_eq!(
-            servers.each_ref().map(|s| s.asked(SEND)),
-            [1, 1, 1, 2, 2, 2]
-        );
+        for server in others {
+            server.on(SEND, Reply::Result(json!("id")));
+            server.is_away(true);
+        }
+        electrum.look().await;
+        assert!(give(&electrum).await.is_err());
+        let [a, b, c, ..] = sent();
+        assert!(a > 0 && b > 0 && c > 0, "{a} {b} {c}");
+
+        others.iter().for_each(|server| server.is_away(false));
+        electrum.look().await;
+        assert_eq!(give(&electrum).await, Ok(()));
+        becomes(sent, [a, b, c, 1, 1, 1]).await;
     }
 
     #[tokio::test]

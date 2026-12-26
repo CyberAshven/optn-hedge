@@ -181,9 +181,9 @@ fn back_up(app: &App) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nodes::tests::{until, world_with, Manners};
+    use crate::nodes::tests::{world_with, Manners};
     use crate::records::OptionStatus;
-    use crate::testing::{TempDir, World, SERIES, WEEK};
+    use crate::testing::{until, TempDir, World, SERIES, WEEK};
     use optn_core::offer_series::OnchainOfferStatus;
     use optn_core::option::OptionKind;
     use optn_core::types::{ContractStatus, Side};

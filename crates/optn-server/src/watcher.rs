@@ -465,8 +465,10 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nodes::tests::{until, world_with, Manners};
-    use crate::testing::{funding_of, payment, script_of, spending, World, DAY, START, WEEK};
+    use crate::nodes::tests::{world_with, Manners};
+    use crate::testing::{
+        funding_of, payment, script_of, spending, until, World, DAY, START, WEEK,
+    };
 
     const FUNDING_WATCH_MS: i64 = 86_400_000;
 
