@@ -292,6 +292,7 @@ async fn health(State(app): Server) -> Reply {
         "chainVerification": has_chain,
         "chainServers": app.chain.as_ref().map(|chain| chain.servers()),
         "nodes": nodes.map(|nodes| nodes.seen()),
+        "termsCopies": app.copies.as_ref().map(|copies| copies.seen()),
         "batchAuction": has_chain,
         "onchainOffers": app.has_onchain_offers(),
         "options": app.has_options(),

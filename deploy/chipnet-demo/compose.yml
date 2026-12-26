@@ -43,6 +43,10 @@ services:
       RATE_LIMIT_WRITE_PER_MIN: "120"
       RATE_LIMIT_EXEMPT_IPS: 172.31.249.10
       BACKUP_KEEP: "8"
+      # With a key the server copies the terms of funded contracts to the Nostr relays in gate.conf (docs/terms-copies.md).
+      TERMS_KEY_FILE: "${TERMS_KEY_FILE:+/run/secrets/terms_key}"
+    secrets:
+      - terms_key
     volumes:
       - "${DEMO_DATA_DIR:?Set DEMO_DATA_DIR in .env}:/data"
     networks:
@@ -127,6 +131,12 @@ services:
           - 1rpc.io
           - bsc.nodereal.io
           - public-bsc.nownodes.io
+          - relay.primal.net
+          - nos.lol
+          - nostr.bitcoiner.social
+          - nostr.hifish.org
+          - relay.nostr.net
+          - nostr.data.haus
 
   mm:
     <<: *hardening
@@ -183,6 +193,8 @@ volumes:
 secrets:
   mm_wallet:
     file: "${MM_WALLET_FILE:?Set MM_WALLET_FILE to the bot's chipnet key file}"
+  terms_key:
+    file: "${TERMS_KEY_FILE:-/dev/null}"
 
 networks:
   inside:

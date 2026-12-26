@@ -3,6 +3,7 @@
 
 use crate::chain::Chain;
 use crate::config::Config;
+use crate::copies::Copies;
 use crate::electrum::Electrum;
 use crate::faucet::TestCoins;
 use crate::guard::PriceGuard;
@@ -50,6 +51,8 @@ pub struct App {
     pub spent_coins: Mutex<SpentCoins>,
     /// Who asked for test coins.
     pub test_coins: Mutex<TestCoins>,
+    /// `None` while the terms of contracts are copied nowhere.
+    pub copies: Option<Copies>,
     clock: Clock,
 }
 
@@ -91,6 +94,8 @@ impl App {
             book: Mutex::new(()),
             spent_coins: Mutex::default(),
             test_coins: Mutex::default(),
+            copies: (config.terms_key.clone())
+                .map(|key| Copies::new(key, config.nostr_relays.clone())),
             clock,
             config,
         })

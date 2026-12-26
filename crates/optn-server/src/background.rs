@@ -4,6 +4,7 @@
 
 use crate::app::App;
 use crate::backup;
+use crate::copies;
 use crate::electrum::LOOK_EVERY;
 use serde_json::json;
 use std::future::Future;
@@ -148,6 +149,16 @@ pub fn start(app: &Arc<App>, stop: &Stop) -> JoinSet<()> {
         });
     }
 
+    if app.copies.is_some() {
+        let (this, mut rounds) = every(copies::ROUND);
+        let stopping = stop.clone();
+        jobs.spawn(async move {
+            while rounds.next().await {
+                unless_stopped(&stopping, this.keep_copies()).await;
+            }
+        });
+    }
+
     if app.config.backup_dir.is_some() {
         let (this, mut rounds) = every(app.config.backup_interval);
         jobs.spawn(async move {
@@ -181,7 +192,9 @@ fn back_up(app: &App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::copies::tests::{relays, world_with_copies};
     use crate::nodes::tests::{world_with, Manners};
+    use crate::nostr::tests::Manners::Honest;
     use crate::records::OptionStatus;
     use crate::testing::{until, TempDir, World, SERIES, WEEK};
     use optn_core::offer_series::OnchainOfferStatus;
@@ -224,6 +237,18 @@ mod tests {
         let mut jobs = start(&world.app, &stopping);
         let nodes = world.app.chain().unwrap().nodes.as_ref().unwrap();
         until(|| nodes.seen().is_well()).await;
+        stop.send_replace(true);
+        while jobs.join_next().await.is_some() {}
+    }
+
+    #[tokio::test]
+    async fn the_terms_of_contracts_are_copied() {
+        let relays = relays([Honest; 3]).await;
+        let world = world_with_copies(&relays);
+        world.funded_contract(WEEK).await;
+        let (stop, stopping) = watch::channel(false);
+        let mut jobs = start(&world.app, &stopping);
+        until(|| world.app.copies.as_ref().unwrap().seen().safe == 1).await;
         stop.send_replace(true);
         while jobs.join_next().await.is_some() {}
     }

@@ -24,7 +24,7 @@ const PAGES_PER_CHECK: usize = 2;
 const SETTLED_WATCH_MS: i64 = 24 * 3_600_000;
 
 /// Whether the contract holds a coin that is still to be paid out.
-fn is_open(contract: &Contract) -> bool {
+pub fn is_open(contract: &Contract) -> bool {
     matches!(
         contract.status,
         ContractStatus::Funded | ContractStatus::SettlementReady
