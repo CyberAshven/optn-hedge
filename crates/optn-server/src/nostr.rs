@@ -255,22 +255,25 @@ impl Talk {
         .await
     }
 
-    /// Hands events over and returns when the relay says that it took all of them.
-    pub async fn give(&mut self, events: &[Event]) -> Result<()> {
+    /// Hands events over and waits for an answer to each. Returns why the relay refused one, if it
+    /// did.
+    pub async fn give(&mut self, events: &[Event]) -> Result<Option<Error>> {
         within(self.patience, async {
             for event in events {
                 self.say(&json!(["EVENT", event])).await?;
             }
             let mut left: HashSet<&str> = events.iter().map(|event| event.id.as_str()).collect();
+            let mut refusal = None;
             for _ in 0..MAX_HEARD {
                 if left.is_empty() {
-                    return Ok(());
+                    return Ok(refusal);
                 }
                 let said = self.hear().await?;
                 let id = said.get(1).and_then(Value::as_str).unwrap_or_default();
                 let is_answer = said.first().is_some_and(|word| word == "OK") && left.remove(id);
                 if is_answer && said.get(2) != Some(&Value::Bool(true)) {
-                    bail!("it refuses an event: {}", reason(said.get(3)));
+                    let reason = reason(said.get(3));
+                    refusal = Some(Error::new(format!("it refuses an event: {reason}")));
                 }
             }
             bail!("it talks without end")
@@ -314,6 +317,8 @@ pub mod tests {
         HangsUp,
         /// Takes no event.
         Refuses,
+        /// Takes two events from each visitor and refuses the others.
+        Stingy,
         /// Takes every event and shows none.
         Forgets,
         /// Shows all that it has, whatever it is asked for.
@@ -386,6 +391,7 @@ pub mod tests {
             return;
         }
         let mut socket = accept_async(visitor).await.unwrap();
+        let mut taken = 0;
         while let Some(Ok(message)) = socket.next().await {
             let Message::Text(text) = message else {
                 continue;
@@ -407,7 +413,9 @@ pub mod tests {
                 ("EVENT", _) => {
                     let event = Event::deserialize(&said[1]).unwrap();
                     assert!(event.is_signed());
-                    let (id, is_taken) = (event.id.clone(), manners != Refuses);
+                    let id = event.id.clone();
+                    let is_taken = manners != Refuses && (manners != Stingy || taken < 2);
+                    taken += usize::from(is_taken);
                     let mut state = state.lock().unwrap();
                     state.given += 1;
                     if is_taken && manners != Forgets {
@@ -524,7 +532,7 @@ pub mod tests {
         let relay = TestRelay::start(Honest).await;
         let events = [event("one"), event("two"), event("three")];
         let mut talk = relay.meet().await.unwrap();
-        assert_eq!(talk.give(&events).await, Ok(()));
+        assert_eq!(talk.give(&events).await, Ok(None));
         let [one, mut two, three] = events;
         let filter = json!({"#d": ["one", "three", "four"]});
         let shown = talk.ask(&one.pubkey, filter.clone()).await;
@@ -539,11 +547,23 @@ pub mod tests {
     }
 
     #[tokio::test]
+    async fn a_refusal_does_not_hide_what_was_taken() {
+        for (manners, taken) in [(Stingy, 2), (Refuses, 0)] {
+            let relay = TestRelay::start(manners).await;
+            let mut talk = relay.meet().await.unwrap();
+            let refusal = Error::new("it refuses an event: \"blocked: not here\"");
+            let given = talk.give(&["one", "two", "three", "four"].map(event)).await;
+            assert_eq!(given, Ok(Some(refusal)));
+            let state = relay.state();
+            assert_eq!((state.given, state.events.len()), (4, taken));
+        }
+    }
+
+    #[tokio::test]
     async fn a_relay_with_bad_manners_costs_little_time() {
         for (manners, what) in [
             (Stranger, "HTTP error: 503 Service Unavailable"),
             (HangsUp, ""),
-            (Refuses, "it refuses an event: \"blocked: not here\""),
             (Chatty, "it talks without end"),
             (Pings, "it talks without end"),
             (Endless, "Space limit exceeded"),

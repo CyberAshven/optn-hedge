@@ -171,7 +171,7 @@ struct State {
     shown: HashSet<String>,
     /// From then on it has to show all of them again. 0 after a visit that failed.
     look_at_ms: i64,
-    /// Visits in a row that failed.
+    /// Visits in a row that failed and got no further.
     failures: u32,
     rests_until_ms: i64,
 }
@@ -196,11 +196,12 @@ impl Keeper {
         (!due.is_empty()).then_some(due)
     }
 
-    /// What came of a visit: the copies that it showed.
-    fn note(&self, outcome: Result<Vec<Arc<Sheet>>>, now_ms: i64) {
+    /// What came of a visit: the tags of the copies that it showed, and what went wrong, if anything
+    /// did.
+    fn note(&self, shown: HashSet<String>, outcome: Result<()>, now_ms: i64) {
         let mut state = self.state();
         match outcome {
-            Ok(shown) => {
+            Ok(()) => {
                 if state.failures > 0 {
                     println!("Nostr relay {} is back.", self.relay.address);
                 }
@@ -209,19 +210,21 @@ impl Keeper {
                     state.shown.clear();
                     state.look_at_ms = now_ms + LOOK_AGAIN_MS;
                 }
-                state
-                    .shown
-                    .extend(shown.iter().map(|sheet| sheet.tag.clone()));
+                state.shown.extend(shown);
             }
             Err(error) => {
                 if state.failures == 0 {
                     eprintln!("Nostr relay {} is left out: {error}", self.relay.address);
                 }
-                let rest = REST_MS << state.failures.min(10);
+                // One that takes only a few copies at a time still gets all of them soon.
+                let is_better = shown.len() > state.shown.len();
+                let in_vain = if is_better { 0 } else { state.failures };
+                let rest = REST_MS << in_vain.min(10);
                 *state = State {
-                    failures: state.failures + 1,
+                    shown,
+                    look_at_ms: 0,
+                    failures: in_vain + 1,
                     rests_until_ms: now_ms + rest.min(LONGEST_REST_MS),
-                    ..State::default()
                 };
             }
         }
@@ -312,43 +315,62 @@ impl Copies {
         let Some(due) = keeper.due(sheets, now_ms) else {
             return;
         };
-        let bring = self.bring(&keeper.relay, &due, now_ms.div_euclid(1_000));
+        let mut shown = HashSet::new();
+        let bring = self.bring(&keeper.relay, &due, now_ms.div_euclid(1_000), &mut shown);
         let late = |_| Err(Error::new("it takes too long"));
         let outcome = timeout(VISIT, bring).await.unwrap_or_else(late);
-        keeper.note(outcome.map(|()| due), now_ms);
+        keeper.note(shown, outcome, now_ms);
     }
 
-    /// Returns when the relay shows a copy of all of these. It gets those that it does not have.
-    async fn bring(&self, relay: &Relay, sheets: &[Arc<Sheet>], now_seconds: i64) -> Result<()> {
+    /// Sees to it that the relay shows a copy of each of these. The tags of those that it does show
+    /// go into `shown`, also when something else goes wrong.
+    async fn bring(
+        &self,
+        relay: &Relay,
+        sheets: &[Arc<Sheet>],
+        now_seconds: i64,
+        shown: &mut HashSet<String>,
+    ) -> Result<()> {
         let mut talk = relay.meet().await?;
+        let mut outcome = Ok(());
         for some in sheets.chunks(AT_ONCE) {
-            let missing = self.missing(&mut talk, some).await?;
+            let missing = self.missing(&mut talk, some, shown).await?;
             if missing.is_empty() {
                 continue;
             }
             let copy_of = |sheet: &Arc<Sheet>| self.key.copy_of(sheet, now_seconds);
             let copies: Vec<Event> = missing.iter().map(copy_of).collect();
-            talk.give(&copies).await?;
-            if !self.missing(&mut talk, &missing).await?.is_empty() {
-                bail!("it does not show what it took");
+            let refusal = talk.give(&copies).await?;
+            // What it shows counts, and not what it says.
+            if !self.missing(&mut talk, &missing, shown).await?.is_empty() {
+                let unsaid = || Error::new("it does not show what it took");
+                outcome = Err(refusal.unwrap_or_else(unsaid));
             }
         }
-        Ok(())
+        outcome
     }
 
-    /// Those of which the relay does not show a copy that this server could use one day.
-    async fn missing(&self, talk: &mut Talk, sheets: &[Arc<Sheet>]) -> Result<Vec<Arc<Sheet>>> {
+    /// Those of which the relay does not show a copy that this server could use one day. The tags of
+    /// the others go into `shown`.
+    async fn missing(
+        &self,
+        talk: &mut Talk,
+        sheets: &[Arc<Sheet>],
+        shown: &mut HashSet<String>,
+    ) -> Result<Vec<Arc<Sheet>>> {
         let author = author_of(&self.key.author);
         let tags: Vec<&str> = sheets.iter().map(|sheet| sheet.tag.as_str()).collect();
         let filter = json!({"kinds": [KIND], "#d": tags});
-        let shown = talk.ask(&author, filter).await?;
-        let is_missing = |sheet: &&Arc<Sheet>| {
-            !shown.iter().any(|copy| {
+        let copies = talk.ask(&author, filter).await?;
+        let is_there = |sheet: &Arc<Sheet>| {
+            copies.iter().any(|copy| {
                 copy.tag("d") == Some(&sheet.tag)
                     && open(&copy.content, FOR_THIS_SERVER, &self.key.recovery) == Some(sheet.terms)
             })
         };
-        Ok(sheets.iter().filter(is_missing).cloned().collect())
+        let (there, missing): (Vec<_>, _) = sheets.iter().cloned().partition(is_there);
+        shown.extend(there.iter().map(|sheet| sheet.tag.clone()));
+        Ok(missing)
     }
 }
 
@@ -551,6 +573,20 @@ pub mod tests {
     }
 
     #[tokio::test]
+    async fn a_relay_that_takes_a_few_copies_at_a_time_gets_all_of_them_soon() {
+        let world = World::new(&[]);
+        let (contracts, mut now) = (funded(&world, 5).await, world.now());
+        let relays = relays([Stingy; 3]).await;
+        let copies = copies_on(&relays, key(1));
+        for (answering, safe) in [(0, 2), (0, 4), (3, 5)] {
+            copies.keep(&contracts, now).await;
+            let seen = copies.seen();
+            assert_eq!((seen.answering, seen.safe), (answering, safe));
+            now += 2 * MINUTE;
+        }
+    }
+
+    #[tokio::test]
     async fn only_what_a_relay_shows_counts() {
         let world = World::new(&[]);
         let (contracts, now) = (funded(&world, 1).await, world.now());
@@ -597,10 +633,20 @@ pub mod tests {
             .collect();
         let relay = &copies.keepers[0].relay;
         for count in [AT_ONCE, AT_ONCE + 1] {
-            let brought = copies.bring(relay, &sheets[..count], 1_760_000_000);
+            let mut shown = HashSet::new();
+            let brought = copies.bring(relay, &sheets[..count], 1_760_000_000, &mut shown);
             assert_eq!(brought.await, Ok(()));
-            assert_eq!(relays[0].state().given, count);
+            assert_eq!((relays[0].state().given, shown.len()), (count, count));
         }
+        // A refusal in one part does not keep the next one back.
+        let relays = self::relays([Stingy]).await;
+        let copies = copies_on(&relays, key(1));
+        let mut shown = HashSet::new();
+        let relay = &copies.keepers[0].relay;
+        let brought = copies.bring(relay, &sheets, 1_760_000_000, &mut shown);
+        let refusal = Error::new("it refuses an event: \"blocked: not here\"");
+        assert_eq!(brought.await, Err(refusal));
+        assert_eq!((relays[0].state().given, shown.len()), (AT_ONCE + 1, 2));
     }
 
     #[tokio::test]
