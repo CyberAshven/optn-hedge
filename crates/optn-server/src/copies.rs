@@ -333,12 +333,14 @@ impl Copies {
     ) -> Result<()> {
         let mut talk = relay.meet().await?;
         let mut outcome = Ok(());
-        for some in sheets.chunks(AT_ONCE) {
+        // Each part has a second of its own. Whoever asks for all copies of this server goes back
+        // through them by time, because a relay shows only some hundred at once.
+        for (seconds, some) in (0..).zip(sheets.chunks(AT_ONCE)) {
             let missing = self.missing(&mut talk, some, shown).await?;
             if missing.is_empty() {
                 continue;
             }
-            let copy_of = |sheet: &Arc<Sheet>| self.key.copy_of(sheet, now_seconds);
+            let copy_of = |sheet: &Arc<Sheet>| self.key.copy_of(sheet, now_seconds - seconds);
             let copies: Vec<Event> = missing.iter().map(copy_of).collect();
             let refusal = talk.give(&copies).await?;
             // What it shows counts, and not what it says.
@@ -638,6 +640,10 @@ pub mod tests {
             assert_eq!(brought.await, Ok(()));
             assert_eq!((relays[0].state().given, shown.len()), (count, count));
         }
+        let made = relays[0].state().events.clone();
+        let is_first = |copy: &&Event| copy.created_at == 1_760_000_000;
+        assert_eq!(made.iter().filter(is_first).count(), AT_ONCE);
+        assert_eq!(made[AT_ONCE].created_at, 1_759_999_999);
         // A refusal in one part does not keep the next one back.
         let relays = self::relays([Stingy]).await;
         let copies = copies_on(&relays, key(1));
