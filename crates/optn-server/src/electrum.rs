@@ -2,7 +2,7 @@
 //! connection of its own, so the next one takes over at once when one is lost.
 
 use crate::chain::{all, HistoryItem, Nft, Tip, Utxo};
-use crate::http::tls_provider;
+use crate::http::tls_connector;
 use optn_core::address::Network;
 use optn_core::crypto::{hash256, sha256};
 use optn_core::tx::{TokenAmount, Transaction};
@@ -21,7 +21,7 @@ use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot, watch, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
-use tokio_rustls::rustls::{self, pki_types::ServerName};
+use tokio_rustls::rustls::pki_types::ServerName;
 use tokio_rustls::TlsConnector;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -341,15 +341,7 @@ impl Electrum {
         patience: Duration,
         slow: Duration,
     ) -> Electrum {
-        let roots = rustls::RootCertStore {
-            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-        };
-        let config = rustls::ClientConfig::builder_with_provider(tls_provider())
-            .with_safe_default_protocol_versions()
-            .expect("ring supports the default TLS versions")
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        let tls = TlsConnector::from(Arc::new(config));
+        let tls = tls_connector();
         let common_height = Arc::new(AtomicI64::new(0));
         let server = |address| {
             Arc::new(Server {
