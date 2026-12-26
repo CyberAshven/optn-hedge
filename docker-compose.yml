@@ -70,6 +70,9 @@ services:
       # Your own servers, and those that stand in for them. Empty: the public ones of BCH_NETWORK.
       OWN_ELECTRUM_SERVERS: "${OWN_ELECTRUM_SERVERS:-}"
       ELECTRUM_SERVERS: "${ELECTRUM_SERVERS:-}"
+      # The same for nodes of the network, which get the payouts that no such server takes.
+      OWN_NODES: "${OWN_NODES:-}"
+      PUBLIC_NODES: "${PUBLIC_NODES:-}"
       SETTLEMENT_POLL_MS: "${SETTLEMENT_POLL_MS:-60000}"
       SETTLEMENT_AUTO_BROADCAST: "${SETTLEMENT_AUTO_BROADCAST:-true}"
       FUNDING_WATCH_MS: "${FUNDING_WATCH_MS:-86400000}"

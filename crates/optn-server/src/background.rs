@@ -96,6 +96,13 @@ pub fn start(app: &Arc<App>, stop: &Stop) -> JoinSet<()> {
             }
         });
 
+        let (this, stopping) = (app.clone(), stop.clone());
+        jobs.spawn(async move {
+            if let Some(nodes) = &this.chain.as_ref().expect("checked above").nodes {
+                unless_stopped(&stopping, nodes.keep_looking()).await;
+            }
+        });
+
         let (this, mut prices) = (app.clone(), new_prices.clone());
         jobs.spawn(async move {
             // Ends with the job above, which holds the other end.
@@ -174,6 +181,7 @@ fn back_up(app: &App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::nodes::tests::{until, world_with, Manners};
     use crate::records::OptionStatus;
     use crate::testing::{TempDir, World, SERIES, WEEK};
     use optn_core::offer_series::OnchainOfferStatus;
@@ -205,6 +213,17 @@ mod tests {
             };
             timeout(PATIENCE, reading).await.expect("the price is read");
         }
+        stop.send_replace(true);
+        while jobs.join_next().await.is_some() {}
+    }
+
+    #[tokio::test]
+    async fn nodes_are_looked_at_before_they_are_needed() {
+        let (world, _) = world_with(&[Manners::Honest; 2], &[]).await;
+        let (stop, stopping) = watch::channel(false);
+        let mut jobs = start(&world.app, &stopping);
+        let nodes = world.app.chain().unwrap().nodes.as_ref().unwrap();
+        until(|| nodes.seen().is_well()).await;
         stop.send_replace(true);
         while jobs.join_next().await.is_some() {}
     }

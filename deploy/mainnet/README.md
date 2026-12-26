@@ -22,6 +22,7 @@ It needs no coins to run. There is no bot, so nobody trades here with coins of w
    MAINNET_BACKUP_DIR=/other/disk/mainnet-backups
    CHIPNET_SERVER_URL=https://host.example:8443   # where the menu at the top of the page finds chipnet
    OWN_FULCRUM_IP=192.168.1.20                    # optional: a mainnet Fulcrum of your own, port 50001; the public ones stand in for it
+   OWN_NODE_IP=192.168.1.20                       # optional: a mainnet node of your own, port 8333; it gets payouts that no Fulcrum takes
    ```
 
 3. Start it, and let it say what is wrong or missing. Then open http://127.0.0.1:18200.

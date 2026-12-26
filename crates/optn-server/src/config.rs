@@ -2,10 +2,12 @@
 
 use crate::electrum::ServerAddress;
 use crate::limits::{Limits, MaxConnections, TrustProxy};
+use crate::nodes::{NodeAddress, Nodes};
 use optn_core::address::{address_to_locking_bytecode, Network};
 use optn_core::fees::{FeeConfig, ADDRESS_PLACEHOLDER};
-use optn_core::{bail, Result};
+use optn_core::{bail, Error, Result};
 use std::net::IpAddr;
+use std::num::NonZeroU16;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -21,6 +23,11 @@ const DEFAULT_ELECTRUM_MAINNET: &str = "fulcrum.greyh.at:50002,bch.imaginary.cas
     bch.soul-dev.com:50002,fulcrum.jettscythe.xyz:50002";
 const DEFAULT_ELECTRUM_CHIPNET: &str =
     "chipnet.bch.ninja:50002,chipnet.imaginary.cash:50002,chipnet.c3-soft.com:64002";
+/// Names that lead to many nodes of the network, each name of another operator.
+const DEFAULT_NODES_MAINNET: &str = "seed.flowee.cash:8333,\
+    btccash-seeder.bitcoinunlimited.info:8333,seed.bchd.cash:8333,bchseed.c3-soft.com:8333,\
+    bch.bitjson.com:8333";
+const DEFAULT_NODES_CHIPNET: &str = "chipnet.bitjson.com:48333";
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -40,6 +47,9 @@ pub struct Config {
     pub own_oracle_ending: i64,
     /// The first one that is well is asked. `None` switches chain access off (development only).
     pub electrum_servers: Option<Vec<ServerAddress>>,
+    /// They get a payout that no chain server takes, our own ones first.
+    pub own_nodes: Vec<NodeAddress>,
+    pub public_nodes: Vec<NodeAddress>,
     /// Currencies that get standard series.
     pub series_units: Vec<String>,
     /// Largest order or on-chain offer accepted, in lots. A contract with free
@@ -205,6 +215,11 @@ impl Config {
             own_oracle_keys,
             own_oracle_ending: own_oracle_ending.into(),
             electrum_servers: electrum_servers(&settings, network)?,
+            own_nodes: nodes(&settings, "OWN_NODES", "")?,
+            public_nodes: match network {
+                Network::Mainnet => nodes(&settings, "PUBLIC_NODES", DEFAULT_NODES_MAINNET)?,
+                Network::Chipnet => nodes(&settings, "PUBLIC_NODES", DEFAULT_NODES_CHIPNET)?,
+            },
             series_units: settings
                 .list("SERIES_UNITS", "USD")
                 .iter()
@@ -255,6 +270,11 @@ impl Config {
             },
         })
     }
+
+    pub fn nodes(&self) -> Option<Nodes> {
+        let (own, public) = (self.own_nodes.clone(), self.public_nodes.clone());
+        Nodes::new(own, public, self.network)
+    }
 }
 
 /// Own servers first, and public ones that stand in for them. `none` is no public server, and
@@ -285,6 +305,28 @@ fn electrum_servers<F: Fn(&str) -> Option<String>>(
     Ok((!servers.is_empty()).then_some(servers))
 }
 
+/// `none` is no node; unset or empty is the default.
+fn nodes<F: Fn(&str) -> Option<String>>(
+    settings: &Settings<F>,
+    name: &str,
+    default: &str,
+) -> Result<Vec<NodeAddress>> {
+    let mut list = settings.list(name, default);
+    list.retain(|node| node != "none");
+    let parse = |node: String| {
+        let (host, port) = node.rsplit_once(':').unwrap_or_default();
+        // An IPv6 address can stand in brackets.
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        match port.parse::<NonZeroU16>() {
+            Ok(port) if !host.is_empty() => Ok((host.to_string(), port.get())),
+            _ => Err(Error::new(format!(
+                "{name}: a node is written host:port, got \"{node}\"."
+            ))),
+        }
+    };
+    list.into_iter().map(parse).collect()
+}
+
 fn exempt_addresses(list: &[String]) -> Result<Vec<IpAddr>> {
     let mut out = Vec::new();
     for text in list {
@@ -300,6 +342,7 @@ fn exempt_addresses(list: &[String]) -> Result<Vec<IpAddr>> {
 mod tests {
     use super::*;
     use optn_core::address::p2pkh_address;
+    use std::collections::BTreeSet;
 
     fn config(settings: &[(&str, &str)]) -> Result<Config> {
         Config::from_settings(|name| {
@@ -324,8 +367,8 @@ mod tests {
     /// The sites run in closed networks. What their gate does not name cannot be reached, and nothing
     /// but an error in the health route would say so.
     #[test]
-    fn the_gates_let_every_default_server_through() {
-        let of_site = |network, gate: &str, compose: &str| {
+    fn the_gates_let_every_default_server_and_node_through() {
+        let of_site = |network, gate: &'static str, compose: &'static str| {
             let config = config(&[("BCH_NETWORK", network)]).unwrap();
             let servers = config.electrum_servers.unwrap().into_iter();
             let mut wanted: Vec<_> = servers.map(|server| (server.host, server.port)).collect();
@@ -344,6 +387,27 @@ mod tests {
                 let is_there = compose.lines().any(|line| line.trim() == alias);
                 assert!(is_there, "{network} aliases: {host}");
             }
+            // The gate looks for the nodes, because all that is open in there are its own ports.
+            let setting = |line: &'static str| line.trim().strip_prefix("PUBLIC_NODES: ");
+            let ports = compose.lines().find_map(setting).unwrap();
+            let ports = self::config(&[("PUBLIC_NODES", ports.trim_matches('"'))]).unwrap();
+            let ports: Vec<u16> = ports.public_nodes.iter().map(|(_, port)| *port).collect();
+            let (first, last) = (ports[0], ports[ports.len() - 1]);
+            assert_eq!(ports, (first..=last).collect::<Vec<_>>());
+            assert!(gate.contains(&format!("listen {first}-{last};")));
+            assert!(compose.lines().any(|line| line.trim() == "- nodes"));
+            let behind = |port: &u16| {
+                let is_it = |word: &str| word == "default" || word == port.to_string();
+                let mut lines = gate.lines().map(str::split_whitespace);
+                lines
+                    .find_map(|mut words| words.next().filter(|word| is_it(word)).and(words.next()))
+            };
+            let behind: BTreeSet<_> = ports.iter().filter_map(behind).collect();
+            let names = config.public_nodes.iter();
+            let names: Vec<_> = names
+                .map(|(host, port)| format!("{host}:{port};"))
+                .collect();
+            assert_eq!(behind, names.iter().map(String::as_str).collect());
         };
         of_site(
             "mainnet",
@@ -382,6 +446,10 @@ mod tests {
             ("ELECTRUM_SERVERS", "host"),
             ("ELECTRUM_SERVERS", ","),
             ("OWN_ELECTRUM_SERVERS", "none"),
+            ("OWN_NODES", "host"),
+            ("OWN_NODES", ":8333"),
+            ("PUBLIC_NODES", "host:0"),
+            ("PUBLIC_NODES", "a:1,host:65536"),
             ("MAX_ORDER_LOTS", "0"),
             ("ONCHAIN_OFFERS", "true"),
             ("OPTN_ORACLE_PUBLIC_KEYS", "02aa"),
@@ -455,5 +523,33 @@ mod tests {
         assert_eq!(servers("a:1", "b:2,a:1"), of(&["a:1", "b:2"]));
         assert_eq!(servers("a:1", "none"), of(&["a:1"]));
         assert_eq!(servers("", "none"), None);
+    }
+
+    #[test]
+    fn nodes_can_be_our_own_and_public_ones() {
+        let nodes = |settings: &[(&str, &str)]| {
+            let config = config(settings).unwrap();
+            (config.own_nodes, config.public_nodes)
+        };
+        let of = |host: &str, port| (host.to_string(), port);
+        let (own, public) = nodes(&[]);
+        assert_eq!((own.len(), public.len()), (0, 5));
+        assert!(public.iter().all(|(_, port)| *port == 8_333));
+        let chipnet = [("BCH_NETWORK", "chipnet"), ("OWN_NODES", "a:1, 10.0.0.2:2")];
+        let own = vec![of("a", 1), of("10.0.0.2", 2)];
+        assert_eq!(
+            nodes(&chipnet),
+            (own, vec![of("chipnet.bitjson.com", 48_333)])
+        );
+        for address in ["[::1]:3", "::1:3"] {
+            assert_eq!(nodes(&[("OWN_NODES", address)]).0, [of("::1", 3)]);
+        }
+        assert_eq!(nodes(&[("PUBLIC_NODES", "")]).1.len(), 5);
+        assert_eq!(nodes(&[("PUBLIC_NODES", "none")]), (vec![], vec![]));
+        assert!(config(&[("PUBLIC_NODES", "none")])
+            .unwrap()
+            .nodes()
+            .is_none());
+        assert!(config(&[]).unwrap().nodes().is_some());
     }
 }

@@ -514,11 +514,7 @@ export function ContractsPage({
     try {
       const res = await api.settle(selected.contractAddress);
       onContractUpdated(res.contract);
-      if (res.contract.status === 'settled') {
-        setMsg(`Settlement broadcast: ${res.contract.settlementTxId}`);
-      } else {
-        setError(res.contract.settlementError ?? 'Settlement was not broadcast.');
-      }
+      setMsg(`Settlement broadcast: ${res.contract.settlementTxId}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Settlement failed');
     } finally {
@@ -694,12 +690,18 @@ export function ContractsPage({
                     Funded in <TxLink txid={selected.fundingTxId} network={network} />
                   </p>
                 )}
+                {selected.status === 'settlement_ready' && selected.settlementTxId && (
+                  <div className="alert alert-info">
+                    Paid out in <TxLink txid={selected.settlementTxId} network={network} />. No chain server took it, so
+                    nodes of the network got it directly. The contract counts as settled when a chain server shows it.
+                  </div>
+                )}
                 {selected.status === 'settled' && selected.settlementTxId && (
                   <div className="alert alert-success">
                     Settled ({selected.settlementType}): <TxLink txid={selected.settlementTxId} network={network} />
                   </div>
                 )}
-                {error && <div className="alert alert-error">{error}</div>}
+                {error && error !== selected.settlementError && <div className="alert alert-error">{error}</div>}
                 {msg && <div className="alert alert-info">{msg}</div>}
 
                 <div style={{ display: 'flex', gap: 10, marginTop: 12, flexWrap: 'wrap' }}>

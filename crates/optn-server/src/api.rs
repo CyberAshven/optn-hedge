@@ -277,6 +277,7 @@ fn on_offer(app: &App) -> Value {
 
 async fn health(State(app): Server) -> Reply {
     let has_chain = app.chain.is_some();
+    let nodes = app.chain.as_ref().and_then(|chain| chain.nodes.as_ref());
     ok(json!({
         "ok": true,
         "service": "optn-hedge",
@@ -290,6 +291,7 @@ async fn health(State(app): Server) -> Reply {
         "network": app.config.network.as_str(),
         "chainVerification": has_chain,
         "chainServers": app.chain.as_ref().map(|chain| chain.servers()),
+        "nodes": nodes.map(|nodes| nodes.seen()),
         "batchAuction": has_chain,
         "onchainOffers": app.has_onchain_offers(),
         "options": app.has_options(),
@@ -429,12 +431,14 @@ async fn check_settlement(State(app): Server, Path(address): Path<String>) -> Re
 
 async fn settle(State(app): Server, Path(address): Path<String>) -> Reply {
     let contract = app.settle(&address).await?;
-    let status = match contract.status {
-        ContractStatus::Settled => StatusCode::OK,
-        // The contract says why the payout was not sent.
-        _ => StatusCode::BAD_GATEWAY,
-    };
-    send(status, json!({"contract": contract}))
+    match &contract.settlement_error {
+        // It is settled, or nodes have the payout.
+        None => ok(json!({"contract": contract})),
+        Some(error) => {
+            let answer = json!({"error": error, "contract": contract});
+            send(StatusCode::BAD_GATEWAY, answer)
+        }
+    }
 }
 
 #[derive(Deserialize)]

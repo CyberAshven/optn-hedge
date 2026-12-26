@@ -26,6 +26,10 @@ services:
       # The public servers in gate.conf, and before them one of your own if OWN_FULCRUM_IP is set.
       ELECTRUM_SERVERS: ""
       OWN_ELECTRUM_SERVERS: "${OWN_FULCRUM_IP:+own-fulcrum:50011:tcp}"
+      # Nodes of the network for payouts that no chain server takes. The gate chooses one for each of these ports, and
+      # one of your own comes first if OWN_NODE_IP is set.
+      PUBLIC_NODES: "nodes:8351,nodes:8352,nodes:8353,nodes:8354,nodes:8355,nodes:8356,nodes:8357,nodes:8358,nodes:8359,nodes:8360"
+      OWN_NODES: "${OWN_NODE_IP:+own-node:8343}"
       DATA_DIR: /data
       BACKUP_DIR: /backups
       # The public relay stands in when this one does not answer.
@@ -106,9 +110,10 @@ services:
       - web
     ports:
       - "127.0.0.1:${MAINNET_PORT:-18200}:8080"
-    # The only address of your own network that can be reached through the gate, and only on port 50001.
+    # The only addresses of your own network that can be reached through the gate, and only on ports 50001 and 8333.
     extra_hosts:
       - "own-fulcrum:${OWN_FULCRUM_IP:-127.0.0.1}"
+      - "own-node:${OWN_NODE_IP:-127.0.0.1}"
     networks:
       outside:
       inside:
@@ -126,6 +131,8 @@ services:
           - bch.soul-dev.com
           - fulcrum.jettscythe.xyz
           - own-fulcrum
+          - nodes
+          - own-node
           - oracles.generalprotocols.com
           - bsc-dataseed.binance.org
           - bsc-rpc.publicnode.com

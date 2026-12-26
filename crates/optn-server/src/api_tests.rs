@@ -3,6 +3,7 @@
 use super::*;
 use crate::config::Config;
 use crate::http::Http;
+use crate::nodes::tests::{world_with, Manners};
 use crate::records::{OptionRecord, OptionStatus};
 use crate::store::{Changes, Store};
 use crate::testing::{
@@ -382,6 +383,7 @@ async fn a_contract_from_offer_to_payout() {
     let height = world.chain.ledger().tip.height;
     let servers = json!({"listed": 1, "answering": 1, "height": height});
     assert_eq!(health["chainServers"], servers);
+    assert_eq!(health["nodes"], Value::Null);
     expect(api.get("/api/v1/fee-config").await, 200);
     let recipients = &world.app.config.fees.recipients;
     assert_eq!(recipients.len(), 2);
@@ -389,6 +391,50 @@ async fn a_contract_from_offer_to_payout() {
         let (_, bare) = recipient.address.split_once(':').unwrap();
         assert!(!answers.contains(bare), "a fee address was sent");
     }
+}
+
+#[tokio::test]
+async fn health_counts_the_nodes_and_names_none() {
+    let (world, _) = world_with(&[Manners::Honest; 2], &[]).await;
+    let api = Api(serve(&world.app).await);
+    let nodes = world.app.chain().unwrap().nodes.as_ref().unwrap();
+    nodes.look().await;
+    let health = api.get("/api/v1/health").await.json();
+    let seen = json!({
+        "ownListed": 0,
+        "ownAnswering": 0,
+        "publicAsked": 2,
+        "publicAnswering": 2,
+        "height": 900_000,
+    });
+    assert_eq!(health["nodes"], seen);
+}
+
+#[tokio::test]
+async fn a_payout_on_request_says_what_became_of_it() {
+    let settings = [("SETTLEMENT_AUTO_BROADCAST", "false")];
+    let (world, _) = world_with(&[Manners::Honest; 4], &settings).await;
+    let api = Api(serve(&world.app).await);
+    let contract = world.funded_contract(WEEK).await;
+    let address = &contract.contract_address;
+    world.next_price(30_000);
+    world.app.check_contract(address).await.unwrap();
+    let path = format!("/api/v1/contracts/{address}/settle");
+    world.chain.ledger().refusal = Some("bad-txns".into());
+    let refused = api.post(&path, json!({})).await;
+    assert_eq!(refused.status, 502);
+    let refused = refused.json();
+    assert_eq!(refused["error"], "bad-txns");
+    assert_eq!(refused["contract"]["settlementError"], "bad-txns");
+    // Nodes take it.
+    world.chain.ledger().refusal = None;
+    world.chain.ledger().offline = true;
+    let sent = api.post(&path, json!({})).await;
+    assert_eq!(sent.status, 200);
+    let sent = sent.json();
+    assert_eq!(sent["contract"]["status"], "settlement_ready");
+    let payout = world.chain.ledger().sent[0].txid();
+    assert_eq!(sent["contract"]["settlementTxId"], payout);
 }
 
 #[tokio::test]

@@ -1,6 +1,7 @@
 //! Reads and writes of the Bitcoin Cash chain.
 
-use crate::electrum::{ChainServers, Electrum, SEATS, TOO_LONG};
+use crate::electrum::{ChainServers, Electrum, NotSent, SEATS, TOO_LONG};
+use crate::nodes::Nodes;
 use optn_core::funding::is_p2pkh;
 use optn_core::offer::Coin;
 use optn_core::tx::{parse_outpoint, TokenAmount, Transaction};
@@ -67,8 +68,19 @@ pub struct Tip {
     pub median_time_past: i64,
 }
 
+/// How a payout went out.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Sent {
+    /// A chain server has it.
+    ByServers,
+    /// Only nodes of the network have it. The chain servers will show it once they are back.
+    ByNodes,
+}
+
 pub struct Chain {
     source: Source,
+    /// For payouts that no chain server takes. `None` when no node is listed.
+    pub nodes: Option<Nodes>,
     /// Coins that transactions from here have spent, with the id of the transaction and when it
     /// was sent.
     just_spent: Mutex<HashMap<String, (String, Instant)>>,
@@ -101,10 +113,15 @@ impl Chain {
     fn of(source: Source) -> Chain {
         Chain {
             source,
+            nodes: None,
             just_spent: Mutex::default(),
             crowded: Mutex::default(),
             turns: Semaphore::new(SEATS),
         }
+    }
+
+    pub fn with_nodes(self, nodes: Option<Nodes>) -> Chain {
+        Chain { nodes, ..self }
     }
 
     /// Finds out which servers answer and are up to date.
@@ -265,6 +282,24 @@ impl Chain {
 
     /// Sends a transaction and returns its id. One that the network already has counts as sent.
     pub async fn broadcast(&self, transaction: &Transaction) -> Result<String> {
+        let sent = self.give_to_servers(transaction).await;
+        sent.map_err(|not_sent| not_sent.reason)?;
+        Ok(transaction.txid())
+    }
+
+    /// Sends a payout, through nodes of the network when no chain server takes it. Nobody can use
+    /// this to have us pass on something else: the terms of a contract fix its payout.
+    pub async fn pay_out(&self, payout: &Transaction, was_out: bool) -> Result<Sent> {
+        let Err(NotSent { reason, is_refused }) = self.give_to_servers(payout).await else {
+            return Ok(Sent::ByServers);
+        };
+        let nodes = self.nodes.as_ref().filter(|_| !is_refused);
+        let given = nodes.ok_or(reason.clone())?.give(payout, was_out).await;
+        given.map_err(|error| Error::new(format!("{error} Chain servers: {reason}")))?;
+        Ok(Sent::ByNodes)
+    }
+
+    async fn give_to_servers(&self, transaction: &Transaction) -> std::result::Result<(), NotSent> {
         let txid = transaction.txid();
         let sent = match &self.source {
             Source::Electrum(electrum) => {
@@ -273,11 +308,11 @@ impl Chain {
             #[cfg(test)]
             Source::Fake(fake) => fake.broadcast(transaction),
         };
-        if let Err(refused) = sent {
+        if let Err(not_sent) = sent {
             // The answer may have got lost, or somebody sent the same transaction first.
             match self.transaction(&txid).await {
                 Ok(known) if known == *transaction => {}
-                _ => return Err(refused),
+                _ => return Err(not_sent),
             }
         }
         let now = Instant::now();
@@ -286,7 +321,7 @@ impl Chain {
         let mut just_spent = self.just_spent.lock().unwrap();
         just_spent.retain(|_, (_, at)| now.duration_since(*at) < JUST_SPENT);
         just_spent.extend(spent);
-        Ok(txid)
+        Ok(())
     }
 
     /// Looks the coins up. Only unspent P2PKH coins without a token can pay for something here.
@@ -400,17 +435,6 @@ mod tests {
         }
     }
 
-    /// Pays a coin of the short side to the long one.
-    fn spend(world: &World, outpoint: &str, satoshis: i64) -> Transaction {
-        let (txid, _) = outpoint.split_once(':').unwrap();
-        let mut transaction = spending(txid, 0);
-        transaction.outputs = payment(&[(world.long.script(), satoshis.into())]).outputs;
-        let sources = world.chain.transaction(txid).unwrap().outputs;
-        let signed = transaction.sign_p2pkh_input(0, &world.short.key, &sources);
-        signed.unwrap();
-        transaction
-    }
-
     #[tokio::test]
     async fn a_coin_that_was_just_spent_from_here_is_gone_for_wallets() {
         let world = World::new(&[]);
@@ -425,7 +449,7 @@ mod tests {
         let unspent = async || chain.unspent(&wallet).await.map(|lists| lists.concat());
         // The lists of a chain server are a moment behind.
         world.chain.stop_index();
-        let spender = chain.broadcast(&spend(&world, &first, 9_000)).await;
+        let spender = chain.broadcast(&world.spend(&first, 9_000)).await;
         let spender = spender.unwrap();
         let both = [first.clone(), second.clone()];
         assert_eq!(outpoints(chain.utxos(&script).await), both);
@@ -434,7 +458,7 @@ mod tests {
         assert!(refused.to_string().contains("already spent"), "{refused}");
         // What the network refuses spends nothing.
         world.chain.ledger().refusal = Some("no".into());
-        let refused = chain.broadcast(&spend(&world, &second, 19_000)).await;
+        let refused = chain.broadcast(&world.spend(&second, 19_000)).await;
         assert_eq!(refused, Err(Error::new("no")));
         assert_eq!(outpoints(unspent().await), both[1..]);
         // Nor does what one chain server says it took, when no other one has it.
@@ -450,7 +474,7 @@ mod tests {
         assert_eq!(outpoints(unspent().await), both);
         world.chain.ledger().refusal = None;
         chain
-            .broadcast(&spend(&world, &second, 19_000))
+            .broadcast(&world.spend(&second, 19_000))
             .await
             .unwrap();
         let remembered = chain
@@ -505,16 +529,18 @@ mod tests {
     async fn a_transaction_that_arrived_counts_as_sent() {
         let world = World::new(&[]);
         let chain = world.app.chain().unwrap();
-        let spend = |outpoint: String, satoshis| spend(&world, &outpoint, satoshis);
         let coin = world.fund(&world.short, 10_000);
-        let transaction = spend(coin.clone(), 9_000);
+        let transaction = world.spend(&coin, 9_000);
         world.chain.ledger().loses_answers = true;
         assert_eq!(chain.broadcast(&transaction).await, Ok(transaction.txid()));
         world.chain.ledger().loses_answers = false;
         assert_eq!(chain.broadcast(&transaction).await, Ok(transaction.txid()));
-        let conflict = chain.broadcast(&spend(coin, 8_000)).await.unwrap_err();
+        let conflict = chain
+            .broadcast(&world.spend(&coin, 8_000))
+            .await
+            .unwrap_err();
         assert!(conflict.to_string().contains("conflict"), "{conflict}");
-        let cheap = spend(world.fund(&world.short, 10_000), 9_999);
+        let cheap = world.spend(&world.fund(&world.short, 10_000), 9_999);
         assert!(chain.broadcast(&cheap).await.is_err());
         assert_eq!(world.chain.ledger().sent, [transaction]);
     }

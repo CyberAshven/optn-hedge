@@ -5,7 +5,7 @@ use crate::app::App;
 use crate::auction::SubmitOrderRequest;
 use crate::chain::{Chain, HistoryItem, Nft, Tip, Utxo};
 use crate::config::Config;
-use crate::electrum::ChainServers;
+use crate::electrum::{ChainServers, NotSent};
 use crate::funding::{FundingInputsRequest, FundingSignatureRequest};
 use crate::http::Http;
 use crate::offers::SubmitOfferRequest;
@@ -66,6 +66,8 @@ pub struct Ledger {
     pub loses_answers: bool,
     /// The chain server goes away once it has taken a transaction.
     pub leaves_after_sending: bool,
+    /// The chain servers answer questions, but none of them can send anything.
+    pub cannot_send: bool,
     /// No question gets an answer.
     pub offline: bool,
     /// How many transactions its index has, if not all. The index knows which
@@ -75,9 +77,9 @@ pub struct Ledger {
     pub made_up: Option<String>,
     /// What a chain server lists as the commitment of every NFT, if not the truth.
     pub listed_commitment: Option<String>,
-    /// Transactions sent by the servers, oldest first.
+    /// Transactions sent from here, oldest first.
     pub sent: Vec<Transaction>,
-    /// How many they tried to send, with the refused ones.
+    /// How many the chain servers were to send, with the refused ones.
     pub attempts: usize,
     /// How many questions were asked, with those nobody answered.
     pub asked: usize,
@@ -201,18 +203,22 @@ impl FakeChain {
         }
     }
 
-    pub fn broadcast(&self, transaction: &Transaction) -> Result<()> {
-        let mut ledger = self.online()?;
+    pub fn broadcast(&self, transaction: &Transaction) -> std::result::Result<(), NotSent> {
+        let not_sent = |reason, is_refused| Err(NotSent { reason, is_refused });
+        let mut ledger = match self.online() {
+            Ok(ledger) => ledger,
+            Err(reason) => return not_sent(reason, false),
+        };
         ledger.attempts += 1;
-        if let Some(reason) = &ledger.refusal {
-            bail!("{reason}");
+        if ledger.cannot_send {
+            return not_sent(Error::new("my node is away"), false);
         }
-        ledger.check(transaction)?;
-        ledger.transactions.push((transaction.clone(), 0));
-        ledger.sent.push(transaction.clone());
+        if let Err(reason) = ledger.take(transaction) {
+            return not_sent(reason, true);
+        }
         ledger.offline = ledger.leaves_after_sending;
         if ledger.loses_answers {
-            bail!("no answer");
+            return not_sent(Error::new("no answer"), false);
         }
         Ok(())
     }
@@ -265,6 +271,17 @@ impl Ledger {
         let (txid, vout) = outpoint.split_once(':')?;
         let (transaction, _) = self.transactions.iter().find(|(t, _)| t.txid() == txid)?;
         transaction.outputs.get(vout.parse::<usize>().ok()?)
+    }
+
+    /// What a node does with a transaction that is new to it.
+    pub fn take(&mut self, transaction: &Transaction) -> Result<()> {
+        if let Some(reason) = &self.refusal {
+            bail!("{reason}");
+        }
+        self.check(transaction)?;
+        self.transactions.push((transaction.clone(), 0));
+        self.sent.push(transaction.clone());
+        Ok(())
     }
 
     /// What a node checks, except that it does not run contracts: of those only
@@ -614,6 +631,17 @@ impl World {
         format!("{}:0", self.chain.add(payment))
     }
 
+    /// The short trader pays a coin to the long one.
+    pub fn spend(&self, outpoint: &str, satoshis: i64) -> Transaction {
+        let (txid, _) = outpoint.split_once(':').unwrap();
+        let mut transaction = spending(txid, 0);
+        transaction.outputs = payment(&[(self.long.script(), satoshis.into())]).outputs;
+        let sources = self.chain.transaction(txid).unwrap().outputs;
+        let signed = transaction.sign_p2pkh_input(0, &self.short.key, &sources);
+        signed.unwrap();
+        transaction
+    }
+
     /// A new coin of a trader with dollars on it.
     pub fn fund_dollars(&self, trader: &Trader, amount: i64) {
         let coin = TxOutput::holding(&dollars(amount), &trader.script()).unwrap();
@@ -857,6 +885,7 @@ fn server(
             "OPTN_ORACLE_PUBLIC_KEYS" => Some(oracle.public_key_hex()),
             "OPTN_ORACLE_ENDING_TIMESTAMP" => Some((START + 400 * DAY).to_string()),
             "CHAINLINK_BSC_RPC_URLS" => Some("off".into()),
+            "PUBLIC_NODES" => Some("none".into()),
             "OPTN_HEDGE_FEE_RECIPIENT_1" => Some(fee_address(0x11)),
             "OPTN_HEDGE_FEE_RECIPIENT_2" => Some(fee_address(0x22)),
             _ => None,
@@ -870,8 +899,10 @@ fn server(
     }));
     let clock = clock.clone();
     let clock = Arc::new(move || clock.load(Ordering::Relaxed));
-    let chain = Some(Chain::from(chain.clone()));
-    Arc::new(App::with(config.unwrap(), store, chain, http, clock).unwrap())
+    let config = config.unwrap();
+    let nodes = config.nodes().map(crate::nodes::tests::quick);
+    let chain = Some(Chain::from(chain.clone()).with_nodes(nodes));
+    Arc::new(App::with(config, store, chain, http, clock).unwrap())
 }
 
 /// Serves these routes on a free port of this machine.

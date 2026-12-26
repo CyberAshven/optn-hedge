@@ -185,6 +185,25 @@ describe('without a wallet', () => {
     },
   );
 
+  it.each([[undefined, false], ['ab'.repeat(32), true]])('a payout that only nodes have so far (%s) is shown', (txid, isOut) => {
+    const page = renderToStaticMarkup(
+      createElement(ContractsPage, {
+        network: 'chipnet',
+        contracts: [{ ...contractIn('settlement_ready'), settlementTxId: txid }],
+        selectedAddress: null,
+        onSelectAddress: nothing,
+        onContractUpdated: nothing,
+        identity: null,
+        wallet: null,
+        walletStatus: away,
+        onOpenWallet: nothing,
+      }),
+    );
+    expect(page.includes('nodes of the network got it directly')).toBe(isOut);
+    expect(page.includes('ab'.repeat(32))).toBe(isOut);
+    expect(page).toContain('Broadcast Settlement');
+  });
+
   it.each([[20, 0], [21, 1], [124, 104]])('of %i contracts it shows the newest 20 and offers the other %i', (all, left) => {
     const contracts = Array.from({ length: all }, (_, index) => ({
       ...contractIn('settled'),
