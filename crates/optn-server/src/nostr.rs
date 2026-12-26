@@ -14,6 +14,7 @@ use std::future::Future;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
+use tokio::task::coop::consume_budget;
 use tokio::time::timeout;
 use tokio_rustls::rustls::pki_types::ServerName;
 use tokio_rustls::TlsConnector;
@@ -289,6 +290,8 @@ impl Talk {
     /// The next thing it says, which is a list that begins with a word. Anything else, such as a
     /// ping, is an empty list, so that whoever listens counts that as well.
     async fn hear(&mut self) -> Result<Vec<Value>> {
+        // One reading of the socket can bring a hundred of them. The other tasks do not wait for all.
+        consume_budget().await;
         let hung_up = || Error::new("it hung up");
         match self.socket.next().await.ok_or_else(hung_up)? {
             Ok(Message::Text(text)) => Ok(serde_json::from_str(&text).unwrap_or_default()),
@@ -534,6 +537,9 @@ pub mod tests {
         let mut talk = relay.meet().await.unwrap();
         assert_eq!(talk.give(&events).await, Ok(None));
         let [one, mut two, three] = events;
+        // However many events strangers publish under the same tag.
+        let strangers = vec![event_of(6, "one"); MAX_HEARD];
+        relay.state().events.splice(0..0, strangers);
         let filter = json!({"#d": ["one", "three", "four"]});
         let shown = talk.ask(&one.pubkey, filter.clone()).await;
         assert_eq!(shown, Ok(vec![one.clone(), three.clone()]));

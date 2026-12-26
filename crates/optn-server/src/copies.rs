@@ -548,11 +548,15 @@ pub mod tests {
         copies.keep(&contracts, later).await;
         assert_eq!(visits_and_copies(), [(3, 6), (3, 3), (3, 3)]);
         assert_eq!(copies.seen(), all_safe(3));
+        assert_eq!(copies.keepers[0].state().shown.len(), 3);
         // A server that starts again finds its copies, and those of another one are not its own.
         copies_on(&relays, key(1)).keep(&contracts, later).await;
         assert_eq!(visits_and_copies(), [(4, 6), (4, 3), (4, 3)]);
         copies_on(&relays, key(2)).keep(&contracts, later).await;
         assert_eq!(visits_and_copies(), [(5, 9), (5, 6), (5, 6)]);
+        // Those that were paid out in the meantime are forgotten.
+        copies.keep(&contracts[..1], later + LOOK_AGAIN_MS).await;
+        assert_eq!(copies.keepers[0].state().shown.len(), 1);
     }
 
     #[tokio::test]
@@ -569,9 +573,10 @@ pub mod tests {
         };
         let mut visits = 0;
         for minutes in [2, 4, 8, 16, 32, 60, 60] {
-            copies.keep(&contracts, now).await;
+            for wait in [0, 1, minutes * MINUTE - 1] {
+                copies.keep(&contracts, now + wait).await;
+            }
             now += minutes * MINUTE;
-            copies.keep(&contracts, now - 1).await;
             visits += 1;
             assert_eq!(relays[2].state().visits, visits, "{minutes} minutes");
             assert_eq!(copies.seen(), seen(2));
