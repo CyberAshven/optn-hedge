@@ -1,0 +1,192 @@
+{
+  "contractName": "TestDelphiFeed",
+  "constructorInputs": [
+    {
+      "name": "publisherPubkey",
+      "type": "pubkey"
+    }
+  ],
+  "abi": [
+    {
+      "name": "use",
+      "inputs": []
+    },
+    {
+      "name": "update",
+      "inputs": [
+        {
+          "name": "publisherSig",
+          "type": "sig"
+        },
+        {
+          "name": "nextCommitment",
+          "type": "bytes"
+        }
+      ]
+    }
+  ],
+  "bytecode": "OP_OVER OP_0 OP_NUMEQUAL OP_IF OP_INPUTINDEX OP_DUP OP_UTXOTOKENCATEGORY OP_SIZE 21 OP_NUMEQUALVERIFY OP_DUP 20 OP_SPLIT OP_NIP OP_1 OP_EQUALVERIFY OP_OVER OP_UTXOTOKENCOMMITMENT OP_SIZE 1a OP_NUMEQUALVERIFY OP_DUP OP_6 OP_SPLIT OP_NIP OP_2 OP_SPLIT OP_DROP 00 OP_CAT OP_BIN2NUM OP_OVER OP_12 OP_SPLIT OP_NIP OP_4 OP_SPLIT OP_DROP 00 OP_CAT OP_BIN2NUM OP_0 OP_GREATERTHAN OP_VERIFY 64 OP_MUL OP_3 OP_PICK OP_OUTPUTBYTECODE OP_4 OP_PICK OP_UTXOBYTECODE OP_EQUALVERIFY OP_3 OP_PICK OP_OUTPUTTOKENCATEGORY OP_3 OP_ROLL OP_EQUALVERIFY OP_2 OP_PICK OP_OUTPUTTOKENCOMMITMENT OP_ROT OP_EQUALVERIFY OP_OVER OP_OUTPUTTOKENAMOUNT OP_2 OP_PICK OP_UTXOTOKENAMOUNT OP_NUMEQUALVERIFY OP_OVER OP_OUTPUTVALUE OP_ROT OP_UTXOVALUE OP_ROT OP_ADD OP_GREATERTHANOREQUAL OP_NIP OP_NIP OP_ELSE OP_SWAP OP_1 OP_NUMEQUALVERIFY OP_CHECKSIGVERIFY OP_INPUTINDEX OP_DUP OP_UTXOTOKENCATEGORY OP_SIZE 21 OP_NUMEQUALVERIFY OP_DUP 20 OP_SPLIT OP_NIP OP_1 OP_EQUALVERIFY OP_OVER OP_UTXOTOKENCOMMITMENT OP_SIZE 1a OP_NUMEQUALVERIFY OP_3 OP_PICK OP_SIZE OP_NIP 1a OP_NUMEQUALVERIFY OP_8 OP_SPLIT OP_NIP OP_4 OP_SPLIT OP_DROP 00 OP_CAT OP_BIN2NUM OP_3 OP_PICK OP_8 OP_SPLIT OP_NIP OP_4 OP_SPLIT OP_DROP 00 OP_CAT OP_BIN2NUM OP_LESSTHAN OP_VERIFY OP_2 OP_PICK OP_6 OP_SPLIT OP_DROP 00 OP_CAT OP_BIN2NUM OP_0 OP_GREATERTHAN OP_VERIFY OP_2 OP_PICK OP_6 OP_SPLIT OP_NIP OP_2 OP_SPLIT OP_DROP 00 OP_CAT OP_BIN2NUM f401 OP_LESSTHANOREQUAL OP_VERIFY OP_2 OP_PICK OP_12 OP_SPLIT OP_NIP OP_4 OP_SPLIT OP_DROP 00 OP_CAT OP_BIN2NUM OP_0 OP_GREATERTHAN OP_VERIFY OP_OVER OP_OUTPUTBYTECODE OP_2 OP_PICK OP_UTXOBYTECODE OP_EQUALVERIFY OP_OVER OP_OUTPUTTOKENCATEGORY OP_EQUALVERIFY OP_DUP OP_OUTPUTTOKENCOMMITMENT OP_ROT OP_EQUALVERIFY OP_DUP OP_OUTPUTTOKENAMOUNT OP_OVER OP_UTXOTOKENAMOUNT OP_NUMEQUALVERIFY OP_OUTPUTVALUE e803 OP_GREATERTHANOREQUAL OP_ENDIF",
+  "source": "// SPDX-License-Identifier: AGPL-3.0-or-later\n// Copyright (c) 2026-2027 OPTN Labs. Additional terms: see NOTICE.\n\npragma cashscript 0.14.0;\n\n// Experimental chipnet stand-in for an on-chain Delphi BCH/USD price token.\n// NOT audited and strictly for chipnet testing.\n//\n// Commitment layout (26 bytes, little-endian, matching mainnet Delphi v2):\n//   [0..6]   priceTimestamp  uint48 unix seconds\n//   [6..8]   feeWord         uint16 usage fee in 100-sat units (feeSats = feeWord * 100)\n//   [8..12]  sequence        uint32 strictly increasing update counter\n//   [12..16] priceCents      uint32 BCH/USD price in cents (0 = disabled sentinel)\n//   [16..20] reserved        4 bytes (default 18596 LE)\n//   [20..26] medianTime      uint48 chain median time past at update\n//\n// Unsigned byte slices append 0x00 before int(...) so a high bit is never read as negative.\n\nint constant MIN_FEED_VALUE = 1000;\nint constant MAX_FEE_WORD = 500;\nint constant FEE_UNIT_SATS = 100;\n\ncontract TestDelphiFeed(pubkey publisherPubkey) {\n    // Permissionless read/use: preserves the exact token, commitment, and script while paying the usage fee.\n    function use() {\n        int i = this.activeInputIndex;\n        bytes category = tx.inputs[i].tokenCategory;\n        require(category.length == 33, \"not a mutable NFT\");\n        require(category.split(32)[1] == 0x01, \"not mutable capability\");\n\n        bytes commitment = tx.inputs[i].nftCommitment;\n        require(commitment.length == 26, \"commitment length\");\n        int feeWord = int(commitment.split(6)[1].split(2)[0] + 0x00);\n        int priceCents = int(commitment.split(12)[1].split(4)[0] + 0x00);\n        require(priceCents > 0, \"feed disabled\");\n\n        int feeSats = feeWord * FEE_UNIT_SATS;\n        require(tx.outputs[i].lockingBytecode == tx.inputs[i].lockingBytecode, \"feed script\");\n        require(tx.outputs[i].tokenCategory == category, \"feed category\");\n        require(tx.outputs[i].nftCommitment == commitment, \"feed commitment\");\n        require(tx.outputs[i].tokenAmount == tx.inputs[i].tokenAmount, \"feed token amount\");\n        require(tx.outputs[i].value >= tx.inputs[i].value + feeSats, \"feed fee\");\n    }\n\n    // Publisher-signed price update: advances sequence, enforces valid commitment fields, and allows fee sweeps.\n    function update(sig publisherSig, bytes nextCommitment) {\n        require(checkSig(publisherSig, publisherPubkey), \"publisher signature\");\n\n        int i = this.activeInputIndex;\n        bytes category = tx.inputs[i].tokenCategory;\n        require(category.length == 33, \"not a mutable NFT\");\n        require(category.split(32)[1] == 0x01, \"not mutable capability\");\n\n        bytes prevCommitment = tx.inputs[i].nftCommitment;\n        require(prevCommitment.length == 26, \"prev commitment length\");\n        require(nextCommitment.length == 26, \"next commitment length\");\n\n        int prevSeq = int(prevCommitment.split(8)[1].split(4)[0] + 0x00);\n        int nextSeq = int(nextCommitment.split(8)[1].split(4)[0] + 0x00);\n        require(nextSeq > prevSeq, \"sequence must increase\");\n\n        int nextTime = int(nextCommitment.split(6)[0] + 0x00);\n        require(nextTime > 0, \"timestamp must be positive\");\n\n        int nextFeeWord = int(nextCommitment.split(6)[1].split(2)[0] + 0x00);\n        require(nextFeeWord <= MAX_FEE_WORD, \"fee word too high\");\n\n        int nextPrice = int(nextCommitment.split(12)[1].split(4)[0] + 0x00);\n        require(nextPrice > 0, \"price must be positive\");\n\n        require(tx.outputs[i].lockingBytecode == tx.inputs[i].lockingBytecode, \"feed script\");\n        require(tx.outputs[i].tokenCategory == category, \"feed category\");\n        require(tx.outputs[i].nftCommitment == nextCommitment, \"feed commitment\");\n        require(tx.outputs[i].tokenAmount == tx.inputs[i].tokenAmount, \"feed token amount\");\n        require(tx.outputs[i].value >= MIN_FEED_VALUE, \"feed value\");\n    }\n}\n",
+  "fingerprint": "612511256f0c0f254bdce9d0b2693029ff7080d69df018287b4072d0b4115004",
+  "debug": {
+    "bytecode": "78009c63c076ce8201219d7601207f77518878cf82011a9d76567f77527f7501007e81785c7f77547f7501007e8100a0690164955379cd5479c7885379d1537a885279d27b8878d35279d09d78cc7bc67b93a27777677c519dadc076ce8201219d7601207f77518878cf82011a9d53798277011a9d587f77547f7501007e815379587f77547f7501007e819f695279567f7501007e8100a0695279567f77527f7501007e8102f401a16952795c7f77547f7501007e8100a06978cd5279c78878d18876d27b8876d378d09dcc02e803a268",
+    "sourceMap": "25:4:43:5;;;;26:16:26:37;27:35:27:36;:25::51:1;28:16:28:31;:35::37:0;:8::60:1;29:16:29:24:0;:31::33;:16::34:1;:::37;:41::45:0;:8::73:1;31:37:31:38:0;:27::53:1;32:16:32:33;:37::39:0;:8::62:1;33:26:33:36:0;:43::44;:26::45:1;:::48;:55::56:0;:26::57:1;:::60;:63::67:0;:26:::1;:22::68;34:29:34:39:0;:46::48;:29::49:1;:::52;:59::60:0;:29::61:1;:::64;:67::71:0;:29:::1;:25::72;35:29:35:30:0;:16:::1;:8::49;37:32:37:45;:22;38:27:38:28:0;;:16::45:1;:59::60:0;;:49::77:1;:8::94;39:27:39:28:0;;:16::43:1;:47::55:0;;:8::74:1;40:27:40:28:0;;:16::43:1;:47::57:0;:8::78:1;41:27:41:28:0;:16::41:1;:55::56:0;;:45::69:1;:8::92;42:27:42:28:0;:16::35:1;:49::50:0;:39::57:1;:60::67:0;:39:::1;:8::81;25:19:43:5;;:4;46::76::0;;;47:8:47:80:1;49:16:49:37:0;50:35:50:36;:25::51:1;51:16:51:31;:35::37:0;:8::60:1;52:16:52:24:0;:31::33;:16::34:1;:::37;:41::45:0;:8::73:1;54:41:54:42:0;:31::57:1;55:16:55:37;:41::43:0;:8::71:1;56:16:56:30:0;;:::37:1;;:41::43:0;:8::71:1;58:47:58:48:0;:26::49:1;:::52;:59::60:0;:26::61:1;:::64;:67::71:0;:26:::1;:22::72;59:26:59:40:0;;:47::48;:26::49:1;:::52;:59::60:0;:26::61:1;:::64;:67::71:0;:26:::1;:22::72;60:16:60:33;:8::61;62:27:62:41:0;;:48::49;:27::50:1;:::53;:56::60:0;:27:::1;:23::61;63:27:63:28:0;:16:::1;:8::60;65:30:65:44:0;;:51::52;:30::53:1;:::56;:63::64:0;:30::65:1;:::68;:71::75:0;:30:::1;:26::76;66:31:66:43;:16;:8::66;68:28:68:42:0;;:49::51;:28::52:1;:::55;:62::63:0;:28::64:1;:::67;:70::74:0;:28:::1;:24::75;69:28:69:29:0;:16:::1;:8::57;71:27:71:28:0;:16::45:1;:59::60:0;;:49::77:1;:8::94;72:27:72:28:0;:16::43:1;:8::74;73:27:73:28:0;:16::43:1;:47::61:0;:8::82:1;74:27:74:28:0;:16::41:1;:55::56:0;:45::69:1;:8::92;75:16:75:35;:39::53;:8::69;23:0:77:1",
+    "logs": [],
+    "requires": [
+      {
+        "ip": 10,
+        "line": 28,
+        "message": "not a mutable NFT"
+      },
+      {
+        "ip": 16,
+        "line": 29,
+        "message": "not mutable capability"
+      },
+      {
+        "ip": 21,
+        "line": 32,
+        "message": "commitment length"
+      },
+      {
+        "ip": 44,
+        "line": 35,
+        "message": "feed disabled"
+      },
+      {
+        "ip": 53,
+        "line": 38,
+        "message": "feed script"
+      },
+      {
+        "ip": 59,
+        "line": 39,
+        "message": "feed category"
+      },
+      {
+        "ip": 64,
+        "line": 40,
+        "message": "feed commitment"
+      },
+      {
+        "ip": 70,
+        "line": 41,
+        "message": "feed token amount"
+      },
+      {
+        "ip": 78,
+        "line": 42,
+        "message": "feed fee"
+      },
+      {
+        "ip": 84,
+        "line": 47,
+        "message": "publisher signature"
+      },
+      {
+        "ip": 90,
+        "line": 51,
+        "message": "not a mutable NFT"
+      },
+      {
+        "ip": 96,
+        "line": 52,
+        "message": "not mutable capability"
+      },
+      {
+        "ip": 101,
+        "line": 55,
+        "message": "prev commitment length"
+      },
+      {
+        "ip": 107,
+        "line": 56,
+        "message": "next commitment length"
+      },
+      {
+        "ip": 129,
+        "line": 60,
+        "message": "sequence must increase"
+      },
+      {
+        "ip": 140,
+        "line": 63,
+        "message": "timestamp must be positive"
+      },
+      {
+        "ip": 154,
+        "line": 66,
+        "message": "fee word too high"
+      },
+      {
+        "ip": 168,
+        "line": 69,
+        "message": "price must be positive"
+      },
+      {
+        "ip": 174,
+        "line": 71,
+        "message": "feed script"
+      },
+      {
+        "ip": 177,
+        "line": 72,
+        "message": "feed category"
+      },
+      {
+        "ip": 181,
+        "line": 73,
+        "message": "feed commitment"
+      },
+      {
+        "ip": 186,
+        "line": 74,
+        "message": "feed token amount"
+      },
+      {
+        "ip": 190,
+        "line": 75,
+        "message": "feed value"
+      }
+    ],
+    "sourceTags": "77:78:sc",
+    "functions": [
+      {
+        "name": "FEE_UNIT_SATS",
+        "kind": "constant",
+        "inputs": [],
+        "bytecode": "0164",
+        "sourceMap": "21:29:21:32",
+        "logs": [],
+        "requires": []
+      },
+      {
+        "name": "MAX_FEE_WORD",
+        "kind": "constant",
+        "inputs": [],
+        "bytecode": "02f401",
+        "sourceMap": "20:28:20:31",
+        "logs": [],
+        "requires": []
+      },
+      {
+        "name": "MIN_FEED_VALUE",
+        "kind": "constant",
+        "inputs": [],
+        "bytecode": "02e803",
+        "sourceMap": "19:30:19:34",
+        "logs": [],
+        "requires": []
+      }
+    ],
+    "inlineRanges": "45:45:FEE_UNIT_SATS;152:152:MAX_FEE_WORD;188:188:MIN_FEED_VALUE"
+  },
+  "compiler": {
+    "name": "cashc",
+    "version": "0.14.0",
+    "options": {
+      "enforceFunctionParameterTypes": true,
+      "enforceLocktimeGuard": true
+    }
+  }
+}

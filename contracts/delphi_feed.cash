@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026-2027 OPTN Labs. Additional terms: see NOTICE.
+
+pragma cashscript 0.14.0;
+
+// Experimental chipnet stand-in for an on-chain Delphi BCH/USD price token.
+// NOT audited and strictly for chipnet testing.
+//
+// Commitment layout (26 bytes, little-endian, matching mainnet Delphi v2):
+//   [0..6]   priceTimestamp  uint48 unix seconds
+//   [6..8]   feeWord         uint16 usage fee in 100-sat units (feeSats = feeWord * 100)
+//   [8..12]  sequence        uint32 strictly increasing update counter
+//   [12..16] priceCents      uint32 BCH/USD price in cents (0 = disabled sentinel)
+//   [16..20] reserved        4 bytes (default 18596 LE)
+//   [20..26] medianTime      uint48 chain median time past at update
+//
+// Unsigned byte slices append 0x00 before int(...) so a high bit is never read as negative.
+
+int constant MIN_FEED_VALUE = 1000;
+int constant MAX_FEE_WORD = 500;
+int constant FEE_UNIT_SATS = 100;
+
+contract TestDelphiFeed(pubkey publisherPubkey) {
+    // Permissionless read/use: preserves the exact token, commitment, and script while paying the usage fee.
+    function use() {
+        int i = this.activeInputIndex;
+        bytes category = tx.inputs[i].tokenCategory;
+        require(category.length == 33, "not a mutable NFT");
+        require(category.split(32)[1] == 0x01, "not mutable capability");
+
+        bytes commitment = tx.inputs[i].nftCommitment;
+        require(commitment.length == 26, "commitment length");
+        int feeWord = int(commitment.split(6)[1].split(2)[0] + 0x00);
+        int priceCents = int(commitment.split(12)[1].split(4)[0] + 0x00);
+        require(priceCents > 0, "feed disabled");
+
+        int feeSats = feeWord * FEE_UNIT_SATS;
+        require(tx.outputs[i].lockingBytecode == tx.inputs[i].lockingBytecode, "feed script");
+        require(tx.outputs[i].tokenCategory == category, "feed category");
+        require(tx.outputs[i].nftCommitment == commitment, "feed commitment");
+        require(tx.outputs[i].tokenAmount == tx.inputs[i].tokenAmount, "feed token amount");
+        require(tx.outputs[i].value >= tx.inputs[i].value + feeSats, "feed fee");
+    }
+
+    // Publisher-signed price update: advances sequence, enforces valid commitment fields, and allows fee sweeps.
+    function update(sig publisherSig, bytes nextCommitment) {
+        require(checkSig(publisherSig, publisherPubkey), "publisher signature");
+
+        int i = this.activeInputIndex;
+        bytes category = tx.inputs[i].tokenCategory;
+        require(category.length == 33, "not a mutable NFT");
+        require(category.split(32)[1] == 0x01, "not mutable capability");
+
+        bytes prevCommitment = tx.inputs[i].nftCommitment;
+        require(prevCommitment.length == 26, "prev commitment length");
+        require(nextCommitment.length == 26, "next commitment length");
+
+        int prevSeq = int(prevCommitment.split(8)[1].split(4)[0] + 0x00);
+        int nextSeq = int(nextCommitment.split(8)[1].split(4)[0] + 0x00);
+        require(nextSeq > prevSeq, "sequence must increase");
+
+        int nextTime = int(nextCommitment.split(6)[0] + 0x00);
+        require(nextTime > 0, "timestamp must be positive");
+
+        int nextFeeWord = int(nextCommitment.split(6)[1].split(2)[0] + 0x00);
+        require(nextFeeWord <= MAX_FEE_WORD, "fee word too high");
+
+        int nextPrice = int(nextCommitment.split(12)[1].split(4)[0] + 0x00);
+        require(nextPrice > 0, "price must be positive");
+
+        require(tx.outputs[i].lockingBytecode == tx.inputs[i].lockingBytecode, "feed script");
+        require(tx.outputs[i].tokenCategory == category, "feed category");
+        require(tx.outputs[i].nftCommitment == nextCommitment, "feed commitment");
+        require(tx.outputs[i].tokenAmount == tx.inputs[i].tokenAmount, "feed token amount");
+        require(tx.outputs[i].value >= MIN_FEED_VALUE, "feed value");
+    }
+}

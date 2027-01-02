@@ -1,0 +1,253 @@
+# Public chipnet demo: server + oracle relay + web + reference market maker, locked down.
+# Their network leads nowhere, neither to the internet nor to this computer and its neighbours. Only the gate is also
+# in a network that does. It is published on 127.0.0.1; put a tunnel (for example `tailscale funnel`) in front of it.
+# See README.md here.
+name: optn-chipnet-demo
+
+x-hardening: &hardening
+  read_only: true
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  pids_limit: 256
+  tmpfs:
+    - /tmp:size=16m
+
+services:
+  server:
+    <<: *hardening
+    build:
+      context: ../..
+      dockerfile: Dockerfile.server
+    mem_limit: 1g
+    cpus: 2
+    environment:
+      BCH_NETWORK: chipnet
+      # The public servers in gate.conf, and before them one of your own if OWN_FULCRUM_IP is set.
+      ELECTRUM_SERVERS: ""
+      OWN_ELECTRUM_SERVERS: "${OWN_FULCRUM_IP:+own-fulcrum:50011:tcp}"
+      # Nodes of the network for payouts that no chain server takes. The gate chooses one for each of these ports, and
+      # one of your own comes first if OWN_NODE_IP is set.
+      PUBLIC_NODES: "nodes:48351,nodes:48352,nodes:48353,nodes:48354,nodes:48355,nodes:48356,nodes:48357,nodes:48358"
+      OWN_NODES: "${OWN_NODE_IP:+own-node:48343}"
+      DATA_DIR: /data
+      # The public relay stands in when this one does not answer.
+      PRIMARY_ORACLE_RELAY_URL: http://oracle:7080
+      OPTN_HEDGE_FEE_RECIPIENT_1: "${DEMO_FEE_ADDRESS:?Set DEMO_FEE_ADDRESS (a bchtest: address) in .env}"
+      SERIES_UNITS: USD
+      # People sign by hand from phone wallets: give them more time than a bot needs.
+      FUNDING_INPUTS_WINDOW_MS: "1800000"
+      FUNDING_SIGNING_WINDOW_MS: "600000"
+      RATE_LIMIT_WRITE_PER_MIN: "120"
+      RATE_LIMIT_EXEMPT_IPS: 172.31.249.10
+      BACKUP_KEEP: "8"
+      # With a key the server copies the terms of funded contracts to the Nostr relays in gate.conf (docs/terms-copies.md).
+      TERMS_KEY_FILE: "${TERMS_KEY_FILE:+/run/secrets/terms_key}"
+      # Experimental chipnet Delphi hedge: both must be set, and the feed updater below must keep the token fresh.
+      DELPHI_TEST_FEED_CATEGORY: "${DELPHI_TEST_FEED_CATEGORY:-}"
+      DELPHI_TEST_FEED_PUBKEY: "${DELPHI_TEST_FEED_PUBKEY:-}"
+      # The bot ends hedges early that are made here. update.sh asks it for its public key.
+      HEDGE_WATCH_PUBKEY: "${HEDGE_WATCH_PUBKEY:-}"
+    secrets:
+      - terms_key
+    volumes:
+      - "${DEMO_DATA_DIR:?Set DEMO_DATA_DIR in .env}:/data"
+    networks:
+      inside:
+        ipv4_address: 172.31.249.2
+
+  # Writes the chipnet stand-in Delphi price token. The HTTP server never sees this key.
+  delphi-feed:
+    <<: *hardening
+    profiles: ["delphi"]
+    build:
+      context: ../..
+      dockerfile: Dockerfile.server
+    command: ["optn-server", "delphi-feed"]
+    mem_limit: 128m
+    cpus: 0.5
+    depends_on:
+      - gate
+    user: "${DEMO_UID:-1000}:${DEMO_GID:-1000}"
+    environment:
+      BCH_NETWORK: chipnet
+      ELECTRUM_SERVERS: ""
+      OWN_ELECTRUM_SERVERS: "${OWN_FULCRUM_IP:+own-fulcrum:50011:tcp}"
+      DELPHI_FEED_WIF_FILE: /run/secrets/delphi_feed
+      DELPHI_TEST_FEED_CATEGORY: "${DELPHI_TEST_FEED_CATEGORY:-}"
+      DELPHI_TEST_FEED_PUBKEY: "${DELPHI_TEST_FEED_PUBKEY:-}"
+      DELPHI_FEED_INTERVAL_MS: "${DELPHI_FEED_INTERVAL_MS:-300000}"
+      DELPHI_FEED_FEE_WORD: "${DELPHI_FEED_FEE_WORD:-100}"
+    secrets:
+      - delphi_feed
+    networks:
+      inside:
+        ipv4_address: 172.31.249.6
+
+  oracle:
+    <<: *hardening
+    build:
+      context: ../..
+      dockerfile: Dockerfile.server
+    command: ["optn-server", "oracle"]
+    mem_limit: 128m
+    cpus: 0.5
+    environment:
+      ORACLE_DATA_DIR: /data
+    volumes:
+      - oracle_prices:/data
+    networks:
+      inside:
+        ipv4_address: 172.31.249.4
+
+  web:
+    <<: *hardening
+    build:
+      context: "${PAGE_DIR:?Set PAGE_DIR to a checkout of the website}"
+      dockerfile: Dockerfile.web
+      args:
+        VITE_MAINNET_SERVER_URL: "${MAINNET_SERVER_URL:-}"
+    mem_limit: 128m
+    cpus: 1
+    depends_on:
+      - server
+    # nginx's master binds port 80 and switches to the nginx user.
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+      - NET_BIND_SERVICE
+    tmpfs:
+      - /tmp:size=16m
+      - /var/cache/nginx:size=32m
+      - /var/run:size=1m
+    networks:
+      inside:
+        ipv4_address: 172.31.249.3
+
+  gate:
+    <<: *hardening
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM nginx:1.27-alpine
+        COPY gate.conf /etc/nginx/nginx.conf
+        USER nginx
+        ENTRYPOINT ["nginx", "-g", "daemon off;"]
+    mem_limit: 64m
+    cpus: 1
+    depends_on:
+      - web
+    ports:
+      - "127.0.0.1:${DEMO_PORT:-18100}:8080"
+    # The only addresses of your own network that can be reached through the gate, and only on ports 50001 and 48333.
+    extra_hosts:
+      - "own-fulcrum:${OWN_FULCRUM_IP:-127.0.0.1}"
+      - "own-node:${OWN_NODE_IP:-127.0.0.1}"
+    networks:
+      outside:
+      inside:
+        ipv4_address: 172.31.249.5
+        # Whoever looks for these inside finds the gate. gate.conf has the same list.
+        aliases:
+          - chipnet.bch.ninja
+          - chipnet.imaginary.cash
+          - chipnet.c3-soft.com
+          - own-fulcrum
+          - nodes
+          - own-node
+          - oracles.generalprotocols.com
+          - bsc-dataseed.binance.org
+          - bsc-rpc.publicnode.com
+          - 1rpc.io
+          - bsc.nodereal.io
+          - public-bsc.nownodes.io
+          - relay.primal.net
+          - nos.lol
+          - nostr.bitcoiner.social
+          - nostr.hifish.org
+          - relay.nostr.net
+          - nostr.data.haus
+
+  mm:
+    <<: *hardening
+    build:
+      context: ../..
+      dockerfile: Dockerfile.mm
+    mem_limit: 64m
+    cpus: 0.5
+    depends_on:
+      - server
+    # Same uid as the owner of the key file so the read-only secret is readable.
+    user: "${DEMO_UID:-1000}:${DEMO_GID:-1000}"
+    environment:
+      OPTN_API_URL: http://server:8080
+      MM_NETWORK: chipnet
+      MM_WIF_FILE: /run/secrets/mm_wallet
+      # An empty value stands for the default of the bot, here and below.
+      # Every end date of the Market page, and two series with leverage.
+      MM_SERIES: "${MM_SERIES:-USD-HEDGE-1D,USD-HEDGE-7D,USD-HEDGE-30D,USD-HEDGE-90D,USD-LONG_2X-1D,USD-SHORT_2X-1D}"
+      MM_LOTS: "${MM_LOTS:-1}"
+      MM_HALF_SPREAD_BPS: "${MM_HALF_SPREAD_BPS:-25}"
+      # Test dollars are free, so this is what strangers can take from the bot in a day.
+      MM_SETTLE_DAILY_SATS: "${MM_SETTLE_DAILY_SATS:-30000000}"
+      # How many days the options on offer run at least. If this is empty, the bot takes its offers back.
+      MM_OPTION_DAYS: "${MM_OPTION_DAYS-1,7,30}"
+      MM_OPTION_SATS: "${MM_OPTION_SATS:-}"
+      MM_OPTION_LOTS: "${MM_OPTION_LOTS:-}"
+      MM_OPTION_PRICES: "${MM_OPTION_PRICES:-}"
+      MM_OPTION_VOLATILITY: "${MM_OPTION_VOLATILITY:-}"
+      MM_OPTION_MARGIN_BPS: "${MM_OPTION_MARGIN_BPS:-}"
+      MM_OPTION_MAX_SATS: "${MM_OPTION_MAX_SATS:-}"
+      # The other side of hedges that the market settles: what the bot pays for all of them at most.
+      MM_HEDGE_MAX_SATS: "${MM_HEDGE_MAX_SATS:-100000000}"
+      MM_HEDGE_MARGIN_BPS: "${MM_HEDGE_MARGIN_BPS:-}"
+      # Spot orders on both sides of the price, and the pools of others that it may swap with.
+      MM_SPOT_SATS: "${MM_SPOT_SATS:-20000000}"
+      MM_SPOT_DOLLAR: "${MM_SPOT_DOLLAR:-}"
+      MM_SPOT_SPREAD_BPS: "${MM_SPOT_SPREAD_BPS:-}"
+      MM_SPOT_MAX_SATS: "${MM_SPOT_MAX_SATS:-}"
+      MM_POOLS: "${MM_POOLS:-}"
+      MM_FILL_LEAST_SATS: "${MM_FILL_LEAST_SATS:-}"
+      # The same for its offers on the chain, and for those with free terms. Some of these end within two hours.
+      MM_ONCHAIN_SERIES: "${MM_ONCHAIN_SERIES-USD-HEDGE-1D,USD-HEDGE-7D,USD-LONG_2X-1D}"
+      MM_ONCHAIN_LOTS: "${MM_ONCHAIN_LOTS:-}"
+      MM_DIRECT_HOURS: "${MM_DIRECT_HOURS-2,24,168}"
+      MM_DIRECT_BCH: "${MM_DIRECT_BCH:-0.05}"
+      MM_DIRECT_PREMIUM_BPS: "${MM_DIRECT_PREMIUM_BPS:-0}"
+      MM_DIRECT_MAX_SATS: "${MM_DIRECT_MAX_SATS:-30000000}"
+      MM_EARLY_CLOSE_BPS: "${MM_EARLY_CLOSE_BPS:-50}"
+      MM_SPARE_COINS: "${MM_SPARE_COINS:-}"
+      # Test coins for each address that asks for some, and for all together in a day. 0 gives none.
+      MM_TEST_COINS_SATS: "${MM_TEST_COINS_SATS:-50000000}"
+      MM_TEST_COINS_DAILY_SATS: "${MM_TEST_COINS_DAILY_SATS:-2000000000}"
+    secrets:
+      - mm_wallet
+    networks:
+      inside:
+        ipv4_address: 172.31.249.10
+
+volumes:
+  # Only prices that can be read again.
+  oracle_prices:
+
+secrets:
+  mm_wallet:
+    file: "${MM_WALLET_FILE:?Set MM_WALLET_FILE to the bot's chipnet key file}"
+  terms_key:
+    file: "${TERMS_KEY_FILE:-/dev/null}"
+  delphi_feed:
+    file: "${DELPHI_FEED_WIF_FILE:-/dev/null}"
+
+networks:
+  inside:
+    internal: true
+    driver_opts:
+      # Without an address of its own, this computer cannot be reached from the containers either.
+      com.docker.network.bridge.inhibit_ipv4: "true"
+    ipam:
+      config:
+        - subnet: 172.31.249.0/24
+  outside:

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://cashtokens.org/bcmr-v2.schema.json",
+  "version": { "major": 1, "minor": 0, "patch": 0 },
+  "latestRevision": "2026-12-23T09:00:00.000Z",
+  "registryIdentity": {
+    "name": "OPTN Hedge test tokens",
+    "description": "Tokens for testing OPTN Hedge on chipnet. They are worth nothing.",
+    "uris": { "web": "https://github.com/CyberAshven/optn-hedge" }
+  },
+  "defaultChain": "00000000040ba9641ba98a37b2e5ceead38e4e2930ac8f145c8094f94c708727",
+  "identities": {
+    "9b785712700e540bd2cdf87a62588c7d19987c4da9d93c2a32d00188b90bc7ef": {
+      "2026-12-23T00:00:00.000Z": {
+        "name": "OPTN Hedge test dollar",
+        "description": "A free token for testing options on chipnet. It is worth nothing, and anybody can take more of it.",
+        "token": {
+          "category": "9b785712700e540bd2cdf87a62588c7d19987c4da9d93c2a32d00188b90bc7ef",
+          "symbol": "TEST-USD",
+          "decimals": 2
+        },
+        "uris": { "web": "https://github.com/CyberAshven/optn-hedge/blob/main/docs/options.md" }
+      }
+    }
+  }
+}

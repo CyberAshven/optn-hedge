@@ -1,0 +1,169 @@
+services:
+  # A relay of your own for the prices that the public oracles sign. With a key it signs BCH/USD
+  # prices too. An empty value below is the default of the program.
+  oracle:
+    profiles: ["oracle"]
+    build:
+      context: .
+      dockerfile: Dockerfile.server
+    command: ["optn-server", "oracle"]
+    restart: unless-stopped
+    environment:
+      ORACLE_PORT: "7080"
+      ORACLE_HOST: "0.0.0.0"
+      ORACLE_DATA_DIR: "/data"
+      ORACLE_MODE: "${ORACLE_MODE:-}"
+      UPSTREAM_ORACLE_RELAY_URL: "${UPSTREAM_ORACLE_RELAY_URL:-}"
+      ORACLE_POLL_MS: "${ORACLE_POLL_MS:-}"
+      ORACLE_KEEP_PRICES: "${ORACLE_KEEP_PRICES:-}"
+      ORACLE_MIRROR_PUBLIC_KEYS: "${ORACLE_MIRROR_PUBLIC_KEYS:-}"
+      TRUST_PROXY: "${TRUST_PROXY:-}"
+      RATE_LIMIT_READ_PER_MIN: "${RATE_LIMIT_READ_PER_MIN:-}"
+      RATE_LIMIT_EXEMPT_IPS: "${RATE_LIMIT_EXEMPT_IPS:-}"
+      # For an oracle of your own.
+      OPTN_ORACLE_PRIVATE_KEY_WIF: "${OPTN_ORACLE_PRIVATE_KEY_WIF:-}"
+      ORACLE_ENDING_TIMESTAMP: "${ORACLE_ENDING_TIMESTAMP:-}"
+      ORACLE_SIGNER_ALLOW_FRESH_START: "${ORACLE_SIGNER_ALLOW_FRESH_START:-}"
+      ORACLE_SEQUENCE_CHECK_URLS: "${ORACLE_SEQUENCE_CHECK_URLS:-}"
+      ORACLE_PUBLIC_RELAY_URL: "${ORACLE_PUBLIC_RELAY_URL:-}"
+      ORACLE_OPERATOR_NAME: "${ORACLE_OPERATOR_NAME:-}"
+      ORACLE_OPERATOR_WEBSITE: "${ORACLE_OPERATOR_WEBSITE:-}"
+      ORACLE_BASKET_INCLUDE_PUBLIC_ORACLE: "${ORACLE_BASKET_INCLUDE_PUBLIC_ORACLE:-}"
+      ORACLE_BASKET_INCLUDE_STABLECOINS: "${ORACLE_BASKET_INCLUDE_STABLECOINS:-}"
+      CHAINLINK_BSC_RPC_URLS: "${CHAINLINK_BSC_RPC_URLS:-}"
+      BCHN_RPC_URL: "${BCHN_RPC_URL:-}"
+      BCHN_RPC_USER: "${BCHN_RPC_USER:-}"
+      BCHN_RPC_PASSWORD: "${BCHN_RPC_PASSWORD:-}"
+      DIFFICULTY_REF_USD_PER_MWH: "${DIFFICULTY_REF_USD_PER_MWH:-}"
+      DIFFICULTY_REF_REFRESH_MS: "${DIFFICULTY_REF_REFRESH_MS:-}"
+    volumes:
+      - optn_oracle_prices:/data
+    ports:
+      - "${ORACLE_EXTERNAL_PORT:-7080}:7080"
+
+  server:
+    build:
+      context: .
+      dockerfile: Dockerfile.server
+    restart: unless-stopped
+    environment:
+      PORT: "8080"
+      HOST: "0.0.0.0"
+      DATA_DIR: "/data"
+      PRIMARY_ORACLE_RELAY_URL: "${PRIMARY_ORACLE_RELAY_URL:-}"
+      BACKUP_ORACLE_RELAY_URL: "${BACKUP_ORACLE_RELAY_URL:-}"
+      FALLBACK_ORACLE_RELAY_URL: "${FALLBACK_ORACLE_RELAY_URL:-https://oracles.generalprotocols.com}"
+      OPTN_ORACLE_PUBLIC_KEYS: "${OPTN_ORACLE_PUBLIC_KEYS:-}"
+      OPTN_ORACLE_ENDING_TIMESTAMP: "${OPTN_ORACLE_ENDING_TIMESTAMP:-}"
+      ORACLE_POLL_MS: "${ORACLE_POLL_MS:-30000}"
+      BACKUP_DIR: "${BACKUP_DIR:-}"
+      BACKUP_INTERVAL_MS: "${BACKUP_INTERVAL_MS:-21600000}"
+      BACKUP_KEEP: "${BACKUP_KEEP:-28}"
+      TRUST_PROXY: "${TRUST_PROXY:-loopback, linklocal, uniquelocal}"
+      RATE_LIMIT_READ_PER_MIN: "${RATE_LIMIT_READ_PER_MIN:-600}"
+      RATE_LIMIT_WRITE_PER_MIN: "${RATE_LIMIT_WRITE_PER_MIN:-60}"
+      RATE_LIMIT_HEAVY_PER_MIN: "${RATE_LIMIT_HEAVY_PER_MIN:-30}"
+      RATE_LIMIT_EXEMPT_IPS: "${RATE_LIMIT_EXEMPT_IPS:-}"
+      WS_MAX_PER_IP: "${WS_MAX_PER_IP:-20}"
+      WS_MAX_TOTAL: "${WS_MAX_TOTAL:-1000}"
+      BCH_NETWORK: "${BCH_NETWORK:-mainnet}"
+      # Your own servers, and those that stand in for them. Empty: the public ones of BCH_NETWORK.
+      OWN_ELECTRUM_SERVERS: "${OWN_ELECTRUM_SERVERS:-}"
+      ELECTRUM_SERVERS: "${ELECTRUM_SERVERS:-}"
+      # The same for nodes of the network, which get the payouts that no such server takes.
+      OWN_NODES: "${OWN_NODES:-}"
+      PUBLIC_NODES: "${PUBLIC_NODES:-}"
+      SETTLEMENT_POLL_MS: "${SETTLEMENT_POLL_MS:-60000}"
+      SETTLEMENT_AUTO_BROADCAST: "${SETTLEMENT_AUTO_BROADCAST:-true}"
+      FUNDING_WATCH_MS: "${FUNDING_WATCH_MS:-86400000}"
+      SERIES_UNITS: "${SERIES_UNITS:-USD}"
+      FUNDING_INPUTS_WINDOW_MS: "${FUNDING_INPUTS_WINDOW_MS:-600000}"
+      FUNDING_SIGNING_WINDOW_MS: "${FUNDING_SIGNING_WINDOW_MS:-120000}"
+      FUNDING_MAX_PRICE_MOVE_BPS: "${FUNDING_MAX_PRICE_MOVE_BPS:-100}"
+      MUTUAL_CLOSE_WINDOW_MS: "${MUTUAL_CLOSE_WINDOW_MS:-1800000}"
+      MAX_ORDER_LOTS: "${MAX_ORDER_LOTS:-}"
+      ONCHAIN_OFFERS: "${ONCHAIN_OFFERS:-}"
+      OPTION_DOLLAR: "${OPTION_DOLLAR:-}"
+      HEDGE_WATCH_PUBKEY: "${HEDGE_WATCH_PUBKEY:-}"
+      SPOT_DOLLAR: "${SPOT_DOLLAR:-}"
+      ONCHAIN_OFFER_POLL_MS: "${ONCHAIN_OFFER_POLL_MS:-30000}"
+      # Chipnet only. Empty on mainnet, which refuses these two if they are set.
+      DELPHI_TEST_FEED_CATEGORY: "${DELPHI_TEST_FEED_CATEGORY:-}"
+      DELPHI_TEST_FEED_PUBKEY: "${DELPHI_TEST_FEED_PUBKEY:-}"
+      CHAINLINK_BSC_RPC_URLS: "${CHAINLINK_BSC_RPC_URLS:-}"
+      PRICE_GUARD_MAX_DEVIATION_BPS: "${PRICE_GUARD_MAX_DEVIATION_BPS:-200}"
+      OPTN_HEDGE_FEE_BPS: "${OPTN_HEDGE_FEE_BPS:-0}"
+      OPTN_HEDGE_FEE_MULTIPLIER: "${OPTN_HEDGE_FEE_MULTIPLIER:-1}"
+      OPTN_HEDGE_FEE_MAX_USD: "${OPTN_HEDGE_FEE_MAX_USD:-0}"
+      OPTN_HEDGE_FEE_MAX_SATS: "${OPTN_HEDGE_FEE_MAX_SATS:-0}"
+      OPTN_HEDGE_FEE_RECIPIENT_1: "${OPTN_HEDGE_FEE_RECIPIENT_1:-DELETE_THIS_SECTION_PUT_ADDRESS_HERE}"
+      OPTN_HEDGE_FEE_RECIPIENT_2: "${OPTN_HEDGE_FEE_RECIPIENT_2:-DELETE_THIS_SECTION_PUT_ADDRESS_HERE}"
+      OPTN_HEDGE_FEE_RECIPIENT_3: "${OPTN_HEDGE_FEE_RECIPIENT_3:-DELETE_THIS_SECTION_PUT_ADDRESS_HERE}"
+    volumes:
+      - optn_hedge_data:/data
+    ports:
+      # The API. Put a proxy with HTTPS in front of it before others use it.
+      - "${API_BIND:-127.0.0.1}:${API_PORT:-8080}:8080"
+
+  # Pays out options that have ended, so that their holders have nothing to do. It can keep
+  # offers in the order book as well: that begins with MM_SERIES and MM_OPTION_DAYS.
+  bot:
+    profiles: ["bot"]
+    build:
+      context: .
+      dockerfile: Dockerfile.mm
+    restart: unless-stopped
+    depends_on:
+      - server
+    # The user who owns the key file, because nobody else may read it.
+    user: "${BOT_UID:-1000}:${BOT_GID:-1000}"
+    environment:
+      OPTN_API_URL: "http://server:8080"
+      MM_NETWORK: "${BCH_NETWORK:-mainnet}"
+      MM_WIF_FILE: "/run/secrets/bot_wallet"
+      # The comma means no series. Name some to let the bot trade the hedge contracts too.
+      MM_SERIES: "${MM_SERIES:-,}"
+      MM_LOTS: "${MM_LOTS:-}"
+      MM_HALF_SPREAD_BPS: "${MM_HALF_SPREAD_BPS:-}"
+      MM_SETTLE_DAILY_SATS: "${MM_SETTLE_DAILY_SATS:-30000000}"
+      # Without days it writes no options. An empty value below is the default of the bot.
+      MM_OPTION_DAYS: "${MM_OPTION_DAYS:-}"
+      MM_OPTION_DOLLAR: "${MM_OPTION_DOLLAR:-}"
+      MM_OPTION_SATS: "${MM_OPTION_SATS:-}"
+      MM_OPTION_LOTS: "${MM_OPTION_LOTS:-}"
+      MM_OPTION_PRICES: "${MM_OPTION_PRICES:-}"
+      MM_OPTION_VOLATILITY: "${MM_OPTION_VOLATILITY:-}"
+      MM_OPTION_MARGIN_BPS: "${MM_OPTION_MARGIN_BPS:-}"
+      MM_OPTION_MAX_SATS: "${MM_OPTION_MAX_SATS:-}"
+      # The other side of hedges that the market settles: what the bot pays for all of them at most.
+      MM_HEDGE_MAX_SATS: "${MM_HEDGE_MAX_SATS:-}"
+      MM_HEDGE_MARGIN_BPS: "${MM_HEDGE_MARGIN_BPS:-}"
+      # Spot orders on both sides of the price, and the pools of others that it may swap with.
+      MM_SPOT_SATS: "${MM_SPOT_SATS:-}"
+      MM_SPOT_DOLLAR: "${MM_SPOT_DOLLAR:-}"
+      MM_SPOT_SPREAD_BPS: "${MM_SPOT_SPREAD_BPS:-}"
+      MM_SPOT_MAX_SATS: "${MM_SPOT_MAX_SATS:-}"
+      MM_POOLS: "${MM_POOLS:-}"
+      MM_FILL_LEAST_SATS: "${MM_FILL_LEAST_SATS:-}"
+      # Offers on the chain and with free terms, and test coins for newcomers. There are none without these.
+      MM_ONCHAIN_SERIES: "${MM_ONCHAIN_SERIES:-}"
+      MM_ONCHAIN_LOTS: "${MM_ONCHAIN_LOTS:-}"
+      MM_DIRECT_HOURS: "${MM_DIRECT_HOURS:-}"
+      MM_DIRECT_BCH: "${MM_DIRECT_BCH:-}"
+      MM_DIRECT_PREMIUM_BPS: "${MM_DIRECT_PREMIUM_BPS:-}"
+      MM_DIRECT_MAX_SATS: "${MM_DIRECT_MAX_SATS:-}"
+      MM_EARLY_CLOSE_BPS: "${MM_EARLY_CLOSE_BPS:-}"
+      MM_SPARE_COINS: "${MM_SPARE_COINS:-}"
+      MM_TEST_COINS_SATS: "${MM_TEST_COINS_SATS:-}"
+      MM_TEST_COINS_DAILY_SATS: "${MM_TEST_COINS_DAILY_SATS:-}"
+    secrets:
+      - bot_wallet
+
+secrets:
+  bot_wallet:
+    file: "${BOT_WALLET_FILE:-./bot-wallet.json}"
+
+volumes:
+  optn_hedge_data:
+  # A new name: the volume of the earlier service belongs to root, and nothing in it is read any more.
+  optn_oracle_prices:

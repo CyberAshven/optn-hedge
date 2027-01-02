@@ -1,0 +1,328 @@
+{
+  "contractName": "OptnHedgeOffer",
+  "constructorInputs": [
+    {
+      "name": "ownerPubkey",
+      "type": "pubkey"
+    },
+    {
+      "name": "side",
+      "type": "int"
+    },
+    {
+      "name": "oraclePubkey",
+      "type": "pubkey"
+    },
+    {
+      "name": "unitsXSatsPerLot",
+      "type": "int"
+    },
+    {
+      "name": "lowLiquidationBps",
+      "type": "int"
+    },
+    {
+      "name": "highLiquidationBps",
+      "type": "int"
+    },
+    {
+      "name": "isSimpleHedge",
+      "type": "bool"
+    },
+    {
+      "name": "durationSeconds",
+      "type": "int"
+    },
+    {
+      "name": "limitPremiumBps",
+      "type": "int"
+    },
+    {
+      "name": "feeBps",
+      "type": "int"
+    },
+    {
+      "name": "fixedCostSats",
+      "type": "int"
+    },
+    {
+      "name": "minStartPrice",
+      "type": "int"
+    },
+    {
+      "name": "maxStartPrice",
+      "type": "int"
+    },
+    {
+      "name": "validFrom",
+      "type": "int"
+    },
+    {
+      "name": "validUntil",
+      "type": "int"
+    },
+    {
+      "name": "refundTime",
+      "type": "int"
+    },
+    {
+      "name": "minFillLots",
+      "type": "int"
+    },
+    {
+      "name": "lots",
+      "type": "bytes4"
+    }
+  ],
+  "abi": [
+    {
+      "name": "fill",
+      "inputs": [
+        {
+          "name": "startMessage",
+          "type": "bytes"
+        },
+        {
+          "name": "startSignature",
+          "type": "datasig"
+        },
+        {
+          "name": "counterpartyPubkey",
+          "type": "bytes"
+        },
+        {
+          "name": "counterpartyPkh",
+          "type": "bytes"
+        },
+        {
+          "name": "fillLots",
+          "type": "int"
+        }
+      ]
+    },
+    {
+      "name": "cancel",
+      "inputs": [
+        {
+          "name": "ownerSignature",
+          "type": "sig"
+        }
+      ]
+    },
+    {
+      "name": "refund",
+      "inputs": []
+    }
+  ],
+  "bytecode": "12 OP_PICK OP_0 OP_NUMEQUAL OP_IF OP_INPUTINDEX OP_2 OP_PICK OP_NUMEQUALVERIFY 13 OP_PICK OP_SIZE OP_NIP OP_16 OP_NUMEQUALVERIFY 15 OP_PICK OP_SIZE OP_NIP 21 OP_NUMEQUALVERIFY 16 OP_PICK OP_SIZE OP_NIP 14 OP_NUMEQUALVERIFY 14 OP_ROLL 14 OP_PICK OP_4 OP_PICK OP_CHECKDATASIGVERIFY 13 OP_PICK OP_4 OP_SPLIT OP_DROP OP_BIN2NUM 14 OP_PICK OP_8 OP_SPLIT OP_NIP OP_4 OP_SPLIT OP_DROP OP_BIN2NUM OP_0 OP_GREATERTHAN OP_VERIFY 14 OP_PICK OP_12 OP_SPLIT OP_NIP OP_BIN2NUM OP_OVER OP_16 OP_ROLL OP_GREATERTHANOREQUAL OP_VERIFY OP_OVER OP_16 OP_ROLL OP_LESSTHANOREQUAL OP_VERIFY OP_DUP OP_14 OP_ROLL OP_GREATERTHANOREQUAL OP_VERIFY OP_DUP OP_14 OP_ROLL OP_LESSTHANOREQUAL OP_VERIFY OP_15 OP_ROLL OP_BIN2NUM 14 OP_PICK OP_7 OP_ROLL OP_MUL OP_2 OP_PICK OP_8 OP_ROLL OP_MUL 8813 OP_ADD 1027 OP_DIV OP_3 OP_PICK OP_9 OP_ROLL OP_MUL 8813 OP_ADD 1027 OP_DIV OP_2 OP_PICK OP_5 OP_ROLL OP_DIV OP_0 OP_10 OP_ROLL OP_NOTIF OP_4 OP_PICK OP_3 OP_PICK OP_DIV OP_NIP OP_ENDIF OP_4 OP_PICK OP_4 OP_PICK OP_DIV OP_OVER OP_SUB OP_14 OP_ROLL OP_3 OP_PICK OP_15 OP_ROLL OP_MUL 1027 OP_DIV OP_ADD OP_3 OP_PICK OP_14 OP_ROLL OP_MUL 1027 OP_DIV 76a914 OP_11 OP_PICK OP_HASH160 OP_CAT 88ac OP_CAT 76a914 15 OP_ROLL OP_CAT 88ac OP_CAT OP_12 OP_PICK 15 OP_PICK OP_2OVER 11 OP_PICK OP_0 OP_NUMEQUAL OP_IF OP_7 OP_PICK OP_11 OP_PICK OP_ADD OP_10 OP_PICK OP_SUB OP_7 OP_PICK OP_ADD OP_8 OP_ROLL OP_DROP OP_SWAP OP_TOALTSTACK OP_SWAP OP_TOALTSTACK OP_SWAP OP_TOALTSTACK OP_SWAP OP_TOALTSTACK OP_SWAP OP_2SWAP OP_ROT OP_FROMALTSTACK OP_FROMALTSTACK OP_FROMALTSTACK OP_FROMALTSTACK OP_ELSE OP_7 OP_PICK OP_9 OP_PICK OP_ADD OP_11 OP_PICK OP_SUB OP_10 OP_PICK OP_ADD OP_7 OP_PICK OP_SUB OP_8 OP_ROLL OP_DROP OP_SWAP OP_TOALTSTACK OP_SWAP OP_TOALTSTACK OP_SWAP OP_TOALTSTACK OP_SWAP OP_TOALTSTACK OP_SWAP OP_2SWAP OP_ROT OP_FROMALTSTACK OP_FROMALTSTACK OP_FROMALTSTACK OP_FROMALTSTACK 18 OP_PICK OP_4 OP_ROLL OP_DROP OP_SWAP OP_2SWAP OP_ROT OP_16 OP_PICK OP_2SWAP OP_NIP OP_ROT OP_4 OP_PICK OP_ROT OP_DROP OP_SWAP OP_5 OP_PICK OP_NIP OP_ENDIF OP_15 OP_ROLL 13 OP_ROLL OP_ADD OP_12 OP_ROLL OP_13 OP_ROLL OP_11 OP_PICK OP_13 OP_ROLL OP_15 OP_ROLL OP_5 OP_PICK OP_SIZE OP_NIP OP_1 OP_NUM2BIN OP_6 OP_ROLL OP_CAT OP_4 OP_CAT 17 OP_ROLL OP_4 OP_SPLIT OP_DROP OP_CAT OP_5 OP_PICK OP_SIZE OP_NIP OP_1 OP_NUM2BIN OP_CAT OP_5 OP_ROLL OP_CAT OP_4 OP_PICK OP_SIZE OP_NIP OP_1 OP_NUM2BIN OP_CAT OP_4 OP_ROLL OP_CAT OP_3 OP_PICK OP_SIZE OP_NIP OP_1 OP_NUM2BIN OP_CAT OP_3 OP_ROLL OP_CAT OP_2 OP_PICK OP_SIZE OP_NIP OP_1 OP_NUM2BIN OP_CAT OP_ROT OP_CAT OP_OVER OP_SIZE OP_NIP OP_1 OP_NUM2BIN OP_CAT OP_SWAP OP_CAT 21 OP_CAT OP_14 OP_ROLL OP_CAT 19 OP_CAT OP_SWAP OP_CAT 19 OP_CAT OP_SWAP OP_CAT 51 OP_CAT 21 OP_CAT OP_SWAP OP_CAT 21 OP_CAT OP_SWAP OP_CAT 5d79009c637b695d7a7cad5c7a7cad6d6d6d6d6d7551675d7a519dc3519d607a60795779bb5e7a5e79577abb5d79587f77547f75817600a0695d79587f77547f75818c9d5d7a547f75815c799f695c795c7f77817600a0695a79a35979a45d7a547f7581765d7aa2695c7aa2785b7a8b5c7aa5919b6902340576587a537a96587a94a47c577a527994a4c4529d00cc7b9d00cd557a8851cc9d51cd547a8777777768 OP_CAT OP_0 OP_OUTPUTBYTECODE aa20 OP_2 OP_PICK OP_HASH256 OP_CAT 87 OP_CAT OP_EQUALVERIFY OP_0 OP_OUTPUTVALUE OP_6 OP_ROLL 3405 OP_ADD 2101 OP_ADD OP_ROT OP_SIZE OP_NIP OP_ADD OP_NUMEQUALVERIFY OP_0 OP_OUTPUTTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_INPUTINDEX OP_UTXOVALUE OP_4 OP_ROLL OP_SUB OP_7 OP_ROLL OP_1ADD OP_12 OP_PICK OP_7 OP_PICK OP_NUMEQUAL OP_IF OP_OVER 2202 OP_GREATERTHANOREQUAL OP_IF OP_DUP OP_OUTPUTBYTECODE OP_4 OP_PICK OP_EQUALVERIFY OP_DUP OP_OUTPUTVALUE OP_2 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_DUP OP_OUTPUTTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_ENDIF OP_ELSE OP_12 OP_PICK OP_10 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_12 OP_PICK OP_7 OP_PICK OP_LESSTHAN OP_VERIFY OP_4 OP_7 OP_PICK OP_14 OP_PICK OP_SUB OP_4 OP_NUM2BIN OP_CAT OP_ACTIVEBYTECODE OP_5 OP_SPLIT OP_NIP OP_CAT OP_OVER OP_OUTPUTBYTECODE aa20 OP_2 OP_PICK OP_HASH256 OP_CAT 87 OP_CAT OP_EQUALVERIFY OP_OVER OP_OUTPUTVALUE OP_3 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_OVER OP_OUTPUTTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_DROP OP_ENDIF OP_2DROP OP_2DROP OP_2DROP OP_2DROP OP_2DROP OP_2DROP OP_DROP OP_1 OP_ELSE 12 OP_PICK OP_1 OP_NUMEQUAL OP_IF 13 OP_ROLL OP_SWAP OP_CHECKSIGVERIFY OP_2DROP OP_2DROP OP_2DROP OP_2DROP OP_2DROP OP_2DROP OP_2DROP OP_2DROP OP_2DROP OP_1 OP_ELSE 12 OP_ROLL OP_2 OP_NUMEQUALVERIFY OP_15 OP_ROLL OP_CHECKLOCKTIMEVERIFY OP_DROP OP_TXINPUTCOUNT OP_1 OP_NUMEQUALVERIFY OP_0 OP_OUTPUTBYTECODE 76a914 OP_ROT OP_HASH160 OP_CAT 88ac OP_CAT OP_EQUALVERIFY OP_0 OP_OUTPUTVALUE OP_0 OP_UTXOVALUE c409 OP_SUB OP_GREATERTHANOREQUAL OP_VERIFY OP_0 OP_OUTPUTTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_2DROP OP_2DROP OP_2DROP OP_2DROP OP_2DROP OP_2DROP OP_2DROP OP_2DROP OP_1 OP_ENDIF OP_ENDIF",
+  "source": "// SPDX-License-Identifier: AGPL-3.0-or-later\n// Copyright (c) 2026-2027 OPTN Labs. Additional terms: see NOTICE.\n// Parts are from AnyHedge, under the MIT licence: see vendor/anyhedge-contracts/LICENSE.\n\npragma cashscript 0.14.0;\n\n// OPTN Hedge offer covenant.\n//\n// A trader locks coins here once, together with the terms they accept. Anyone may then fill the offer by\n// spending it into one AnyHedge v0.12 contract that matches those terms exactly; the trader signs nothing more.\n// The covenant recomputes the AnyHedge redeem script from the signed oracle price and checks the output byte for\n// byte, so the filler chooses only the counterparty, the size, and which signed price inside the window is used.\n//\n// Transaction layout for a fill (indexes are fixed so one output can never satisfy two offers):\n//   inputs[0]  short side: a short offer, or any other coin\n//   inputs[1]  long side:  a long offer, or any other coin\n//   outputs[0] the AnyHedge contract\n//   outputs[1] change or remainder of the short offer in inputs[0]\n//   outputs[2] change or remainder of the long offer in inputs[1]\n//   further inputs and outputs are free (fees, taker change)\n//\n// Known limit: script cannot prove that a price message is the latest one. The filler may use any message signed\n// inside [validFrom, validUntil] whose price is inside [minStartPrice, maxStartPrice], also after validUntil has\n// passed. The price range is therefore a limit price, and refund() exists so expired offers get swept home by anyone.\n\n// AnyHedge v0.12 fixed amounts. The payout transaction pays 1 sat/byte: 289 bytes plus the redeem script.\nint constant ANYHEDGE_DUST = 1332;\nint constant ANYHEDGE_PAYOUT_BASE_BYTES = 289;\n// Compiled AnyHedge v0.12 (vendor/anyhedge-contracts/contracts/v0.12/artifact.json), without constructor arguments.\nbytes constant ANYHEDGE_CODE = 0x5d79009c637b695d7a7cad5c7a7cad6d6d6d6d6d7551675d7a519dc3519d607a60795779bb5e7a5e79577abb5d79587f77547f75817600a0695d79587f77547f75818c9d5d7a547f75815c799f695c795c7f77817600a0695a79a35979a45d7a547f7581765d7aa2695c7aa2785b7a8b5c7aa5919b6902340576587a537a96587a94a47c577a527994a4c4529d00cc7b9d00cd557a8851cc9d51cd547a8777777768;\n\nint constant BPS = 10000;\nint constant P2PKH_DUST = 546;\nint constant MAX_REFUND_FEE = 2500;\n\ncontract OptnHedgeOffer(\n    pubkey ownerPubkey,         // cancels the offer, receives change and payouts (P2PKH), co-signs early closes\n    int    side,                // 0 = short, 1 = long\n    pubkey oraclePubkey,\n    int    unitsXSatsPerLot,    // nominal oracle units of one lot x 1e8\n    int    lowLiquidationBps,   // of the start price\n    int    highLiquidationBps,  // of the start price\n    bool   isSimpleHedge,       // short side at 1x: the cost at high liquidation counts as zero\n    int    durationSeconds,\n    int    limitPremiumBps,     // of the nominal value; short pays at most this, long receives at least this\n    int    feeBps,              // most the filler may take for fees, of the nominal value\n    int    fixedCostSats,       // most the filler may take per fill on top (contract miner fee, dust, tx fee)\n    int    minStartPrice,\n    int    maxStartPrice,\n    int    validFrom,           // start message timestamp window\n    int    validUntil,\n    int    refundTime,          // from this median time past on, anyone may send the coins back\n    int    minFillLots,\n    bytes4 lots                 // must stay last: it is the first push of the redeem script, replaced on a partial fill\n) {\n    function fill(\n        bytes   startMessage,\n        datasig startSignature,\n        bytes   counterpartyPubkey,\n        bytes   counterpartyPkh,\n        int     fillLots\n    ) {\n        // One short offer and one long offer per transaction, each with its own change output.\n        require(this.activeInputIndex == side, \"offer input index\");\n        require(startMessage.length == 16, \"message length\");\n        require(counterpartyPubkey.length == 33, \"counterparty key length\");\n        require(counterpartyPkh.length == 20, \"counterparty hash length\");\n\n        // The start price: any price message signed by the agreed oracle inside the agreed window and range.\n        require(checkDataSig(startSignature, startMessage, oraclePubkey), \"oracle signature\");\n        int startTimestamp = int(startMessage.split(4)[0]);\n        require(int(startMessage.split(8)[1].split(4)[0]) > 0, \"not a price message\");\n        int startPrice = int(startMessage.split(12)[1]);\n        require(startTimestamp >= validFrom, \"message too early\");\n        require(startTimestamp <= validUntil, \"message too late\");\n        require(startPrice >= minStartPrice, \"price below range\");\n        require(startPrice <= maxStartPrice, \"price above range\");\n\n        // Contract amounts, with the AnyHedge library's own rounding.\n        int offeredLots = int(lots);\n        int unitsXSats = fillLots * unitsXSatsPerLot;\n        int lowPrice = (startPrice * lowLiquidationBps + 5000) / BPS;\n        int highPrice = (startPrice * highLiquidationBps + 5000) / BPS;\n        int satsAtStart = unitsXSats / startPrice;\n        int satsAtHigh = 0;\n        if (!isSimpleHedge) {\n            satsAtHigh = unitsXSats / highPrice;\n        }\n        int payoutSats = unitsXSats / lowPrice - satsAtHigh;\n\n        // What this side may spend, and who sits where in the contract.\n        int spend = fixedCostSats + satsAtStart * feeBps / BPS;\n        int premium = satsAtStart * limitPremiumBps / BPS;\n        bytes ownerLock = new LockingBytecodeP2PKH(hash160(ownerPubkey));\n        bytes counterpartyLock = new LockingBytecodeP2PKH(unsafe_bytes20(counterpartyPkh));\n        bytes shortKey = bytes(ownerPubkey);\n        bytes longKey = counterpartyPubkey;\n        bytes shortLock = ownerLock;\n        bytes longLock = counterpartyLock;\n        if (side == 0) {\n            spend = spend + satsAtStart - satsAtHigh + premium;\n        } else {\n            spend = spend + payoutSats - satsAtStart + satsAtHigh - premium;\n            shortKey = counterpartyPubkey;\n            longKey = bytes(ownerPubkey);\n            shortLock = counterpartyLock;\n            longLock = ownerLock;\n        }\n\n        // outputs[0] is the AnyHedge v0.12 contract for exactly these terms, fully funded.\n        bytes maturityBytes = bytes(startTimestamp + durationSeconds);\n        bytes highBytes = bytes(highPrice);\n        bytes lowBytes = bytes(lowPrice);\n        bytes payoutBytes = bytes(payoutSats);\n        bytes atHighBytes = bytes(satsAtHigh);\n        bytes unitsBytes = bytes(unitsXSats);\n        bytes hedgeScript =\n            toPaddedBytes(maturityBytes.length, 1) + maturityBytes\n            + 0x04 + startMessage.split(4)[0]\n            + toPaddedBytes(highBytes.length, 1) + highBytes\n            + toPaddedBytes(lowBytes.length, 1) + lowBytes\n            + toPaddedBytes(payoutBytes.length, 1) + payoutBytes\n            + toPaddedBytes(atHighBytes.length, 1) + atHighBytes\n            + toPaddedBytes(unitsBytes.length, 1) + unitsBytes\n            + 0x21 + bytes(oraclePubkey)\n            + 0x19 + longLock\n            + 0x19 + shortLock\n            + 0x51\n            + 0x21 + longKey\n            + 0x21 + shortKey\n            + ANYHEDGE_CODE;\n        require(tx.outputs[0].lockingBytecode == new LockingBytecodeP2SH32(hash256(hedgeScript)), \"contract terms\");\n        require(\n            tx.outputs[0].value == payoutSats + ANYHEDGE_DUST + ANYHEDGE_PAYOUT_BASE_BYTES + hedgeScript.length,\n            \"contract amount\"\n        );\n        require(tx.outputs[0].tokenCategory == 0x, \"contract carries a token\");\n\n        // Everything this side did not agree to spend goes back: to the owner, or into the same offer with fewer lots.\n        int owed = tx.inputs[this.activeInputIndex].value - spend;\n        int changeIndex = side + 1;\n        if (fillLots == offeredLots) {\n            if (owed >= P2PKH_DUST) {\n                require(tx.outputs[changeIndex].lockingBytecode == ownerLock, \"change address\");\n                require(tx.outputs[changeIndex].value >= owed, \"change amount\");\n                require(tx.outputs[changeIndex].tokenCategory == 0x, \"change carries a token\");\n            }\n        } else {\n            require(fillLots >= minFillLots, \"fill too small\");\n            require(fillLots < offeredLots, \"fill too large\");\n            bytes remainder = 0x04 + toPaddedBytes(offeredLots - fillLots, 4) + this.activeBytecode.split(5)[1];\n            require(\n                tx.outputs[changeIndex].lockingBytecode == new LockingBytecodeP2SH32(hash256(remainder)),\n                \"remainder terms\"\n            );\n            require(tx.outputs[changeIndex].value >= owed, \"remainder amount\");\n            require(tx.outputs[changeIndex].tokenCategory == 0x, \"remainder carries a token\");\n        }\n    }\n\n    // The owner takes the coins back at any time.\n    function cancel(sig ownerSignature) {\n        require(checkSig(ownerSignature, ownerPubkey), \"owner signature\");\n    }\n\n    // Anyone sends an expired offer home. Alone in its transaction, so no other covenant can share its output.\n    function refund() {\n        require(tx.time >= refundTime, \"not refundable yet\");\n        require(tx.inputs.length == 1, \"refund must be alone\");\n        require(tx.outputs[0].lockingBytecode == new LockingBytecodeP2PKH(hash160(ownerPubkey)), \"refund address\");\n        require(tx.outputs[0].value >= tx.inputs[0].value - MAX_REFUND_FEE, \"refund amount\");\n        require(tx.outputs[0].tokenCategory == 0x, \"refund carries a token\");\n    }\n}\n",
+  "fingerprint": "09453f5698b4b3fc6d2dbc3eb28c64b484ceaeec47986672bfbdc73306137322",
+  "debug": {
+    "bytecode": "011279009c63c052799d0113798277609d011579827701219d011679827701149d01147a0114795479bb011379547f7581011479587f77547f758100a0690114795c7f778178607aa26978607aa169765e7aa269765e7aa1695f7a81011479577a955279587a9502881393021027965379597a9502881393021027965279557a96005a7a6454795379967768547954799678945e7a53795f7a95021027969353795e7a95021027960376a9145b79a97e0288ac7e0376a91401157a7e0288ac7e5c7901157970011179009c6357795b79935a7994577993587a757c6b7c6b7c6b7c6b7c727b6c6c6c6c6757795979935b79945a7993577994587a757c6b7c6b7c6b7c6b7c727b6c6c6c6c011879547a757c727b607972777b54797b757c557977685f7a01137a935c7a5d7a5b795d7a5f7a557982775180567a7e547e01177a547f757e5579827751807e557a7e5479827751807e547a7e5379827751807e537a7e5279827751807e7b7e78827751807e7c7e01217e5e7a7e01197e7c7e01197e7c7e01517e01217e7c7e01217e7c7e4ca25d79009c637b695d7a7cad5c7a7cad6d6d6d6d6d7551675d7a519dc3519d607a60795779bb5e7a5e79577abb5d79587f77547f75817600a0695d79587f77547f75818c9d5d7a547f75815c799f695c795c7f77817600a0695a79a35979a45d7a547f7581765d7aa2695c7aa2785b7a8b5c7aa5919b6902340576587a537a96587a94a47c577a527994a4c4529d00cc7b9d00cd557a8851cc9d51cd547a87777777687e00cd02aa205279aa7e01877e8800cc567a02340593022101937b8277939d00d10088c0c6547a94577a8b5c7957799c6378022202a26376cd54798876cc5279a26976d1008868675c795a79a2695c7957799f695457795e799454807ec1557f777e78cd02aa205279aa7e01877e8878cc5379a26978d1008875686d6d6d6d6d6d755167011279519c6301137a7cad6d6d6d6d6d6d6d6d6d516701127a529d5f7ab175c3519d00cd0376a9147ba97e0288ac7e8800cc00c602c40994a26900d100886d6d6d6d6d6d6d6d516868",
+    "sourceMap": "56:4:159:5;;;;;64:16:64:37;:41::45;;:8::68:1;65:16:65:28:0;;:::35:1;;:39::41:0;:8::61:1;66:16:66:34:0;;:::41:1;;:45::47:0;:8::76:1;67:16:67:31:0;;:::38:1;;:42::44:0;:8::74:1;70:29:70:43:0;;:45::57;;:59::71;;:8::94:1;71:33:71:45:0;;:52::53;:33::54:1;:::57;:29::58;72:20:72:32:0;;:39::40;:20::41:1;:::44;:51::52:0;:20::53:1;:::56;:16::57;:60::61:0;:16:::1;:8::86;73:29:73:41:0;;:48::50;:29::51:1;:::54;:25::55;74:16:74:30:0;:34::43;;:16:::1;:8::66;75:16:75:30:0;:34::44;;:16:::1;:8::66;76:16:76:26:0;:30::43;;:16:::1;:8::66;77:16:77:26:0;:30::43;;:16:::1;:8::66;80:30:80:34:0;;:26::35:1;81:25:81:33:0;;:36::52;;:25:::1;82:24:82:34:0;;:37::54;;:24:::1;:57::61:0;:24:::1;:65::68;:23;83:25:83:35:0;;:38::56;;:25:::1;:59::63:0;:25:::1;:67::70;:24;84:26:84:36:0;;:39::49;;:26:::1;85:25:85:26:0;86:13:86;;:12:88:9;87:25:87:35;;:38::47;;:25:::1;:12::48;86:28:88:9;89:25:89:35:0;;:38::46;;:25:::1;:49::59:0;:25:::1;92:20:92:33:0;;:36::47;;:50::56;;:36:::1;:59::62;:36;:20;93:22:93:33:0;;:36::51;;:22:::1;:54::57;:22;94:26:94:72:0;:59::70;;:51::71:1;:26::72;;;95:33:95:90:0;:73::88;;:33::90:1;;;96:31:96:42:0;;97:24:97;;98:26:99:41;100:12:100:16;;:20::21;:12:::1;:23:102:9:0;101:20:101:25;;:28::39;;:20:::1;:42::52:0;;:20:::1;:55::62:0;;:20:::1;:12::63;;;;;;;;;;;;;;;;;;102:15:108:9:0;103:20:103:25;;:28::38;;:20:::1;:41::52:0;;:20:::1;:55::65:0;;:20:::1;:68::75:0;;:20:::1;:12::76;;;;;;;;;;;;;;;;;;104:23:104:41:0;;:12::42:1;;;;;;105:28:105:39:0;;:12::41:1;;;106:24:106:40:0;;:12::41:1;;;107:23:107:32:0;;:12::33:1;102:15:108:9;111:36:111:50:0;;:53::68;;:36:::1;112:32:112:41:0;;113:31:113:39;;114:34:114:44;;115::115;;116:33:116:43;;118:26:118:39;;:::46:1;;:48::49:0;:12::50:1;:53::66:0;;:12:::1;119:14:119:18:0;118:12:::1;119:21::33:0;;:40::41;:21::42:1;:::45;118:12;120:28:120:37:0;;:::44:1;;:46::47:0;:14::48:1;118:12;120:51::60:0;;118:12:::1;121:28:121:36:0;;:::43:1;;:45::46:0;:14::47:1;118:12;121:50::58:0;;118:12:::1;122:28:122:39:0;;:::46:1;;:48::49:0;:14::50:1;118:12;122:53::64:0;;118:12:::1;123:28:123:39:0;;:::46:1;;:48::49:0;:14::50:1;118:12;123:53::64:0;118:12:::1;124:28:124:38:0;:::45:1;;:47::48:0;:14::49:1;118:12;124:52::62:0;118:12:::1;125:14:125:18:0;118:12:::1;125:27::39:0;;118:12::40:1;126:14:126:18:0;118:12:::1;126:21::29:0;118:12:::1;127:14:127:18:0;118:12:::1;127:21::30:0;118:12:::1;128:14:128:18:0;118:12:::1;129:14:129::0;118:12:::1;129:21::28:0;118:12:::1;130:14:130:18:0;118:12:::1;130:21::29:0;118:12:::1;131:14:131:27;118:12;132:27:132:28:0;:16::45:1;:49::96:0;:83::94;;:75::95:1;:49::96;;;:8::116;134:23:134:24:0;:12::31:1;:35::45:0;;:48::61:1;:35;:64::90;:35;:93::104:0;:::111:1;;:35;133:8:136:10;137:27:137:28:0;:16::43:1;:47::49:0;:8::79:1;140:29:140:50:0;:19::57:1;:60::65:0;;:19:::1;141:26:141:30:0;;:::34:1;142:12:142:20:0;;:24::35;;:12:::1;:37:148:9:0;143:16:143:20;:24::34:1;:16;:36:147:13:0;144:35:144:46;:24::63:1;:67::76:0;;:16::96:1;145:35:145:46:0;:24::53:1;:57::61:0;;:24:::1;:16::80;146:35:146:46:0;:24::61:1;:65::67:0;:16::95:1;143:36:147:13;148:15:158:9:0;149:20:149:28;;:32::43;;:20:::1;:12::63;150:20:150:28:0;;:31::42;;:20:::1;:12::62;151:30:151:34:0;:51::62;;:65::73;;:51:::1;:75::76:0;:37::77:1;:30;:80::99:0;:106::107;:80::108:1;:::111;:30;153:27:153:38:0;:16::55:1;:59::104:0;:93::102;;:85::103:1;:59::104;;;152:12:155:14;156:31:156:42:0;:20::49:1;:53::57:0;;:20:::1;:12::79;157:31:157:42:0;:20::57:1;:61::63:0;:12::94:1;148:15:158:9;;62:6:159:5;;;;;;;;56:4;162::164::0;;;;;163:25:163:39;;:41::52;:8::74:1;162:40:164:5;;;;;;;;;;:4;167::173::0;;;;168:27:168:37;;:8::61:1;;169:16:169:32:0;:36::37;:8::63:1;170:27:170:28:0;:16::45:1;:49::95:0;:82::93;:74::94:1;:49::95;;;:8::115;171:27:171:28:0;:16::35:1;:49::50:0;:39::57:1;:60::74;:39;:16;:8::93;172:27:172:28:0;:16::43:1;:47::49:0;:8::77:1;167:22:173:5;;;;;;;;;36:0:174:1;",
+    "logs": [],
+    "requires": [
+      {
+        "ip": 26,
+        "line": 64,
+        "message": "offer input index"
+      },
+      {
+        "ip": 32,
+        "line": 65,
+        "message": "message length"
+      },
+      {
+        "ip": 38,
+        "line": 66,
+        "message": "counterparty key length"
+      },
+      {
+        "ip": 44,
+        "line": 67,
+        "message": "counterparty hash length"
+      },
+      {
+        "ip": 51,
+        "line": 70,
+        "message": "oracle signature"
+      },
+      {
+        "ip": 69,
+        "line": 72,
+        "message": "not a price message"
+      },
+      {
+        "ip": 80,
+        "line": 74,
+        "message": "message too early"
+      },
+      {
+        "ip": 85,
+        "line": 75,
+        "message": "message too late"
+      },
+      {
+        "ip": 90,
+        "line": 76,
+        "message": "price below range"
+      },
+      {
+        "ip": 95,
+        "line": 77,
+        "message": "price above range"
+      },
+      {
+        "ip": 382,
+        "line": 132,
+        "message": "contract terms"
+      },
+      {
+        "ip": 395,
+        "line": 133,
+        "message": "contract amount"
+      },
+      {
+        "ip": 399,
+        "line": 137,
+        "message": "contract carries a token"
+      },
+      {
+        "ip": 422,
+        "line": 144,
+        "message": "change address"
+      },
+      {
+        "ip": 428,
+        "line": 145,
+        "message": "change amount"
+      },
+      {
+        "ip": 432,
+        "line": 146,
+        "message": "change carries a token"
+      },
+      {
+        "ip": 440,
+        "line": 149,
+        "message": "fill too small"
+      },
+      {
+        "ip": 446,
+        "line": 150,
+        "message": "fill too large"
+      },
+      {
+        "ip": 470,
+        "line": 152,
+        "message": "remainder terms"
+      },
+      {
+        "ip": 476,
+        "line": 156,
+        "message": "remainder amount"
+      },
+      {
+        "ip": 480,
+        "line": 157,
+        "message": "remainder carries a token"
+      },
+      {
+        "ip": 500,
+        "line": 163,
+        "message": "owner signature"
+      },
+      {
+        "ip": 518,
+        "line": 168,
+        "message": "not refundable yet"
+      },
+      {
+        "ip": 522,
+        "line": 169,
+        "message": "refund must be alone"
+      },
+      {
+        "ip": 531,
+        "line": 170,
+        "message": "refund address"
+      },
+      {
+        "ip": 539,
+        "line": 171,
+        "message": "refund amount"
+      },
+      {
+        "ip": 543,
+        "line": 172,
+        "message": "refund carries a token"
+      }
+    ],
+    "sourceTags": "463:463:sc",
+    "functions": [
+      {
+        "name": "BPS",
+        "kind": "constant",
+        "inputs": [],
+        "bytecode": "021027",
+        "sourceMap": "32:19:32:24",
+        "logs": [],
+        "requires": []
+      },
+      {
+        "name": "ANYHEDGE_CODE",
+        "kind": "constant",
+        "inputs": [],
+        "bytecode": "4ca25d79009c637b695d7a7cad5c7a7cad6d6d6d6d6d7551675d7a519dc3519d607a60795779bb5e7a5e79577abb5d79587f77547f75817600a0695d79587f77547f75818c9d5d7a547f75815c799f695c795c7f77817600a0695a79a35979a45d7a547f7581765d7aa2695c7aa2785b7a8b5c7aa5919b6902340576587a537a96587a94a47c577a527994a4c4529d00cc7b9d00cd557a8851cc9d51cd547a8777777768",
+        "sourceMap": "30:31:30:357",
+        "logs": [],
+        "requires": []
+      },
+      {
+        "name": "ANYHEDGE_DUST",
+        "kind": "constant",
+        "inputs": [],
+        "bytecode": "023405",
+        "sourceMap": "27:29:27:33",
+        "logs": [],
+        "requires": []
+      },
+      {
+        "name": "ANYHEDGE_PAYOUT_BASE_BYTES",
+        "kind": "constant",
+        "inputs": [],
+        "bytecode": "022101",
+        "sourceMap": "28:42:28:45",
+        "logs": [],
+        "requires": []
+      },
+      {
+        "name": "P2PKH_DUST",
+        "kind": "constant",
+        "inputs": [],
+        "bytecode": "022202",
+        "sourceMap": "33:26:33:29",
+        "logs": [],
+        "requires": []
+      },
+      {
+        "name": "MAX_REFUND_FEE",
+        "kind": "constant",
+        "inputs": [],
+        "bytecode": "02c409",
+        "sourceMap": "34:30:34:34",
+        "logs": [],
+        "requires": []
+      }
+    ],
+    "inlineRanges": "111:111:BPS;120:120:BPS;152:152:BPS;160:160:BPS;371:371:ANYHEDGE_CODE;387:387:ANYHEDGE_DUST;389:389:ANYHEDGE_PAYOUT_BASE_BYTES;415:415:P2PKH_DUST;536:536:MAX_REFUND_FEE"
+  },
+  "compiler": {
+    "name": "cashc",
+    "version": "0.14.0",
+    "options": {
+      "enforceFunctionParameterTypes": true,
+      "enforceLocktimeGuard": true
+    }
+  }
+}

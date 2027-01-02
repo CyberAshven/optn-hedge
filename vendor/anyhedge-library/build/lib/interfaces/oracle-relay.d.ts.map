@@ -1,0 +1,1 @@
+{"version":3,"file":"oracle-relay.d.ts","sourceRoot":"","sources":["../../../lib/interfaces/oracle-relay.ts"],"names":[],"mappings":"AAAC;;;;EAIE;AACH,MAAM,WAAW,wBAAwB;IAExC,wCAAwC;IACxC,IAAI,EAAE,MAAM,CAAC;IAEb,sCAAsC;IACtC,IAAI,EAAE,MAAM,CAAC;IAEb,iDAAiD;IACjD,MAAM,EAAE,MAAM,GAAG,OAAO,CAAC;CACzB"}

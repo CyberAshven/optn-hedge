@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026-2027 OPTN Labs. Additional terms: see NOTICE.
+
+pragma cashscript 0.14.0;
+
+// Collects the fees that offers name (option.cash) and hands them out in equal parts. Nobody holds a key to it: anyone
+// may send its coins on, and they can only go to the recipients.
+//
+// Transaction layout. All inputs are coins of this box. Together they go in equal parts to outputs 0 to count-1, less a
+// little for the miner. These outputs carry no token, because a wallet that knows none would hide them. More outputs are
+// free. No other contract can be spent beside the box: it might count the share of a recipient as what it owes to them.
+//
+// `recipients` is a chain of hashes over the locking scripts, each one hashed with the hash before it. Joined without
+// that, the same bytes could be cut in other places, and a miner could turn one recipient into a script of their own.
+
+int constant LEAST = 50000;      // in all, so that nobody can hand it out in crumbs
+int constant MINER_FEE = 200;    // for each input, and once more for the outputs. An input has to hold that much itself
+
+contract OptnFeeBox(bytes32 recipients, int count) {
+    function share() {
+        if (this.activeInputIndex > 0) {
+            bytes own = tx.inputs[this.activeInputIndex].lockingBytecode;
+            require(tx.inputs[0].lockingBytecode == own, "first input");
+        } else {
+            int sum = 0;
+            bytes box = tx.inputs[0].lockingBytecode;
+            for (int i = 0; i < tx.inputs.length; i++) {
+                require(tx.inputs[i].lockingBytecode == box, "foreign input");
+                require(tx.inputs[i].value >= MINER_FEE, "input below its miner fee");
+                sum += tx.inputs[i].value;
+            }
+            require(sum >= LEAST, "too little to share");
+            sum -= (tx.inputs.length + 1) * MINER_FEE;
+
+            bytes chain = 0x;
+            for (int k = 0; k < count; k++) {
+                require(tx.outputs[k].value * count >= sum, "share value");
+                require(tx.outputs[k].tokenCategory == 0x, "share carries a token");
+                chain = hash256(chain + tx.outputs[k].lockingBytecode);
+            }
+            require(chain == recipients, "recipients");
+        }
+    }
+}

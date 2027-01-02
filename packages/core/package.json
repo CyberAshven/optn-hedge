@@ -1,0 +1,19 @@
+{
+  "name": "@optn-hedge/core",
+  "version": "0.1.0",
+  "license": "AGPL-3.0-or-later",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/core.ts",
+    "./testing": "./src/testing.ts",
+    "./types": "./src/types.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@bitauth/libauth": "3.0.0",
+    "@wizardconnect/core": "0.2.11"
+  }
+}

@@ -1,0 +1,13 @@
+node_modules/
+dist/
+build/
+coverage/
+.env
+.env.local
+bot-wallet.json
+data/*.json
+*.log
+.DS_Store
+target/
+packages/core/src/optn.wasm
+packages/core/src/offer-cases.json

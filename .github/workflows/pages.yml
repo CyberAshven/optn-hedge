@@ -1,0 +1,50 @@
+# Puts the page for testers on GitHub Pages. Its finished files are in the branch `tester-page`. They name two addresses
+# that do not exist in place of the servers, because the real ones are secrets: DEMO_SERVER_URL for the chipnet demo and
+# MAINNET_SERVER_URL for mainnet. Mainnet does not have to run: until it does, the page says that it is not open.
+name: Page for testers
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: tester-page
+          path: page
+      - name: Put in the addresses of the servers
+        run: bash scripts/server-addresses.sh page
+        env:
+          DEMO_SERVER_URL: ${{ secrets.DEMO_SERVER_URL }}
+          MAINNET_SERVER_URL: ${{ secrets.MAINNET_SERVER_URL }}
+      - run: rm -rf page/.git && mkdir -p page/docs/archive && cp docs/archive/*.pdf page/docs/archive/
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: page
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

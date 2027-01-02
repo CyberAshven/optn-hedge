@@ -1,0 +1,30 @@
+{
+  "name": "optn-hedge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OPTN Hedge (OPTN Labs) — Non-custodial P2P derivatives: contracts, order book server, self-hosted price oracle, and automated settlement watcher for Bitcoin Cash",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "workspaces": [
+    "packages/core"
+  ],
+  "scripts": {
+    "dev:server": "cargo run --locked -p optn-server",
+    "dev:oracle": "cargo run --locked -p optn-server -- oracle",
+    "build": "npm run build:core",
+    "build:core": "node scripts/build-core.mjs",
+    "build:cases": "cargo run --locked --quiet -p optn-core --example offer_cases > packages/core/src/offer-cases.json",
+    "typecheck": "npm --workspace @optn-hedge/core run typecheck",
+    "test": "vitest run",
+    "pretest": "node scripts/check-no-upstream.mjs && node scripts/check-notices.mjs && npm run build:core && npm run build:cases",
+    "start": "cargo run --locked --release -p optn-server",
+    "start:oracle": "cargo run --locked --release -p optn-server -- oracle",
+    "check:vendor": "node scripts/check-no-upstream.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "libauth-vm": "npm:@bitauth/libauth@3.1.0-next.8",
+    "typescript": "5.9.3",
+    "vitest": "3.2.7"
+  }
+}

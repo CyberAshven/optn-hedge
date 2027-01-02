@@ -1,0 +1,218 @@
+{
+  "contractName": "DelphiHedge",
+  "constructorInputs": [
+    {
+      "name": "shortMutualRedeemPublicKey",
+      "type": "pubkey"
+    },
+    {
+      "name": "longMutualRedeemPublicKey",
+      "type": "pubkey"
+    },
+    {
+      "name": "enableMutualRedemption",
+      "type": "int"
+    },
+    {
+      "name": "shortLockScript",
+      "type": "bytes"
+    },
+    {
+      "name": "longLockScript",
+      "type": "bytes"
+    },
+    {
+      "name": "oracleTokenCategory",
+      "type": "bytes"
+    },
+    {
+      "name": "oracleLockScript",
+      "type": "bytes"
+    },
+    {
+      "name": "nominalUnitsXSatsPerBch",
+      "type": "int"
+    },
+    {
+      "name": "satsForNominalUnitsAtHighLiquidation",
+      "type": "int"
+    },
+    {
+      "name": "payoutSats",
+      "type": "int"
+    },
+    {
+      "name": "lowLiquidationPrice",
+      "type": "int"
+    },
+    {
+      "name": "highLiquidationPrice",
+      "type": "int"
+    },
+    {
+      "name": "startTimestamp",
+      "type": "int"
+    },
+    {
+      "name": "maturityTimestamp",
+      "type": "int"
+    }
+  ],
+  "abi": [
+    {
+      "name": "mutualRedeem",
+      "inputs": [
+        {
+          "name": "shortMutualRedeemSignature",
+          "type": "sig"
+        },
+        {
+          "name": "longMutualRedeemSignature",
+          "type": "sig"
+        }
+      ]
+    },
+    {
+      "name": "payout",
+      "inputs": []
+    }
+  ],
+  "bytecode": "OP_14 OP_PICK OP_0 OP_NUMEQUAL OP_IF OP_ROT OP_0NOTEQUAL OP_VERIFY OP_14 OP_ROLL OP_SWAP OP_CHECKSIGVERIFY OP_13 OP_ROLL OP_SWAP OP_CHECKSIGVERIFY OP_2DROP OP_2DROP OP_2DROP OP_2DROP OP_2DROP OP_2DROP OP_1 OP_ELSE OP_14 OP_ROLL OP_1 OP_NUMEQUALVERIFY OP_INPUTINDEX OP_DUP OP_1 OP_GREATERTHANOREQUAL OP_VERIFY OP_DUP OP_UTXOTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_0 OP_UTXOTOKENCATEGORY OP_7 OP_ROLL OP_EQUALVERIFY OP_0 OP_UTXOBYTECODE OP_7 OP_ROLL OP_EQUALVERIFY OP_0 OP_UTXOTOKENCOMMITMENT OP_SIZE 1a OP_NUMEQUALVERIFY OP_DUP OP_6 OP_SPLIT OP_DROP 00 OP_CAT OP_BIN2NUM OP_SWAP OP_12 OP_SPLIT OP_NIP OP_4 OP_SPLIT OP_DROP 00 OP_CAT OP_BIN2NUM OP_DUP OP_0 OP_GREATERTHAN OP_VERIFY OP_OVER OP_14 OP_ROLL OP_GREATERTHANOREQUAL OP_VERIFY OP_12 OP_PICK OP_MIN OP_11 OP_PICK OP_MAX OP_DUP OP_12 OP_ROLL OP_1ADD OP_13 OP_ROLL OP_WITHIN OP_IF OP_OVER OP_12 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_OVER OP_12 OP_PICK 100e OP_ADD OP_GREATERTHAN OP_IF OP_11 OP_PICK 6054 OP_ADD OP_CHECKLOCKTIMEVERIFY OP_DROP OP_ENDIF OP_ENDIF 3405 OP_9 OP_ROLL OP_ROT OP_DIV OP_9 OP_ROLL OP_SUB OP_MAX 3405 OP_9 OP_ROLL OP_2 OP_PICK OP_SUB OP_MAX OP_3 OP_ROLL OP_2 OP_MUL OP_DUP OP_1ADD OP_OVER OP_OUTPUTVALUE OP_4 OP_ROLL OP_NUMEQUALVERIFY OP_OVER OP_OUTPUTBYTECODE OP_8 OP_ROLL OP_EQUALVERIFY OP_SWAP OP_OUTPUTTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_DUP OP_OUTPUTVALUE OP_ROT OP_NUMEQUALVERIFY OP_DUP OP_OUTPUTBYTECODE OP_6 OP_ROLL OP_EQUALVERIFY OP_OUTPUTTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_2DROP OP_2DROP OP_DROP OP_1 OP_ENDIF",
+  "source": "// SPDX-License-Identifier: AGPL-3.0-or-later\n// Copyright (c) 2026-2027 OPTN Labs. Additional terms: see NOTICE.\n// Parts are from AnyHedge, under the MIT licence: see vendor/anyhedge-contracts/LICENSE.\n\npragma cashscript 0.14.0;\n\n// Experimental chipnet-only hedge contract settled by reading an on-chain Delphi v2 price token.\n// NOT audited and NOT enabled on mainnet.\n//\n// Transaction layout (paired by input index so multiple contracts can share one Delphi UTXO in a batch,\n// and never collide with OptnOption outputs or OptnOffer inputs):\n//   inputs[0]      Delphi price token UTXO (spent with use(), recreated at outputs[0] + feeWord * 100 sats)\n//   outputs[1]     free (0-sat OP_RETURN \"OPTD\" or keeper change/rebate)\n//   inputs[i]      DelphiHedge contract for i >= 1 (must carry no token)\n//   outputs[2*i]   short payout (plain BCH, exact shortSats)\n//   outputs[2*i+1] long payout  (plain BCH, exact longSats)\n//   extra inputs/outputs after the contracts are allowed (e.g. fee top-ups if Delphi's fee rises)\n//\n// Timing model (two-phase maturity window + outage fallback):\n//   - Liquidation (price <= low or price >= high): allowed immediately while priceTimestamp >= startTimestamp.\n//   - Primary maturity window: maturityTimestamp <= priceTimestamp <= maturityTimestamp + 3600 (1 hour).\n//   - Outage fallback: if priceTimestamp > maturityTimestamp + 3600, requires tx.time >= maturityTimestamp + 21600\n//     (6 hours consensus median time past) so funds cannot be permanently locked if Delphi halts across the window.\n//\n// Known limits:\n//   - Script cannot prove a price is the latest update inside the 1-hour window.\n//   - Only the live Delphi UTXO can be spent; a brief liquidation wick that rebounds before settlement is missed.\n//   - Concurrent settlements spend the same single Delphi UTXO and may conflict in the mempool until retried.\n\nint constant ANYHEDGE_DUST = 1332;\nint constant MATURITY_WINDOW = 3600;\nint constant FALLBACK_DELAY = 21600;\n\ncontract DelphiHedge(\n    pubkey shortMutualRedeemPublicKey,\n    pubkey longMutualRedeemPublicKey,\n    int    enableMutualRedemption,\n    bytes  shortLockScript,\n    bytes  longLockScript,\n    bytes  oracleTokenCategory, // 33 bytes: 32-byte category (LE) + 0x01 mutable capability\n    bytes  oracleLockScript,\n    int    nominalUnitsXSatsPerBch,\n    int    satsForNominalUnitsAtHighLiquidation,\n    int    payoutSats,\n    int    lowLiquidationPrice,\n    int    highLiquidationPrice,\n    int    startTimestamp,\n    int    maturityTimestamp\n) {\n    // Both sides may exit early at any time when mutual redemption is enabled.\n    function mutualRedeem(\n        sig shortMutualRedeemSignature,\n        sig longMutualRedeemSignature\n    ) {\n        require(bool(enableMutualRedemption), \"mutual redemption disabled\");\n        require(checkSig(shortMutualRedeemSignature, shortMutualRedeemPublicKey), \"short signature\");\n        require(checkSig(longMutualRedeemSignature, longMutualRedeemPublicKey), \"long signature\");\n    }\n\n    // Permissionless payout reading the live 26-byte Delphi NFT commitment in inputs[0].\n    function payout() {\n        int own = this.activeInputIndex;\n        require(own >= 1, \"contract input index\");\n        require(tx.inputs[own].tokenCategory == 0x, \"contract carries a token\");\n\n        require(tx.inputs[0].tokenCategory == oracleTokenCategory, \"oracle category\");\n        require(tx.inputs[0].lockingBytecode == oracleLockScript, \"oracle script\");\n\n        bytes commitment = tx.inputs[0].nftCommitment;\n        require(commitment.length == 26, \"commitment length\");\n\n        int priceTimestamp = int(commitment.split(6)[0] + 0x00);\n        int oraclePrice = int(commitment.split(12)[1].split(4)[0] + 0x00);\n        require(oraclePrice > 0, \"oracle price zero\");\n        require(priceTimestamp >= startTimestamp, \"price before start\");\n\n        int clampedPrice = max(min(oraclePrice, highLiquidationPrice), lowLiquidationPrice);\n        bool priceOutOfBounds = !within(clampedPrice, lowLiquidationPrice + 1, highLiquidationPrice);\n\n        // Keep tx.time inside an if branch, never inside a boolean expression.\n        if (!priceOutOfBounds) {\n            require(priceTimestamp >= maturityTimestamp, \"before maturity\");\n            if (priceTimestamp > maturityTimestamp + MATURITY_WINDOW) {\n                require(tx.time >= maturityTimestamp + FALLBACK_DELAY, \"maturity window passed\");\n            }\n        }\n\n        int shortSats = max(ANYHEDGE_DUST, (nominalUnitsXSatsPerBch / clampedPrice) - satsForNominalUnitsAtHighLiquidation);\n        int longSats = max(ANYHEDGE_DUST, payoutSats - shortSats);\n\n        int shortOut = own * 2;\n        int longOut = shortOut + 1;\n        require(tx.outputs[shortOut].value == shortSats, \"short value\");\n        require(tx.outputs[shortOut].lockingBytecode == shortLockScript, \"short script\");\n        require(tx.outputs[shortOut].tokenCategory == 0x, \"short token\");\n        require(tx.outputs[longOut].value == longSats, \"long value\");\n        require(tx.outputs[longOut].lockingBytecode == longLockScript, \"long script\");\n        require(tx.outputs[longOut].tokenCategory == 0x, \"long token\");\n    }\n}\n",
+  "fingerprint": "fd2da1521e8c8c4c2b0a61dc07fb9317a99d9814573555afd3746ba4a4806ff8",
+  "debug": {
+    "bytecode": "5e79009c637b92695e7a7cad5d7a7cad6d6d6d6d6d6d51675e7a519dc07651a26976ce008800ce577a8800c7577a8800cf82011a9d76567f7501007e817c5c7f77547f7501007e817600a069785e7aa2695c79a35b79a4765c7a8b5d7aa563785c79a269785c7902100e93a0635b7902605493b1756868023405597a7b96597a94a4023405597a527994a4537a5295768b78cc547a9d78cd587a887cd1008876cc7b9d76cd567a88d100886d6d755168",
+    "sourceMap": "51:4:58:5;;;;;55:21:55:43;:16::44:1;:8::76;56:25:56:51:0;;:53::79;:8::101:1;57:25:57:50:0;;:52::77;:8::98:1;54:6:58:5;;;;;;;51:4;61::99::0;;;;62:18:62:39;63:16:63:19;:23::24;:16:::1;:8::50;64:26:64:29:0;:16::44:1;:48::50:0;:8::80:1;66:26:66:27:0;:16::42:1;:46::65:0;;:8::86:1;67:26:67:27:0;:16::44:1;:48::64:0;;:8::83:1;69:37:69:38:0;:27::53:1;70:16:70:33;:37::39:0;:8::62:1;72:33:72:43:0;:50::51;:33::52:1;:::55;:58::62:0;:33:::1;:29::63;73:30:73:40:0;:47::49;:30::50:1;:::53;:60::61:0;:30::62:1;:::65;:68::72:0;:30:::1;:26::73;74:16:74:27:0;:30::31;:16:::1;:8::54;75:16:75:30:0;:34::48;;:16:::1;:8::72;77:48:77:68:0;;:31::69:1;:71::90:0;;:27::91:1;78:40:78:52:0;:54::73;;:::77:1;:79::99:0;;:33::100:1;:32:86:9:0;82:20:82:34;:38::55;;:20:::1;:12::76;83:16:83:30:0;:33::50;;:53::68:1;:33;:16;:70:85:13:0;84:35:84:52;;:55::69:1;:35;:16::97;;83:70:85:13;81:31:86:9;88:28:88:41;:44::67:0;;:70::82;:44:::1;:86::122:0;;:43:::1;:24::123;89:27:89:40;:42::52:0;;:55::64;;:42:::1;:23::65;91::91:26:0;;:29::30;:23:::1;92:22:92::0;:::34:1;93:27:93:35:0;:16::42:1;:46::55:0;;:8::72:1;94:27:94:35:0;:16::52:1;:56::71:0;;:8::89:1;95:27:95:35:0;:16::50:1;:54::56:0;:8::73:1;96:27:96:34:0;:16::41:1;:45::53:0;:8::69:1;97:27:97:34:0;:16::51:1;:55::69:0;;:8::86:1;98:16:98:49;:53::55:0;:8::71:1;61:22:99:5;;;;34:0:100:1",
+    "logs": [],
+    "requires": [
+      {
+        "ip": 21,
+        "line": 55,
+        "message": "mutual redemption disabled"
+      },
+      {
+        "ip": 25,
+        "line": 56,
+        "message": "short signature"
+      },
+      {
+        "ip": 29,
+        "line": 57,
+        "message": "long signature"
+      },
+      {
+        "ip": 46,
+        "line": 63,
+        "message": "contract input index"
+      },
+      {
+        "ip": 50,
+        "line": 64,
+        "message": "contract carries a token"
+      },
+      {
+        "ip": 55,
+        "line": 66,
+        "message": "oracle category"
+      },
+      {
+        "ip": 60,
+        "line": 67,
+        "message": "oracle script"
+      },
+      {
+        "ip": 65,
+        "line": 70,
+        "message": "commitment length"
+      },
+      {
+        "ip": 86,
+        "line": 74,
+        "message": "oracle price zero"
+      },
+      {
+        "ip": 91,
+        "line": 75,
+        "message": "price before start"
+      },
+      {
+        "ip": 110,
+        "line": 82,
+        "message": "before maturity"
+      },
+      {
+        "ip": 122,
+        "line": 84,
+        "message": "maturity window passed"
+      },
+      {
+        "ip": 152,
+        "line": 93,
+        "message": "short value"
+      },
+      {
+        "ip": 157,
+        "line": 94,
+        "message": "short script"
+      },
+      {
+        "ip": 161,
+        "line": 95,
+        "message": "short token"
+      },
+      {
+        "ip": 165,
+        "line": 96,
+        "message": "long value"
+      },
+      {
+        "ip": 170,
+        "line": 97,
+        "message": "long script"
+      },
+      {
+        "ip": 173,
+        "line": 98,
+        "message": "long token"
+      }
+    ],
+    "functions": [
+      {
+        "name": "MATURITY_WINDOW",
+        "kind": "constant",
+        "inputs": [],
+        "bytecode": "02100e",
+        "sourceMap": "31:31:31:35",
+        "logs": [],
+        "requires": []
+      },
+      {
+        "name": "FALLBACK_DELAY",
+        "kind": "constant",
+        "inputs": [],
+        "bytecode": "026054",
+        "sourceMap": "32:30:32:35",
+        "logs": [],
+        "requires": []
+      },
+      {
+        "name": "ANYHEDGE_DUST",
+        "kind": "constant",
+        "inputs": [],
+        "bytecode": "023405",
+        "sourceMap": "30:29:30:33",
+        "logs": [],
+        "requires": []
+      }
+    ],
+    "inlineRanges": "114:114:MATURITY_WINDOW;120:120:FALLBACK_DELAY;126:126:ANYHEDGE_DUST;135:135:ANYHEDGE_DUST"
+  },
+  "compiler": {
+    "name": "cashc",
+    "version": "0.14.0",
+    "options": {
+      "enforceFunctionParameterTypes": true,
+      "enforceLocktimeGuard": true
+    }
+  }
+}

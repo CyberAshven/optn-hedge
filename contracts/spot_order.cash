@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026-2027 OPTN Labs. Additional terms: see NOTICE.
+
+pragma cashscript 0.14.0;
+
+// OPTN Hedge spot order: "whoever pays my price may take my coins". One coin is one order, and no server keeps it.
+//
+//   sell order:  the coin holds BCH and wants a token (dollars)
+//   buy order:   the coin holds a token (dollars) and wants BCH
+//
+// Filling swaps in place: the coin moves into the same script with less of the one and more of the other. So a part can
+// be taken, by several people one after the other. What was paid waits in the coin until it goes home to the maker:
+// when the maker says so, when the order is filled, or after its end. For the last two nobody has to sign.
+//
+// Transaction layout. What input i owes is in output i, and its fee in the output i before the last one.
+//   outputs[i]       fill: the same order with the swapped amounts; home: everything, to the maker
+//   outputs[last-i]  fill: the fee, from LEAST_FEE on
+//   everything else is free
+// Many orders, and pools that keep the same rule, fit into one transaction. No payment can count for two of them: the
+// output of a fill is locked to the order itself. The way home pays an address that other contracts may pay as well, so
+// that is only for input 0. An option in input i counts outputs 2i and 2i+1, and none of them is output 0 then.
+//
+// Every fill swaps at least `minSats`, unless nothing is left behind. So nobody can keep the coin busy with crumbs, and
+// with `minSats` high enough nobody can get around the fee by taking small parts.
+//
+// Known limits:
+//   Script cannot check that a time has not passed. An order can be filled after `end`, until somebody sends it home.
+//   `tx.time` is the median time past, about an hour behind.
+//   The price stands still while the market moves. Whoever sees that first takes the order.
+//   An immutable NFT of the same category next to the tokens is not seen by the script. A maker does not put one there.
+
+int constant BCH = 100000000;
+int constant RESERVE = 2000;         // stays in a sell order. It carries the tokens and pays for the way home
+int constant MAX_HOME_FEE = 1000;
+int constant LEAST_FEE = 1000;       // a smaller fee would hardly pay for moving it, so there is none
+int constant RATE_UNIT = 1000000;
+
+contract OptnSpotOrder(
+    pubkey  makerPubkey,    // takes the order back; everything goes to its P2PKH address
+    int     sells,          // 1: gives BCH and wants the token. 0: gives the token and wants BCH
+    bytes32 category,       // of the token
+    int     price,          // smallest units of the token for one BCH
+    int     minSats,        // the least that a fill swaps, in satoshis
+    int     end,            // from this median time past on, anyone may send the order home
+    int     feeRate,        // millionths of the swapped satoshis, paid by whoever fills the order
+    bytes32 feeScriptHash   // to this P2SH32 address
+) {
+    // Anyone swaps at the price, or at a better one for the maker.
+    function fill() {
+        int own = this.activeInputIndex;
+        require(tx.outputs[own].lockingBytecode == tx.inputs[own].lockingBytecode, "order script");
+        bytes before = tx.inputs[own].tokenCategory;
+        bytes after = tx.outputs[own].tokenCategory;
+        require(before == 0x || before == category, "foreign token in the order");
+        require(after == 0x || after == category, "foreign token put in");
+
+        int swapped = tx.inputs[own].value - tx.outputs[own].value;
+        int gained = tx.outputs[own].tokenAmount - tx.inputs[own].tokenAmount;
+        int left = tx.outputs[own].value - RESERVE;
+        if (sells == 1) {
+            require(left >= 0, "reserve");
+            require(gained * BCH >= swapped * price, "price");
+        } else {
+            swapped = -swapped;
+            left = tx.outputs[own].tokenAmount;
+            require(swapped * price >= -gained * BCH, "price");
+        }
+        require(swapped > 0, "nothing swapped");
+        require(swapped >= minSats || left == 0, "too small a part");
+
+        int fee = swapped * feeRate / RATE_UNIT;
+        if (fee >= LEAST_FEE) {
+            int place = tx.outputs.length - 1 - own;
+            require(tx.outputs[place].lockingBytecode == new LockingBytecodeP2SH32(feeScriptHash), "fee address");
+            require(tx.outputs[place].value >= fee, "fee value");
+            require(tx.outputs[place].tokenCategory == 0x, "fee carries a token");
+        }
+    }
+
+    // The maker takes the order back at any time, with whatever it holds.
+    function cancel(sig makerSignature) {
+        require(checkSig(makerSignature, makerPubkey), "maker signature");
+    }
+
+    // Anyone sends the order home once it is filled or over. Only the miner fee may be missing.
+    function home() {
+        require(this.activeInputIndex == 0, "only as the first input");
+        bool filled = tx.inputs[0].value - RESERVE < minSats;
+        if (sells == 0) {
+            filled = tx.inputs[0].tokenAmount * BCH < minSats * price;
+        }
+        if (!filled) {
+            require(tx.time >= end, "not over yet");
+        }
+        require(tx.outputs[0].lockingBytecode == new LockingBytecodeP2PKH(hash160(makerPubkey)), "return address");
+        require(tx.outputs[0].value >= tx.inputs[0].value - MAX_HOME_FEE, "return value");
+        require(tx.outputs[0].tokenCategory == tx.inputs[0].tokenCategory, "return category");
+        require(tx.outputs[0].tokenAmount == tx.inputs[0].tokenAmount, "return tokens");
+    }
+}

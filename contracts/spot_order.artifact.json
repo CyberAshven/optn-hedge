@@ -1,0 +1,214 @@
+{
+  "contractName": "OptnSpotOrder",
+  "constructorInputs": [
+    {
+      "name": "makerPubkey",
+      "type": "pubkey"
+    },
+    {
+      "name": "sells",
+      "type": "int"
+    },
+    {
+      "name": "category",
+      "type": "bytes32"
+    },
+    {
+      "name": "price",
+      "type": "int"
+    },
+    {
+      "name": "minSats",
+      "type": "int"
+    },
+    {
+      "name": "end",
+      "type": "int"
+    },
+    {
+      "name": "feeRate",
+      "type": "int"
+    },
+    {
+      "name": "feeScriptHash",
+      "type": "bytes32"
+    }
+  ],
+  "abi": [
+    {
+      "name": "fill",
+      "inputs": []
+    },
+    {
+      "name": "cancel",
+      "inputs": [
+        {
+          "name": "makerSignature",
+          "type": "sig"
+        }
+      ]
+    },
+    {
+      "name": "home",
+      "inputs": []
+    }
+  ],
+  "bytecode": "0400e1f505 OP_0 OP_DEFINE OP_8 OP_PICK OP_0 OP_NUMEQUAL OP_IF OP_INPUTINDEX OP_DUP OP_OUTPUTBYTECODE OP_OVER OP_UTXOBYTECODE OP_EQUALVERIFY OP_DUP OP_UTXOTOKENCATEGORY OP_OVER OP_OUTPUTTOKENCATEGORY OP_OVER OP_0 OP_EQUAL OP_ROT OP_6 OP_PICK OP_EQUAL OP_BOOLOR OP_VERIFY OP_DUP OP_0 OP_EQUAL OP_SWAP OP_5 OP_ROLL OP_EQUAL OP_BOOLOR OP_VERIFY OP_DUP OP_UTXOVALUE OP_OVER OP_OUTPUTVALUE OP_SUB OP_OVER OP_OUTPUTTOKENAMOUNT OP_2 OP_PICK OP_UTXOTOKENAMOUNT OP_SUB OP_2 OP_PICK OP_OUTPUTVALUE d007 OP_SUB OP_5 OP_ROLL OP_1 OP_NUMEQUAL OP_IF OP_DUP OP_0 OP_GREATERTHANOREQUAL OP_VERIFY OP_OVER OP_0 OP_INVOKE OP_MUL OP_3 OP_PICK OP_7 OP_PICK OP_MUL OP_GREATERTHANOREQUAL OP_VERIFY OP_ELSE OP_2 OP_PICK OP_NEGATE OP_2SWAP OP_NIP OP_ROT OP_3 OP_PICK OP_OUTPUTTOKENAMOUNT OP_NIP OP_2 OP_PICK OP_6 OP_PICK OP_MUL OP_2 OP_PICK OP_NEGATE OP_0 OP_INVOKE OP_MUL OP_GREATERTHANOREQUAL OP_VERIFY OP_ENDIF OP_2 OP_PICK OP_0 OP_GREATERTHAN OP_VERIFY OP_2 OP_PICK OP_7 OP_ROLL OP_GREATERTHANOREQUAL OP_SWAP OP_0 OP_NUMEQUAL OP_BOOLOR OP_VERIFY OP_SWAP OP_6 OP_ROLL OP_MUL 40420f OP_DIV OP_DUP e803 OP_GREATERTHANOREQUAL OP_IF OP_TXOUTPUTCOUNT OP_1SUB OP_3 OP_PICK OP_SUB OP_DUP OP_OUTPUTBYTECODE aa20 OP_9 OP_PICK OP_CAT 87 OP_CAT OP_EQUALVERIFY OP_DUP OP_OUTPUTVALUE OP_2 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_DUP OP_OUTPUTTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_DROP OP_ENDIF OP_2DROP OP_2DROP OP_2DROP OP_2DROP OP_1 OP_ELSE OP_8 OP_PICK OP_1 OP_NUMEQUAL OP_IF OP_9 OP_ROLL OP_SWAP OP_CHECKSIGVERIFY OP_2DROP OP_2DROP OP_2DROP OP_2DROP OP_1 OP_ELSE OP_8 OP_ROLL OP_2 OP_NUMEQUALVERIFY OP_INPUTINDEX OP_0 OP_NUMEQUALVERIFY OP_0 OP_UTXOVALUE d007 OP_SUB OP_5 OP_PICK OP_LESSTHAN OP_ROT OP_0 OP_NUMEQUAL OP_IF OP_0 OP_UTXOTOKENAMOUNT OP_0 OP_INVOKE OP_MUL OP_5 OP_PICK OP_5 OP_PICK OP_MUL OP_LESSTHAN OP_NIP OP_ENDIF OP_NOTIF OP_4 OP_PICK OP_CHECKLOCKTIMEVERIFY OP_DROP OP_ENDIF OP_0 OP_OUTPUTBYTECODE 76a914 OP_ROT OP_HASH160 OP_CAT 88ac OP_CAT OP_EQUALVERIFY OP_0 OP_OUTPUTVALUE OP_0 OP_UTXOVALUE e803 OP_SUB OP_GREATERTHANOREQUAL OP_VERIFY OP_0 OP_OUTPUTTOKENCATEGORY OP_0 OP_UTXOTOKENCATEGORY OP_EQUALVERIFY OP_0 OP_OUTPUTTOKENAMOUNT OP_0 OP_UTXOTOKENAMOUNT OP_NUMEQUALVERIFY OP_2DROP OP_2DROP OP_2DROP OP_1 OP_ENDIF OP_ENDIF",
+  "source": "// SPDX-License-Identifier: AGPL-3.0-or-later\n// Copyright (c) 2026-2027 OPTN Labs. Additional terms: see NOTICE.\n\npragma cashscript 0.14.0;\n\n// OPTN Hedge spot order: \"whoever pays my price may take my coins\". One coin is one order, and no server keeps it.\n//\n//   sell order:  the coin holds BCH and wants a token (dollars)\n//   buy order:   the coin holds a token (dollars) and wants BCH\n//\n// Filling swaps in place: the coin moves into the same script with less of the one and more of the other. So a part can\n// be taken, by several people one after the other. What was paid waits in the coin until it goes home to the maker:\n// when the maker says so, when the order is filled, or after its end. For the last two nobody has to sign.\n//\n// Transaction layout. What input i owes is in output i, and its fee in the output i before the last one.\n//   outputs[i]       fill: the same order with the swapped amounts; home: everything, to the maker\n//   outputs[last-i]  fill: the fee, from LEAST_FEE on\n//   everything else is free\n// Many orders, and pools that keep the same rule, fit into one transaction. No payment can count for two of them: the\n// output of a fill is locked to the order itself. The way home pays an address that other contracts may pay as well, so\n// that is only for input 0. An option in input i counts outputs 2i and 2i+1, and none of them is output 0 then.\n//\n// Every fill swaps at least `minSats`, unless nothing is left behind. So nobody can keep the coin busy with crumbs, and\n// with `minSats` high enough nobody can get around the fee by taking small parts.\n//\n// Known limits:\n//   Script cannot check that a time has not passed. An order can be filled after `end`, until somebody sends it home.\n//   `tx.time` is the median time past, about an hour behind.\n//   The price stands still while the market moves. Whoever sees that first takes the order.\n//   An immutable NFT of the same category next to the tokens is not seen by the script. A maker does not put one there.\n\nint constant BCH = 100000000;\nint constant RESERVE = 2000;         // stays in a sell order. It carries the tokens and pays for the way home\nint constant MAX_HOME_FEE = 1000;\nint constant LEAST_FEE = 1000;       // a smaller fee would hardly pay for moving it, so there is none\nint constant RATE_UNIT = 1000000;\n\ncontract OptnSpotOrder(\n    pubkey  makerPubkey,    // takes the order back; everything goes to its P2PKH address\n    int     sells,          // 1: gives BCH and wants the token. 0: gives the token and wants BCH\n    bytes32 category,       // of the token\n    int     price,          // smallest units of the token for one BCH\n    int     minSats,        // the least that a fill swaps, in satoshis\n    int     end,            // from this median time past on, anyone may send the order home\n    int     feeRate,        // millionths of the swapped satoshis, paid by whoever fills the order\n    bytes32 feeScriptHash   // to this P2SH32 address\n) {\n    // Anyone swaps at the price, or at a better one for the maker.\n    function fill() {\n        int own = this.activeInputIndex;\n        require(tx.outputs[own].lockingBytecode == tx.inputs[own].lockingBytecode, \"order script\");\n        bytes before = tx.inputs[own].tokenCategory;\n        bytes after = tx.outputs[own].tokenCategory;\n        require(before == 0x || before == category, \"foreign token in the order\");\n        require(after == 0x || after == category, \"foreign token put in\");\n\n        int swapped = tx.inputs[own].value - tx.outputs[own].value;\n        int gained = tx.outputs[own].tokenAmount - tx.inputs[own].tokenAmount;\n        int left = tx.outputs[own].value - RESERVE;\n        if (sells == 1) {\n            require(left >= 0, \"reserve\");\n            require(gained * BCH >= swapped * price, \"price\");\n        } else {\n            swapped = -swapped;\n            left = tx.outputs[own].tokenAmount;\n            require(swapped * price >= -gained * BCH, \"price\");\n        }\n        require(swapped > 0, \"nothing swapped\");\n        require(swapped >= minSats || left == 0, \"too small a part\");\n\n        int fee = swapped * feeRate / RATE_UNIT;\n        if (fee >= LEAST_FEE) {\n            int place = tx.outputs.length - 1 - own;\n            require(tx.outputs[place].lockingBytecode == new LockingBytecodeP2SH32(feeScriptHash), \"fee address\");\n            require(tx.outputs[place].value >= fee, \"fee value\");\n            require(tx.outputs[place].tokenCategory == 0x, \"fee carries a token\");\n        }\n    }\n\n    // The maker takes the order back at any time, with whatever it holds.\n    function cancel(sig makerSignature) {\n        require(checkSig(makerSignature, makerPubkey), \"maker signature\");\n    }\n\n    // Anyone sends the order home once it is filled or over. Only the miner fee may be missing.\n    function home() {\n        require(this.activeInputIndex == 0, \"only as the first input\");\n        bool filled = tx.inputs[0].value - RESERVE < minSats;\n        if (sells == 0) {\n            filled = tx.inputs[0].tokenAmount * BCH < minSats * price;\n        }\n        if (!filled) {\n            require(tx.time >= end, \"not over yet\");\n        }\n        require(tx.outputs[0].lockingBytecode == new LockingBytecodeP2PKH(hash160(makerPubkey)), \"return address\");\n        require(tx.outputs[0].value >= tx.inputs[0].value - MAX_HOME_FEE, \"return value\");\n        require(tx.outputs[0].tokenCategory == tx.inputs[0].tokenCategory, \"return category\");\n        require(tx.outputs[0].tokenAmount == tx.inputs[0].tokenAmount, \"return tokens\");\n    }\n}\n",
+  "fingerprint": "c0ff0dfe95f4222ef0b7f8512679dd87726a9ca7bc1d45f344421bfa9bd219e2",
+  "debug": {
+    "bytecode": "050400e1f50500895879009c63c076cd78c78876ce78d17800877b5679879b697600877c557a879b6976c678cc9478d35279d0945279cc02d00794557a519c637600a26978008a955379577995a2696752798f72777b5379d377527956799552798f008a95a26968527900a0695279577aa27c009c9b697c567a950340420f967602e803a263c48c53799476cd02aa2059797e01877e8876cc5279a26976d1008875686d6d6d6d51675879519c63597a7cad6d6d6d6d5167587a529dc0009d00c602d0079455799f7b009c6300d0008a9555795579959f7768645479b1756800cd0376a9147ba97e0288ac7e8800cc00c602e80394a26900d100ce8800d300d09d6d6d6d516868",
+    "sourceMap": "32::32:29;;::::1;49:4:78:5:0;;;;;50:18:50:39;51:27:51:30;:16::47:1;:61::64:0;:51::81:1;:8::99;52:33:52:36:0;:23::51:1;53:33:53:36:0;:22::51:1;54:16:54:22:0;:26::28;:16:::1;:32::38:0;:42::50;;:32:::1;:16;:8::82;55:16:55:21:0;:25::27;:16:::1;:31::36:0;:40::48;;:31:::1;:16;:8::74;57:32:57:35:0;:22::42:1;:56::59:0;:45::66:1;:22;58:32:58:35:0;:21::48:1;:61::64:0;;:51::77:1;:21;59:30:59:33:0;;:19::40:1;:43::50;:19;60:12:60:17:0;;:21::22;:12:::1;:24:63:9:0;61:20:61:24;:28::29;:20:::1;:12::42;62:20:62:26:0;:29::32:1;;:20;:36::43:0;;:46::51;;:36:::1;:20;:12::62;63:15:67:9:0;64:23:64:30;;:22:::1;:12::31;;;65:30:65:33:0;;:19::46:1;:12::47;66:20:66:27:0;;:30::35;;:20:::1;:40::46:0;;:39:::1;:49::52;;:39;:20;:12::63;63:15:67:9;68:16:68:23:0;;:26::27;:16:::1;:8::48;69:16:69:23:0;;:27::34;;:16:::1;:38::42:0;:46::47;:38:::1;:16;:8::69;71:18:71:25:0;:28::35;;:18:::1;:38::47;:18;72:12:72:15:0;:19::28:1;:12;:30:77:9:0;73:24:73:41;:::45:1;:48::51:0;;:24:::1;74:31:74:36:0;:20::53:1;:57::97:0;:83::96;;:57::97:1;;;:12::114;75:31:75:36:0;:20::43:1;:47::50:0;;:20:::1;:12::65;76:31:76:36:0;:20::51:1;:55::57:0;:12::82:1;72:30:77:9;;49:20:78:5;;;;;:4;81::83::0;;;;;82:25:82:39;;:41::52;:8::74:1;81:40:83:5;;;;;:4;86::99::0;;;;87:16:87:37;:41::42;:8::71:1;88:32:88:33:0;:22::40:1;:43::50;:22;:53::60:0;;:22:::1;89:12:89:17:0;:21::22;:12:::1;:24:91:9:0;90:31:90:32;:21::45:1;:48::51;;:21;:54::61:0;;:64::69;;:54:::1;:21;:12::70;89:24:91:9;92:12:94::0;93:31:93:34;;:12::52:1;;92:21:94:9;95:27:95:28:0;:16::45:1;:49::95:0;:82::93;:74::94:1;:49::95;;;:8::115;96:27:96:28:0;:16::35:1;:49::50:0;:39::57:1;:60::72;:39;:16;:8::90;97:27:97:28:0;:16::43:1;:57::58:0;:47::73:1;:8::94;98:27:98:28:0;:16::41:1;:55::56:0;:45::69:1;:8::88;86:20:99:5;;;;38:0:100:1;",
+    "logs": [],
+    "requires": [
+      {
+        "ip": 21,
+        "line": 51,
+        "message": "order script"
+      },
+      {
+        "ip": 34,
+        "line": 54,
+        "message": "foreign token in the order"
+      },
+      {
+        "ip": 43,
+        "line": 55,
+        "message": "foreign token put in"
+      },
+      {
+        "ip": 68,
+        "line": 61,
+        "message": "reserve"
+      },
+      {
+        "ip": 79,
+        "line": 62,
+        "message": "price"
+      },
+      {
+        "ip": 103,
+        "line": 66,
+        "message": "price"
+      },
+      {
+        "ip": 109,
+        "line": 68,
+        "message": "nothing swapped"
+      },
+      {
+        "ip": 119,
+        "line": 69,
+        "message": "too small a part"
+      },
+      {
+        "ip": 143,
+        "line": 74,
+        "message": "fee address"
+      },
+      {
+        "ip": 149,
+        "line": 75,
+        "message": "fee value"
+      },
+      {
+        "ip": 153,
+        "line": 76,
+        "message": "fee carries a token"
+      },
+      {
+        "ip": 170,
+        "line": 82,
+        "message": "maker signature"
+      },
+      {
+        "ip": 183,
+        "line": 87,
+        "message": "only as the first input"
+      },
+      {
+        "ip": 211,
+        "line": 93,
+        "message": "not over yet"
+      },
+      {
+        "ip": 222,
+        "line": 95,
+        "message": "return address"
+      },
+      {
+        "ip": 230,
+        "line": 96,
+        "message": "return value"
+      },
+      {
+        "ip": 235,
+        "line": 97,
+        "message": "return category"
+      },
+      {
+        "ip": 240,
+        "line": 98,
+        "message": "return tokens"
+      }
+    ],
+    "sourceTags": "146:146:sc",
+    "functions": [
+      {
+        "id": 0,
+        "name": "BCH",
+        "kind": "constant",
+        "inputs": [],
+        "bytecode": "0400e1f505",
+        "sourceMap": "32:19:32:28",
+        "logs": [],
+        "requires": []
+      },
+      {
+        "name": "RESERVE",
+        "kind": "constant",
+        "inputs": [],
+        "bytecode": "02d007",
+        "sourceMap": "33:23:33:27",
+        "logs": [],
+        "requires": []
+      },
+      {
+        "name": "RATE_UNIT",
+        "kind": "constant",
+        "inputs": [],
+        "bytecode": "0340420f",
+        "sourceMap": "36:25:36:32",
+        "logs": [],
+        "requires": []
+      },
+      {
+        "name": "LEAST_FEE",
+        "kind": "constant",
+        "inputs": [],
+        "bytecode": "02e803",
+        "sourceMap": "35:25:35:29",
+        "logs": [],
+        "requires": []
+      },
+      {
+        "name": "MAX_HOME_FEE",
+        "kind": "constant",
+        "inputs": [],
+        "bytecode": "02e803",
+        "sourceMap": "34:28:34:32",
+        "logs": [],
+        "requires": []
+      }
+    ],
+    "inlineRanges": "58:58:RESERVE;124:124:RATE_UNIT;127:127:LEAST_FEE;186:186:RESERVE;227:227:MAX_HOME_FEE"
+  },
+  "compiler": {
+    "name": "cashc",
+    "version": "0.14.0",
+    "options": {
+      "enforceFunctionParameterTypes": true,
+      "enforceLocktimeGuard": true
+    }
+  }
+}

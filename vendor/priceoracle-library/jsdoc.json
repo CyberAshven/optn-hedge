@@ -1,0 +1,37 @@
+{
+    "tags": {
+			"allowUnknownTags": false
+    },
+    "source": {
+			"include": [ "lib/", "./README.md" ],
+			"includePattern": "\\.(jsx|js|ts|tsx)$",
+			"excludePattern": "(node_modules/|docs)"
+    },
+    "plugins": [
+			"better-docs/typescript"
+    ],
+    "opts": {
+			"template": "node_modules/docdash",
+			"encoding": "utf8",
+			"destination": "public/",
+			"recurse": true,
+			"verbose": false
+    },
+    "templates": {
+			"cleverLinks": false,
+			"monospaceLinks": false,
+			"default": {
+				"outputSourceFiles": false,
+				"includeDate": true,
+				"useLongnameInNav": true
+			}
+    },
+    "docdash": {
+			"collapse": false,
+			"static": true,
+			"sort": true,
+			"search": false,
+			"private": false,
+			"typedefs": true
+    }
+}

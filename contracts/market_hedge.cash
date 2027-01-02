@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026-2027 OPTN Labs. Additional terms: see NOTICE.
+
+pragma cashscript 0.14.0;
+
+// OPTN Hedge market hedge: the covered call of option.cash with a way out before the end. It reads no price and no oracle.
+//
+// The hedger ("writer") locks BCH that is worth more than the dollars they want to be sure of, and sells the right to
+// swap those dollars for all of it. Whoever pays the premium is the long side ("holder"). When BCH falls so far that
+// the coin is hardly worth the dollars any more, the hedge has to end before it is too late. That is the early auction:
+//
+//   start        the hedger, or a watch key that can do nothing else, starts it. The coin moves into the same script.
+//   settle       anyone delivers the early strike to the hedger, and a share of the coin to the long side. The share is
+//                everything for HOLD_STEPS and then falls to 1% while the coin gets older, so somebody takes it when it
+//                has come down to about what the coin is worth above the dollars.
+//   resume       nobody did in EARLY_STEPS: anyone brings the coin back to rest, and nothing else has changed.
+//
+// After the end it goes on like an option: `settle` for 12 hours, and then `reclaim`.
+//
+// The clock of the early auction is the age of the coin (BIP68). A script can see that a time has passed and never that
+// it has not, so a beginning that somebody names could lie hours back. Nobody can claim more age than a coin has.
+// Claiming less only gives the long side more.
+//
+// Whoever settles first keeps what the share lacks of what the long side is due, and that is at most what it falls by in
+// one step. An eighth power over 112 steps loses 8 / left of itself in each, so about 7% at the start and 12% at the end.
+//
+// It is one script in three states, told apart by its first two pushes:
+//   holder empty              an offer: it can be bought, cancelled, or sent home after `offerEnd`
+//   holder, early = 0         bought, at rest
+//   holder, early > 0         an early auction is on, and `early` tokens are its strike
+//
+// Transaction layout, the same as in option.cash. What input i owes is in outputs 2i and 2i+1, so no payment counts twice:
+//   outputs[2i]     take, start, resume: this contract; exercise, settle: the strike; reclaim: the collateral
+//   outputs[2i+1]   take: the premium; settle: the holder's share
+//   outputs[last-i] take: the fee, when the offer names one
+//   last input      take: a coin of the buyer
+//   everything else is free (change, a swap that raises the strike)
+//
+// Known limits:
+//   Script cannot check that a time has not passed. An offer can be bought after `offerEnd`. An auction that nobody took
+//   stays open for next to nothing until somebody sends `resume`, and so does one after the end until `reclaim`.
+//   The hedger can start at any price, also far above the limit, and the long side then gets what the coin is worth above
+//   the strike and no more. So a buyer pays no more than that for it.
+//   When nobody else is awake, whoever starts an auction can take the coin for a small share at its end. The long side is
+//   sure of everything for as long as they look at it once in HOLD_STEPS and use their right.
+//   The script does not say what the collateral is, only that all of it moves on. A buyer checks the coin.
+
+int constant MAX_MOVE_FEE = 1150;       // resume, reclaim: what the miners may get out of the coin. They take 1,090 bytes at most
+int constant SETTLE_SECONDS = 43200;
+int constant SETTLE_SQUARED = 1866240000;
+int constant AGE_IN_TIME = 4194304;     // a sequence number counts time and not blocks, in steps of 512 seconds
+int constant EARLY_STEPS = 64;          // an early auction is open for 9 hours and 6 minutes
+int constant HOLD_STEPS = 14;           // the share is everything for the first 2 hours
+int constant CURVE_STEPS = 112;         // and then the eighth power of what is left of these steps
+int constant CURVE_POWER_8 = 24759631762948096;
+int constant REST_STEPS = 42;           // and starts when the coin has rested for 5 hours and 58 minutes
+
+contract OptnMarketHedge(
+    pubkey  writerPubkey,    // cancels the offer and starts auctions; premium, strike and unused collateral go to its P2PKH address
+    int     premiumSats,     // paid by the buyer to the writer, once
+    int     offerEnd,        // from this median time past on, anyone may send an unsold offer home
+    int     expiry,          // the end of the hedge: from this median time past on, anyone may settle it
+    int     strikeSats,      // what the holder delivers to the writer: at least these sats
+    int     strikeTokens,    // and at least this amount
+    bytes32 strikeCategory,  // of this token category
+    int     earlyTokens,     // the strike of an early auction that the watch key starts, and the most that one can have
+    bytes   watchPubkey,     // starts auctions for the writer; empty when nobody does
+    int     feeSats,         // paid by the buyer once, next to the premium; 0 is none
+    bytes   feeScriptHash,   // to this P2SH32 address; empty without a fee
+    bytes8  early,           // the strike of the auction that is on, or zero. The second push of the redeem script
+    bytes   holder           // must stay last: it is the first push of the redeem script. Empty while on offer
+) {
+    // Anyone buys the hedge: the premium goes to the writer, the collateral stays locked for the buyer.
+    function take(bytes buyerPubkey) {
+        require(holder.length == 0, "already bought");
+        require(buyerPubkey.length == 33, "buyer key length");
+
+        int own = this.activeInputIndex;
+        bytes option = 0x21 + buyerPubkey + this.activeBytecode.split(1)[1];
+        require(tx.outputs[own * 2].lockingBytecode == new LockingBytecodeP2SH32(hash256(option)), "option script");
+        require(tx.outputs[own * 2].value == tx.inputs[own].value, "collateral value");
+        require(tx.outputs[own * 2].tokenCategory == tx.inputs[own].tokenCategory, "collateral category");
+        require(tx.outputs[own * 2].tokenAmount == tx.inputs[own].tokenAmount, "collateral tokens");
+
+        // A coin of the buyer shows that they hold the key.
+        bytes buyerCoin = tx.inputs[tx.inputs.length - 1].lockingBytecode;
+        require(buyerCoin == new LockingBytecodeP2PKH(hash160(buyerPubkey)), "buyer coin");
+        int premium = own * 2 + 1;
+        require(tx.outputs[premium].lockingBytecode == new LockingBytecodeP2PKH(hash160(writerPubkey)), "premium address");
+        require(tx.outputs[premium].value >= premiumSats, "premium value");
+        require(tx.outputs[premium].tokenCategory == 0x, "premium carries a token");
+
+        if (feeSats > 0) {
+            int fee = tx.outputs.length - 1 - own;
+            bytes feeLock = new LockingBytecodeP2SH32(unsafe_bytes32(feeScriptHash));
+            require(tx.outputs[fee].lockingBytecode == feeLock, "fee address");
+            require(tx.outputs[fee].value >= feeSats, "fee value");
+            require(tx.outputs[fee].tokenCategory == 0x, "fee carries a token");
+        }
+    }
+
+    // The writer takes an unsold offer back at any time.
+    function cancel(sig writerSignature) {
+        require(holder.length == 0, "already bought");
+        require(checkSig(writerSignature, writerPubkey), "writer signature");
+    }
+
+    // The holder delivers the strike to the writer and does what they like with the collateral.
+    function exercise(sig holderSignature) {
+        require(checkSig(holderSignature, pubkey(holder)), "holder signature");
+        int strike = int(early);
+        if (strike == 0) {
+            strike = strikeTokens;
+        }
+        int own = this.activeInputIndex;
+        require(tx.outputs[own * 2].lockingBytecode == new LockingBytecodeP2PKH(hash160(writerPubkey)), "strike address");
+        require(tx.outputs[own * 2].value >= strikeSats, "strike value");
+        require(tx.outputs[own * 2].tokenCategory == strikeCategory, "strike category");
+        require(tx.outputs[own * 2].tokenAmount >= strike, "strike tokens");
+    }
+
+    // Anyone sends an unsold offer or an unused hedge home. Only the miner fee may be missing.
+    function reclaim() {
+        int end = expiry + SETTLE_SECONDS;
+        if (holder.length == 0) {
+            end = offerEnd;
+        }
+        require(tx.time >= end, "not over yet");
+        int own = this.activeInputIndex;
+        require(tx.outputs[own * 2].lockingBytecode == new LockingBytecodeP2PKH(hash160(writerPubkey)), "return address");
+        require(tx.outputs[own * 2].value >= tx.inputs[own].value - MAX_MOVE_FEE, "return value");
+        require(tx.outputs[own * 2].tokenCategory == tx.inputs[own].tokenCategory, "return category");
+        require(tx.outputs[own * 2].tokenAmount == tx.inputs[own].tokenAmount, "return tokens");
+    }
+
+    // After the end, or while an early auction is on, anyone delivers the strike for the holder and pays them their share.
+    function settle(bool isEarly) {
+        require(holder.length != 0, "not bought");
+        int own = this.activeInputIndex;
+        int strike = strikeTokens;
+        int part = 0;
+        int whole = SETTLE_SQUARED;
+        if (isEarly) {
+            strike = int(early);
+            require(strike > 0, "no auction is on");
+            // From version 2 on the network holds back a coin that is younger than this says.
+            require(tx.version >= 2, "transaction version");
+            int age = tx.inputs[own].sequenceNumber - AGE_IN_TIME;
+            require(age >= 0, "age in time");
+            require(age < EARLY_STEPS, "the auction is over");
+            int left = min(CURVE_STEPS, CURVE_STEPS + HOLD_STEPS - age);
+            int square = left * left;
+            int fourth = square * square;
+            part = fourth * fourth;
+            whole = CURVE_POWER_8;
+        } else {
+            require(tx.time >= expiry, "not over yet");
+            int left = expiry + SETTLE_SECONDS - tx.locktime;
+            require(left > 0, "too late to settle");
+            part = left * left;
+        }
+
+        require(tx.outputs[own * 2].lockingBytecode == new LockingBytecodeP2PKH(hash160(writerPubkey)), "strike address");
+        require(tx.outputs[own * 2].value >= strikeSats, "strike value");
+        require(tx.outputs[own * 2].tokenCategory == strikeCategory, "strike category");
+        require(tx.outputs[own * 2].tokenAmount >= strike, "strike tokens");
+
+        int share = own * 2 + 1;
+        require(tx.outputs[share].lockingBytecode == new LockingBytecodeP2PKH(hash160(holder)), "share address");
+        require(tx.outputs[share].value * whole >= tx.inputs[own].value * part, "share value");
+        require(tx.outputs[share].tokenCategory == tx.inputs[own].tokenCategory, "share category");
+        require(tx.outputs[share].tokenAmount * whole >= tx.inputs[own].tokenAmount * part, "share tokens");
+    }
+
+    // The writer starts an early auction at any strike up to the early one, and the watch key at exactly that one. They
+    // pay the miners, so that nobody can wear the coin down with it.
+    function start(int strike, pubkey signer, sig signature) {
+        require(holder.length != 0, "not bought");
+        require(int(early) == 0, "an auction is on");
+        require(this.age >= AGE_IN_TIME + REST_STEPS, "the coin has to rest first");
+        require(strike > 0, "no strike");
+        require(strike <= earlyTokens, "strike above the early one");
+        if (signer != writerPubkey) {
+            require(signer == watchPubkey, "another key");
+            require(strike == earlyTokens, "the watch key names the early strike");
+        }
+        require(checkSig(signature, signer), "signature");
+
+        int own = this.activeInputIndex;
+        // The holder stays (34 bytes), and the strike takes the place of the next 9.
+        bytes running = this.activeBytecode.split(35)[0] + toPaddedBytes(strike, 8) + this.activeBytecode.split(43)[1];
+        require(tx.outputs[own * 2].lockingBytecode == new LockingBytecodeP2SH32(hash256(running)), "hedge script");
+        require(tx.outputs[own * 2].value == tx.inputs[own].value, "collateral value");
+        require(tx.outputs[own * 2].tokenCategory == tx.inputs[own].tokenCategory, "collateral category");
+        require(tx.outputs[own * 2].tokenAmount == tx.inputs[own].tokenAmount, "collateral tokens");
+    }
+
+    // Anyone brings a coin back to rest that nobody took in time.
+    function resume() {
+        require(int(early) > 0, "no auction is on");
+        require(this.age >= AGE_IN_TIME + EARLY_STEPS, "the auction is still open");
+        int own = this.activeInputIndex;
+        bytes resting = this.activeBytecode.split(35)[0] + 0x0000000000000000 + this.activeBytecode.split(43)[1];
+        require(tx.outputs[own * 2].lockingBytecode == new LockingBytecodeP2SH32(hash256(resting)), "hedge script");
+        require(tx.outputs[own * 2].value >= tx.inputs[own].value - MAX_MOVE_FEE, "collateral value");
+        require(tx.outputs[own * 2].tokenCategory == tx.inputs[own].tokenCategory, "collateral category");
+        require(tx.outputs[own * 2].tokenAmount == tx.inputs[own].tokenAmount, "collateral tokens");
+    }
+}

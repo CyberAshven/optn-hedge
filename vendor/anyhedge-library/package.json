@@ -1,0 +1,63 @@
+{
+  "name": "@generalprotocols/anyhedge",
+  "version": "2.1.0",
+  "description": "Library for creation, validation and management of AnyHedge contracts on the Bitcoin Cash blockchain.",
+  "type": "module",
+  "exports": {
+    ".": "./build/lib/index.js",
+    "./build/lib/util/anyhedge-util.js": "./build/lib/util/anyhedge-util.js",
+    "./build/lib/util/bitcoincash-util.js": "./build/lib/util/bitcoincash-util.js",
+    "./build/lib/util/funding-util.js": "./build/lib/util/funding-util.js",
+    "./build/lib/util/javascript-util.js": "./build/lib/util/javascript-util.js",
+    "./build/lib/util/mutual-redemption-util.js": "./build/lib/util/mutual-redemption-util.js",
+    "./build/lib/util/constraints-validation-util.js": "./build/lib/util/constraints-validation-util.js"
+  },
+  "types": "./build/lib/index.d.ts",
+  "sideEffects": false,
+  "scripts": {
+    "build": "npm run clean && tsc",
+    "clean": "del ./build",
+    "cycles": "madge --image build/deps-$(date +\"%FT%H%M\").svg build/lib/index.js",
+    "docs": "typedoc --hideGenerator --categorizeByGroup",
+    "jest": "NODE_OPTIONS='--experimental-vm-modules --no-warnings' jest",
+    "lint": "eslint . --ext .ts",
+    "syntax": "tsc --noEmit",
+    "test": "npm run build && npm run test:cycles && npm run test:unit",
+    "test:e2e": "npm run build && JEST_JUNIT_OUTPUT_NAME=e2e-tests.xml npm run jest -- --selectProjects e2e",
+    "test:coverage": "npm run build && JEST_JUNIT_OUTPUT_NAME=unit-tests.xml npm run jest -- --selectProjects unit --coverage",
+    "test:cycles": "madge --circular build/lib/index.js",
+    "test:unit": "npm run jest -- --selectProjects unit",
+    "test:failfast": "npm run build && npm run jest -- --selectProjects unit --bail",
+    "test:watch": "npm run jest -- --selectProjects unit --watch",
+    "watch": "npm run build -- --watch"
+  },
+  "files": [
+    "build/lib"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CyberAshven/optn-hedge.git"
+  },
+  "author": "GeneralProtocols",
+  "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/CyberAshven/optn-hedge/issues"
+  },
+  "homepage": "https://github.com/CyberAshven/optn-hedge/tree/main/vendor/anyhedge-library#readme",
+  "keywords": [
+    "bitcoin cash",
+    "smart contract",
+    "anyhedge"
+  ],
+  "dependencies": {
+    "@bitauth/libauth": "2.0.0-alpha.8",
+    "@generalprotocols/anyhedge-contracts": "file:../anyhedge-contracts",
+    "@generalprotocols/price-oracle": "file:../priceoracle-library",
+    "@types/shallow-equals": "^1.0.0",
+    "cashscript": "0.9.2",
+    "debug": "^4.3.2",
+    "electrum-cash": "^2.0.10",
+    "long": "^5.2.0",
+    "shallow-equals": "^1.0.0"
+  }
+}

@@ -1,0 +1,27 @@
+OPTN Hedge
+Copyright (c) 2026-2027 OPTN Labs
+https://github.com/CyberAshven/optn-hedge
+
+Everything in this repository is under the GNU Affero General Public License, version 3 or any later version
+(SPDX: AGPL-3.0-or-later). Its text is in LICENSE. What others wrote stays theirs, with its own licence: the folder
+vendor/, the AnyHedge contract that is built from it, and the parts of AnyHedge in the files that say so at the top. The
+papers in docs/archive/ belong to their authors.
+
+These additional terms go with it, as section 7 of the licence allows:
+
+1. Attribution (section 7 b). Every copy, and every work that contains this code or a changed version of it, keeps this
+   file and the copyright lines in the sources. A work with interactive user interfaces also shows this line in its
+   Appropriate Legal Notices, for example in the footer or in an "About" window:
+
+       Based on OPTN Hedge by OPTN Labs, https://github.com/CyberAshven/optn-hedge
+
+2. Origin (section 7 c and d). A changed version says that it was changed. Nobody may present it as the original or as
+   made by OPTN Labs, or use our names to advertise it as checked by OPTN Labs.
+
+3. Names (section 7 e). The licence gives no right under trademark law to the names and logos of OPTN Hedge and OPTN
+   Labs. The line above, the copyright lines and this file are to be kept, and saying truthfully what a work is based on
+   is always allowed.
+
+One additional permission under section 7, for everybody: transactions that contain the compiled contracts may be
+made, signed, sent, stored and shown without any of the duties of the licence or of the terms above. It covers the
+transactions only. A program that has our code or the compiled contracts built into it stays under the licence.

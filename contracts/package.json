@@ -1,0 +1,19 @@
+{
+  "name": "@optn-hedge/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "description": "OPTN Hedge covenant sources and their pinned compiler. Kept out of the workspaces so the compiler never reaches a runtime image.",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node build.mjs --check"
+  },
+  "devDependencies": {
+    "cashc": "0.14.0"
+  },
+  "overrides": {
+    "@cashscript/utils": "0.14.0",
+    "@bitauth/libauth": "3.1.0-next.8"
+  }
+}

@@ -1,0 +1,63 @@
+{
+  "name": "03-simple-cross",
+  "input": {
+    "seriesId": "USD-HEDGE-7D",
+    "openOracleSequence": 100,
+    "clearingOracleSequence": 101,
+    "clearingOracleTimestamp": 1800000060,
+    "clearingOracleMessageHex": "3cd2496b6500000065000000c8af0000",
+    "previousClearingPremiumBps": null,
+    "orders": [
+      {
+        "id": "s1",
+        "seriesId": "USD-HEDGE-7D",
+        "side": "short",
+        "lots": 4,
+        "limitPremiumBps": 12,
+        "traderPubkey": "0252b89ba672e963d2bb19426c79acda7c056ac71026777f60d97f2392bc13e54b",
+        "receivedAtMs": 1800000030000,
+        "seq": 1,
+        "fundingOutpoints": [
+          "e3342cb7f3446a7865e61477bb33f161c0a7a9532f7691e87d358bc1cbb98e62:0"
+        ],
+        "signature": "717ba544c00088a6231a9784a6958011d364318b92e66d1a3f1476514a24f3cc717ba544c00088a6231a9784a6958011d364318b92e66d1a3f1476514a24f3cc"
+      },
+      {
+        "id": "l1",
+        "seriesId": "USD-HEDGE-7D",
+        "side": "long",
+        "lots": 4,
+        "limitPremiumBps": 8,
+        "traderPubkey": "02c3c8a66d610f328260c51151def22f31899306d5baf3fd57b7d3c1dce5b4317b",
+        "receivedAtMs": 1800000030000,
+        "seq": 2,
+        "fundingOutpoints": [
+          "631a05f328844a83e573a8906e2d854a6f32190d70ced1fdf6efd89b0965e9db:0"
+        ],
+        "signature": "67f0d1a5dd257fd247206a500fb8529b2891052aa272c61dd61150fe7096779f67f0d1a5dd257fd247206a500fb8529b2891052aa272c61dd61150fe7096779f"
+      }
+    ],
+    "cancels": []
+  },
+  "expected": {
+    "seriesId": "USD-HEDGE-7D",
+    "clearingOracleSequence": 101,
+    "clearingOracleMessageHex": "3cd2496b6500000065000000c8af0000",
+    "clearingPremiumBps": 8,
+    "matchedLots": 4,
+    "fills": [
+      {
+        "shortOrderId": "s1",
+        "longOrderId": "l1",
+        "shortTraderPubkey": "0252b89ba672e963d2bb19426c79acda7c056ac71026777f60d97f2392bc13e54b",
+        "longTraderPubkey": "02c3c8a66d610f328260c51151def22f31899306d5baf3fd57b7d3c1dce5b4317b",
+        "lots": 4,
+        "premiumBps": 8
+      }
+    ],
+    "remaining": [],
+    "rejected": [],
+    "inputHash": "37c9f456947ad2316e1550603aa808b678674654759490cbed9e1e41ba3ead3a",
+    "resultHash": "f41498d99d8c6d5e1ef8bd3c5d174da4b3aad52df90506f0f35d8aa92f71dd80"
+  }
+}

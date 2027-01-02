@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026-2027 OPTN Labs. Additional terms: see NOTICE.
+
+pragma cashscript 0.14.0;
+
+// OPTN Hedge option: a covered call or a cash-secured put that reads no price and no oracle.
+//
+// The writer locks the whole collateral and names a premium. Whoever pays the premium becomes the holder. The holder
+// may deliver the strike to the writer and take the collateral, in one transaction, without asking anybody.
+//
+//   covered call:      the collateral is BCH, the strike is a token (dollars)
+//   cash-secured put:  the collateral is a token (dollars), the strike is BCH
+//
+// A holder who does nothing is paid out all the same. For SETTLE_SECONDS after the end, anyone may deliver the strike
+// in the holder's place. They must give the holder a share of the collateral and may keep the rest. That share falls
+// from everything to nothing, with the square of the time that is left. So an option that is worth something gets
+// settled when the share has come down to about what the swap gains, and that is what the holder receives. An option
+// that is worth nothing is not worth settling. After that time anyone may send the collateral back to the writer.
+//
+// It is one script in two states. While `holder` is empty the coin is an offer: it can be bought, cancelled, or sent
+// home after `offerEnd`. Buying moves the same coin into the same script with the holder's key as its first push.
+//
+// Transaction layout. What input i owes is in outputs 2i and 2i+1. So one payment can never count for two options, and
+// one transaction can buy, use or settle several:
+//   outputs[2i]    take: the bought option; exercise and settle: the strike; reclaim: the collateral
+//   outputs[2i+1]  take: the premium; settle: the holder's share
+//   outputs[last-i] take: the fee, when the offer names one
+//   last input     take: a coin of the buyer
+//   everything else is free (change, a swap that raises the strike)
+// The fees count from the end, so that a purchase without one looks as it always did. A pair pays the writer or the
+// script of an option, and a fee pays another script, so no output is ever both.
+// Our hedge offers sit in inputs 0 and 1 and count outputs 0 to 2, where output 0 is the hedge contract. No option next
+// to them can count one of those outputs as well.
+//
+// The fee belongs to the site on which the offer was made. It stands in the offer, so whoever buys it pays that fee,
+// with whatever software they do it. An offer that was made without one asks for none.
+//
+// Known limits:
+//   Script cannot check that a time has not passed. An offer can be bought after `offerEnd`, and an option used or
+//   settled for next to nothing after its time, until somebody sends the coin home. `tx.time` is the median time past,
+//   about an hour behind.
+//   The script does not say what the collateral is, only that all of it moves on. A buyer checks the coin.
+
+int constant MAX_RECLAIM_FEE = 1000;
+int constant SETTLE_SECONDS = 43200;
+int constant SETTLE_SQUARED = 1866240000;
+
+contract OptnOption(
+    pubkey writerPubkey,    // cancels the offer; premium, strike and unused collateral go to its P2PKH address
+    int    premiumSats,     // paid by the buyer to the writer, once
+    int    offerEnd,        // from this median time past on, anyone may send an unsold offer home
+    int    expiry,          // the end of the option: from this median time past on, anyone may settle it
+    int    strikeSats,      // what the holder delivers to the writer: at least these sats
+    int    strikeTokens,    // and at least this amount
+    bytes  strikeCategory,  // of this token category; empty when the strike is only BCH
+    int    feeSats,         // paid by the buyer once, next to the premium; 0 is none
+    bytes  feeScriptHash,   // to this P2SH32 address; empty without a fee
+    bytes  holder           // must stay last: it is the first push of the redeem script. Empty while on offer
+) {
+    // Anyone buys the option: the premium goes to the writer, the collateral stays locked for the buyer.
+    function take(bytes buyerPubkey) {
+        require(holder.length == 0, "already bought");
+        require(buyerPubkey.length == 33, "buyer key length");
+
+        int own = this.activeInputIndex;
+        bytes option = 0x21 + buyerPubkey + this.activeBytecode.split(1)[1];
+        require(tx.outputs[own * 2].lockingBytecode == new LockingBytecodeP2SH32(hash256(option)), "option script");
+        require(tx.outputs[own * 2].value == tx.inputs[own].value, "collateral value");
+        require(tx.outputs[own * 2].tokenCategory == tx.inputs[own].tokenCategory, "collateral category");
+        require(tx.outputs[own * 2].tokenAmount == tx.inputs[own].tokenAmount, "collateral tokens");
+
+        // A coin of the buyer shows that they hold the key.
+        bytes buyerCoin = tx.inputs[tx.inputs.length - 1].lockingBytecode;
+        require(buyerCoin == new LockingBytecodeP2PKH(hash160(buyerPubkey)), "buyer coin");
+        int premium = own * 2 + 1;
+        require(tx.outputs[premium].lockingBytecode == new LockingBytecodeP2PKH(hash160(writerPubkey)), "premium address");
+        require(tx.outputs[premium].value >= premiumSats, "premium value");
+        require(tx.outputs[premium].tokenCategory == 0x, "premium carries a token");
+
+        if (feeSats > 0) {
+            int fee = tx.outputs.length - 1 - own;
+            bytes feeLock = new LockingBytecodeP2SH32(unsafe_bytes32(feeScriptHash));
+            require(tx.outputs[fee].lockingBytecode == feeLock, "fee address");
+            require(tx.outputs[fee].value >= feeSats, "fee value");
+            require(tx.outputs[fee].tokenCategory == 0x, "fee carries a token");
+        }
+    }
+
+    // The writer takes an unsold offer back at any time.
+    function cancel(sig writerSignature) {
+        require(holder.length == 0, "already bought");
+        require(checkSig(writerSignature, writerPubkey), "writer signature");
+    }
+
+    // The holder delivers the strike to the writer and does what they like with the collateral.
+    function exercise(sig holderSignature) {
+        require(checkSig(holderSignature, pubkey(holder)), "holder signature");
+        int strike = this.activeInputIndex * 2;
+        require(tx.outputs[strike].lockingBytecode == new LockingBytecodeP2PKH(hash160(writerPubkey)), "strike address");
+        require(tx.outputs[strike].value >= strikeSats, "strike value");
+        require(tx.outputs[strike].tokenCategory == strikeCategory, "strike category");
+        require(tx.outputs[strike].tokenAmount >= strikeTokens, "strike tokens");
+    }
+
+    // Anyone sends an unsold offer or an unused option home. Only the miner fee may be missing.
+    function reclaim() {
+        int end = expiry + SETTLE_SECONDS;
+        if (holder.length == 0) {
+            end = offerEnd;
+        }
+        require(tx.time >= end, "not over yet");
+        int own = this.activeInputIndex;
+        require(tx.outputs[own * 2].lockingBytecode == new LockingBytecodeP2PKH(hash160(writerPubkey)), "return address");
+        require(tx.outputs[own * 2].value >= tx.inputs[own].value - MAX_RECLAIM_FEE, "return value");
+        require(tx.outputs[own * 2].tokenCategory == tx.inputs[own].tokenCategory, "return category");
+        require(tx.outputs[own * 2].tokenAmount == tx.inputs[own].tokenAmount, "return tokens");
+    }
+
+    // After the end, anyone delivers the strike for the holder and pays them their share of the collateral.
+    function settle() {
+        require(holder.length != 0, "not bought");
+        require(tx.time >= expiry, "not over yet");
+        int left = expiry + SETTLE_SECONDS - tx.locktime;
+        require(left > 0, "too late to settle");
+
+        int own = this.activeInputIndex;
+        require(tx.outputs[own * 2].lockingBytecode == new LockingBytecodeP2PKH(hash160(writerPubkey)), "strike address");
+        require(tx.outputs[own * 2].value >= strikeSats, "strike value");
+        require(tx.outputs[own * 2].tokenCategory == strikeCategory, "strike category");
+        require(tx.outputs[own * 2].tokenAmount >= strikeTokens, "strike tokens");
+
+        int share = own * 2 + 1;
+        int part = left * left;
+        require(tx.outputs[share].lockingBytecode == new LockingBytecodeP2PKH(hash160(holder)), "share address");
+        require(tx.outputs[share].value * SETTLE_SQUARED >= tx.inputs[own].value * part, "share value");
+        require(tx.outputs[share].tokenCategory == tx.inputs[own].tokenCategory, "share category");
+        require(tx.outputs[share].tokenAmount * SETTLE_SQUARED >= tx.inputs[own].tokenAmount * part, "share tokens");
+    }
+}

@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (c) 2026-2027 OPTN Labs. Additional terms: see NOTICE.
+// Parts are from AnyHedge, under the MIT licence: see vendor/anyhedge-contracts/LICENSE.
+
+pragma cashscript 0.14.0;
+
+// Experimental chipnet-only hedge contract settled by reading an on-chain Delphi v2 price token.
+// NOT audited and NOT enabled on mainnet.
+//
+// Transaction layout (paired by input index so multiple contracts can share one Delphi UTXO in a batch,
+// and never collide with OptnOption outputs or OptnOffer inputs):
+//   inputs[0]      Delphi price token UTXO (spent with use(), recreated at outputs[0] + feeWord * 100 sats)
+//   outputs[1]     free (0-sat OP_RETURN "OPTD" or keeper change/rebate)
+//   inputs[i]      DelphiHedge contract for i >= 1 (must carry no token)
+//   outputs[2*i]   short payout (plain BCH, exact shortSats)
+//   outputs[2*i+1] long payout  (plain BCH, exact longSats)
+//   extra inputs/outputs after the contracts are allowed (e.g. fee top-ups if Delphi's fee rises)
+//
+// Timing model (two-phase maturity window + outage fallback):
+//   - Liquidation (price <= low or price >= high): allowed immediately while priceTimestamp >= startTimestamp.
+//   - Primary maturity window: maturityTimestamp <= priceTimestamp <= maturityTimestamp + 3600 (1 hour).
+//   - Outage fallback: if priceTimestamp > maturityTimestamp + 3600, requires tx.time >= maturityTimestamp + 21600
+//     (6 hours consensus median time past) so funds cannot be permanently locked if Delphi halts across the window.
+//
+// Known limits:
+//   - Script cannot prove a price is the latest update inside the 1-hour window.
+//   - Only the live Delphi UTXO can be spent; a brief liquidation wick that rebounds before settlement is missed.
+//   - Concurrent settlements spend the same single Delphi UTXO and may conflict in the mempool until retried.
+
+int constant ANYHEDGE_DUST = 1332;
+int constant MATURITY_WINDOW = 3600;
+int constant FALLBACK_DELAY = 21600;
+
+contract DelphiHedge(
+    pubkey shortMutualRedeemPublicKey,
+    pubkey longMutualRedeemPublicKey,
+    int    enableMutualRedemption,
+    bytes  shortLockScript,
+    bytes  longLockScript,
+    bytes  oracleTokenCategory, // 33 bytes: 32-byte category (LE) + 0x01 mutable capability
+    bytes  oracleLockScript,
+    int    nominalUnitsXSatsPerBch,
+    int    satsForNominalUnitsAtHighLiquidation,
+    int    payoutSats,
+    int    lowLiquidationPrice,
+    int    highLiquidationPrice,
+    int    startTimestamp,
+    int    maturityTimestamp
+) {
+    // Both sides may exit early at any time when mutual redemption is enabled.
+    function mutualRedeem(
+        sig shortMutualRedeemSignature,
+        sig longMutualRedeemSignature
+    ) {
+        require(bool(enableMutualRedemption), "mutual redemption disabled");
+        require(checkSig(shortMutualRedeemSignature, shortMutualRedeemPublicKey), "short signature");
+        require(checkSig(longMutualRedeemSignature, longMutualRedeemPublicKey), "long signature");
+    }
+
+    // Permissionless payout reading the live 26-byte Delphi NFT commitment in inputs[0].
+    function payout() {
+        int own = this.activeInputIndex;
+        require(own >= 1, "contract input index");
+        require(tx.inputs[own].tokenCategory == 0x, "contract carries a token");
+
+        require(tx.inputs[0].tokenCategory == oracleTokenCategory, "oracle category");
+        require(tx.inputs[0].lockingBytecode == oracleLockScript, "oracle script");
+
+        bytes commitment = tx.inputs[0].nftCommitment;
+        require(commitment.length == 26, "commitment length");
+
+        int priceTimestamp = int(commitment.split(6)[0] + 0x00);
+        int oraclePrice = int(commitment.split(12)[1].split(4)[0] + 0x00);
+        require(oraclePrice > 0, "oracle price zero");
+        require(priceTimestamp >= startTimestamp, "price before start");
+
+        int clampedPrice = max(min(oraclePrice, highLiquidationPrice), lowLiquidationPrice);
+        bool priceOutOfBounds = !within(clampedPrice, lowLiquidationPrice + 1, highLiquidationPrice);
+
+        // Keep tx.time inside an if branch, never inside a boolean expression.
+        if (!priceOutOfBounds) {
+            require(priceTimestamp >= maturityTimestamp, "before maturity");
+            if (priceTimestamp > maturityTimestamp + MATURITY_WINDOW) {
+                require(tx.time >= maturityTimestamp + FALLBACK_DELAY, "maturity window passed");
+            }
+        }
+
+        int shortSats = max(ANYHEDGE_DUST, (nominalUnitsXSatsPerBch / clampedPrice) - satsForNominalUnitsAtHighLiquidation);
+        int longSats = max(ANYHEDGE_DUST, payoutSats - shortSats);
+
+        int shortOut = own * 2;
+        int longOut = shortOut + 1;
+        require(tx.outputs[shortOut].value == shortSats, "short value");
+        require(tx.outputs[shortOut].lockingBytecode == shortLockScript, "short script");
+        require(tx.outputs[shortOut].tokenCategory == 0x, "short token");
+        require(tx.outputs[longOut].value == longSats, "long value");
+        require(tx.outputs[longOut].lockingBytecode == longLockScript, "long script");
+        require(tx.outputs[longOut].tokenCategory == 0x, "long token");
+    }
+}

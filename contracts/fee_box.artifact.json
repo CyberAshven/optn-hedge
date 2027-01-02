@@ -1,0 +1,94 @@
+{
+  "contractName": "OptnFeeBox",
+  "constructorInputs": [
+    {
+      "name": "recipients",
+      "type": "bytes32"
+    },
+    {
+      "name": "count",
+      "type": "int"
+    }
+  ],
+  "abi": [
+    {
+      "name": "share",
+      "inputs": []
+    }
+  ],
+  "bytecode": "OP_INPUTINDEX OP_0 OP_GREATERTHAN OP_IF OP_INPUTINDEX OP_UTXOBYTECODE OP_0 OP_UTXOBYTECODE OP_OVER OP_EQUALVERIFY OP_DROP OP_ELSE OP_0 OP_0 OP_UTXOBYTECODE OP_0 OP_BEGIN OP_DUP OP_TXINPUTCOUNT OP_LESSTHAN OP_DUP OP_TOALTSTACK OP_IF OP_DUP OP_UTXOBYTECODE OP_2 OP_PICK OP_EQUALVERIFY OP_DUP OP_UTXOVALUE c800 OP_GREATERTHANOREQUAL OP_VERIFY OP_2 OP_PICK OP_OVER OP_UTXOVALUE OP_ADD OP_2SWAP OP_NIP OP_ROT OP_1ADD OP_ENDIF OP_FROMALTSTACK OP_NOT OP_UNTIL OP_DROP OP_OVER 50c300 OP_GREATERTHANOREQUAL OP_VERIFY OP_OVER OP_TXINPUTCOUNT OP_1ADD c800 OP_MUL OP_SUB OP_ROT OP_DROP OP_SWAP OP_0 OP_0 OP_BEGIN OP_DUP OP_6 OP_PICK OP_LESSTHAN OP_DUP OP_TOALTSTACK OP_IF OP_DUP OP_OUTPUTVALUE OP_6 OP_PICK OP_MUL OP_4 OP_PICK OP_GREATERTHANOREQUAL OP_VERIFY OP_DUP OP_OUTPUTTOKENCATEGORY OP_0 OP_EQUALVERIFY OP_2DUP OP_OUTPUTBYTECODE OP_CAT OP_HASH256 OP_ROT OP_DROP OP_SWAP OP_1ADD OP_ENDIF OP_FROMALTSTACK OP_NOT OP_UNTIL OP_DROP OP_DUP OP_4 OP_PICK OP_EQUALVERIFY OP_2DROP OP_DROP OP_ENDIF OP_2DROP OP_1",
+  "source": "// SPDX-License-Identifier: AGPL-3.0-or-later\n// Copyright (c) 2026-2027 OPTN Labs. Additional terms: see NOTICE.\n\npragma cashscript 0.14.0;\n\n// Collects the fees that offers name (option.cash) and hands them out in equal parts. Nobody holds a key to it: anyone\n// may send its coins on, and they can only go to the recipients.\n//\n// Transaction layout. All inputs are coins of this box. Together they go in equal parts to outputs 0 to count-1, less a\n// little for the miner. These outputs carry no token, because a wallet that knows none would hide them. More outputs are\n// free. No other contract can be spent beside the box: it might count the share of a recipient as what it owes to them.\n//\n// `recipients` is a chain of hashes over the locking scripts, each one hashed with the hash before it. Joined without\n// that, the same bytes could be cut in other places, and a miner could turn one recipient into a script of their own.\n\nint constant LEAST = 50000;      // in all, so that nobody can hand it out in crumbs\nint constant MINER_FEE = 200;    // for each input, and once more for the outputs. An input has to hold that much itself\n\ncontract OptnFeeBox(bytes32 recipients, int count) {\n    function share() {\n        if (this.activeInputIndex > 0) {\n            bytes own = tx.inputs[this.activeInputIndex].lockingBytecode;\n            require(tx.inputs[0].lockingBytecode == own, \"first input\");\n        } else {\n            int sum = 0;\n            bytes box = tx.inputs[0].lockingBytecode;\n            for (int i = 0; i < tx.inputs.length; i++) {\n                require(tx.inputs[i].lockingBytecode == box, \"foreign input\");\n                require(tx.inputs[i].value >= MINER_FEE, \"input below its miner fee\");\n                sum += tx.inputs[i].value;\n            }\n            require(sum >= LEAST, \"too little to share\");\n            sum -= (tx.inputs.length + 1) * MINER_FEE;\n\n            bytes chain = 0x;\n            for (int k = 0; k < count; k++) {\n                require(tx.outputs[k].value * count >= sum, \"share value\");\n                require(tx.outputs[k].tokenCategory == 0x, \"share carries a token\");\n                chain = hash256(chain + tx.outputs[k].lockingBytecode);\n            }\n            require(chain == recipients, \"recipients\");\n        }\n    }\n}\n",
+  "fingerprint": "ea573c538c2abceef998583272948ea250217e8d64dfd085f5ff015cb896b0db",
+  "debug": {
+    "bytecode": "c000a063c0c700c7788875670000c7006576c39f766b6376c752798876c602c800a269527978c69372777b8b686c916675780350c300a26978c38b02c80095947b757c0000657656799f766b6376cc5679955479a26976d100886ecd7eaa7b757c8b686c916675765479886d75686d51",
+    "sourceMap": "21:12:21:33;:36::37;:12:::1;:39:24:9:0;22:34:22:55;:24::72:1;23:30:23:31:0;:20::48:1;:52::55:0;:12::72:1;21:39:24:9;24:15:42::0;25:22:25:23;26:34:26:35;:24::52:1;27:25:27:26:0;:12:31:13;:28:27:29;:32::48;:28:::1;;;:55:31:13:0;28:34:28:35;:24::52:1;:56::59:0;;:16::78:1;29:34:29:35:0;:24::42:1;:46::55;:24;:16::86;30::30:19:0;;:33::34;:23::41:1;:16;:::42;;;27:50:27:53;:55:31:13;;:12;;;32:20:32:23:0;:27::32:1;:20;:12::57;33::33:15:0;:20::36;:::40:1;:44::53;:19;:12;:::54;;;35:26:35:28:0;36:25:36:26;:12:40:13;:28:36:29;:32::37;;:28:::1;;;:44:40:13:0;37:35:37:36;:24::43:1;:46::51:0;;:24:::1;:55::58:0;;:24:::1;:16::75;38:35:38:36:0;:24::51:1;:55::57:0;:16::84:1;39:32:39:52:0;:40::69:1;:32;:24::70;:16::71;;;36:39:36:42;:44:40:13;;:12;;;41:20:41:25:0;:29::39;;:12::55:1;24:15:42:9;;;20:21:43:5;",
+    "logs": [],
+    "requires": [
+      {
+        "ip": 11,
+        "line": 23,
+        "message": "first input"
+      },
+      {
+        "ip": 29,
+        "line": 28,
+        "message": "foreign input"
+      },
+      {
+        "ip": 34,
+        "line": 29,
+        "message": "input below its miner fee"
+      },
+      {
+        "ip": 52,
+        "line": 32,
+        "message": "too little to share"
+      },
+      {
+        "ip": 80,
+        "line": 37,
+        "message": "share value"
+      },
+      {
+        "ip": 84,
+        "line": 38,
+        "message": "share carries a token"
+      },
+      {
+        "ip": 101,
+        "line": 41,
+        "message": "recipients"
+      }
+    ],
+    "sourceTags": "10:10:sc;41:41:fu;42:45:lc;46:46:sc;90:90:fu;91:94:lc;95:95:sc;100:101:sc",
+    "functions": [
+      {
+        "name": "MINER_FEE",
+        "kind": "constant",
+        "inputs": [],
+        "bytecode": "02c800",
+        "sourceMap": "17:25:17:28",
+        "logs": [],
+        "requires": []
+      },
+      {
+        "name": "LEAST",
+        "kind": "constant",
+        "inputs": [],
+        "bytecode": "0350c300",
+        "sourceMap": "16:21:16:26",
+        "logs": [],
+        "requires": []
+      }
+    ],
+    "inlineRanges": "32:32:MINER_FEE;50:50:LEAST;56:56:MINER_FEE"
+  },
+  "compiler": {
+    "name": "cashc",
+    "version": "0.14.0",
+    "options": {
+      "enforceFunctionParameterTypes": true,
+      "enforceLocktimeGuard": true
+    }
+  }
+}
