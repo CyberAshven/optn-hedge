@@ -1,0 +1,1 @@
+const c=e=>e.reduce((n,t)=>n+t.toString(16).padStart(2,"0"),""),h=e=>{const n=e.reduce((r,l)=>r+l.length,0),t=new Uint8Array(n);return e.reduce((r,l)=>(t.set(l,r),r+l.length),0),t},o=(e,n)=>{if(e.length!==n.length)return!1;for(let t=0;t<e.length;t++)if(e[t]!==n[t])return!1;return!0};export{c as binToHex,o as binsAreEqual,h as flattenBinArray};

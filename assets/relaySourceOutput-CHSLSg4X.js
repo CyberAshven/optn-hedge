@@ -1,0 +1,1 @@
+import{binToHex as n}from"./hex-CHOQAcO1.js";function a(i){const r=i.contract;if(!r)return{};const{redeemScript:t,artifact:o,abiFunction:c}=r;return{contract:{...t!==void 0&&{redeemScript:typeof t=="string"?t:n(t)},...o!==void 0&&{artifact:o},...c!==void 0&&{abiFunction:c}}}}export{a as relayContractFields};
